@@ -36,9 +36,11 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "triangle.h"
 #include "../math/bbox.h"
+#include "../math/matrix.h"
 #include "../renderer/gfxtypes.h"
 
 namespace CGE{
@@ -86,6 +88,13 @@ public:
   //! add the colour of the vertex with the same index
   /*! Vertices without one are white, if other vertices have colours. */
   void addColor(float r, float g, float b, float a = 1);
+  //! add the joints and weights of the vertex with the same index, for skinning
+  /*! Up to four joints (indices into the skin's joints, Skin) with their
+      weights, which should add up to 1. A mesh with them is skinned when
+      it's drawn with joint matrices (DrawContext::setJointMatrices, which
+      Model does for a model with a Skin); vertices without them follow
+      no joint. */
+  void addSkinWeights(const float joints[4], const float weights[4]);
   //! add a material; the mesh owns it. Returns its index for addSubMesh
   int addMaterial(Material* material);
   //! add edge
@@ -102,7 +111,9 @@ public:
   bool buildBuffers(Gfx::RenderDevice& device);
   //! draws the mesh through a render device with the context's lit shader
   /*! BuiltinShader::Lit, or Pbr for metallic-roughness materials (with
-      LitVertexColor, PbrVertexColor for meshes with vertex colours).
+      LitVertexColor, PbrVertexColor for meshes with vertex colours; their
+      skinned variants for meshes with joints while the context has joint
+      matrices).
       Sets the context's material and textures per submesh. Submeshes
       without a material are drawn white with the texture the context had,
       and that texture is the context's again afterwards. */
@@ -129,7 +140,15 @@ public:
   CGE::BBox getExtents() {return CGE::BBox(min_,max_);}
 
   //! intersects a ray and a triangle
-  float intersect(const CGE::Ray& r) const;
+  /*! With joint matrices, the triangles of a skinned mesh are skinned
+      first (as drawn with them). */
+  float intersect(const CGE::Ray& r, const std::vector<Matrix>* joints = nullptr) const;
+
+  //! the box around the vertices skinned with the joint matrices (Skin::computeJointMatrices)
+  CGE::BBox getSkinnedExtents(const std::vector<Matrix>& joints) const;
+
+  //! the vertex's position skinned with the joint matrices (unchanged without joints)
+  Vec3f getSkinnedVertex(int i, const std::vector<Matrix>& joints) const;
 
   //! get a triangle from the mesh
   bool getTriangle(int i, CGE::Vector3D** result) const;
@@ -149,6 +168,11 @@ public:
   Vec3f getStoredNormal(int i) const {return mNormals[i];}
   int getNumColors() const {return (int)mColors.size();}
   Vec4f getColor(int i) const {return mColors[i];}
+  //! the vertices' joints and weights (addSkinWeights); a mesh without has none
+  int getNumSkinWeights() const {return (int)mJoints.size();}
+  Vec4f getJoints(int i) const {return mJoints[i];}
+  Vec4f getWeights(int i) const {return mWeights[i];}
+  bool isSkinned() const {return !mJoints.empty();}
 
   //! a triangle's indices of the vertices, texture coordinates and normals
   const Triangle* getTriangleIndices(int i) const {return triangles_[i];}
@@ -202,6 +226,10 @@ protected:
 
   //! the colours, by vertex
   std::vector<Vec4f> mColors;
+
+  //! the joints and their weights, by vertex
+  std::vector<Vec4f> mJoints;
+  std::vector<Vec4f> mWeights;
 
   //! the edges
   EdgeList edges_;

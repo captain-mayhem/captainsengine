@@ -21,6 +21,7 @@ add_executable(cge_tests
 	test_screentransition.cpp
 	test_services.cpp
 	test_settings.cpp
+	test_skin.cpp
 	test_sprites.cpp
 	test_text.cpp
 	test_userdirs.cpp

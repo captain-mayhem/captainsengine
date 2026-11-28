@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -148,8 +149,6 @@ public:
       if (!isSupported(name))
         warn(std::string("the extension ")+name+" is left out");
     }
-    if (mData->skins_count > 0)
-      warn("skins are left out (the meshes are shown as they are stored)");
     if (mData->cameras_count > 0)
       warn("cameras are left out");
 
@@ -171,6 +170,7 @@ public:
           mModel.mRoot->addChild(readNode(&mData->nodes[i]));
       }
     }
+    readSkins();
     for (cgltf_size i = 0; i < mData->animations_count; ++i)
       mModel.mAnimations.push_back(readAnimation(mData->animations[i]));
     return true;
@@ -413,18 +413,78 @@ private:
     return true;
   }
 
+  //! the joints and weights of a primitive's vertices, four each: the strongest four, normalised; false if it has none
+  bool skinWeights(const cgltf_primitive& prim, size_t count, const std::string& mesh, std::vector<float>& joints,
+    std::vector<float>& weights){
+    joints.assign(count*4, 0.0f);
+    weights.assign(count*4, 0.0f);
+    //JOINTS_0 and WEIGHTS_0, JOINTS_1 and WEIGHTS_1, ...: all influences, by vertex
+    std::vector<std::vector<std::pair<float, float>>> influences(count);
+    int sets = 0;
+    for (int set = 0; ; ++set){
+      const cgltf_accessor* jointAcc = attribute(prim, cgltf_attribute_type_joints, set);
+      const cgltf_accessor* weightAcc = attribute(prim, cgltf_attribute_type_weights, set);
+      if (!jointAcc || !weightAcc)
+        break;
+      std::vector<float> j = unpack(jointAcc, 4);
+      std::vector<float> w = unpack(weightAcc, 4);
+      if (j.size() != count*4 || w.size() != count*4){
+        warn("mesh "+mesh+": joints or weights that can't be read are left out");
+        break;
+      }
+      for (size_t v = 0; v < count; ++v){
+        for (int k = 0; k < 4; ++k){
+          if (w[4*v+k] > 0)
+            influences[v].push_back(std::make_pair(w[4*v+k], j[4*v+k]));
+        }
+      }
+      ++sets;
+    }
+    if (sets == 0)
+      return false;
+    if (sets > 1)
+      warn("mesh "+mesh+": vertices with more than four joints follow their strongest four");
+    bool unweighted = false;
+    for (size_t v = 0; v < count; ++v){
+      std::vector<std::pair<float, float>>& list = influences[v];
+      std::stable_sort(list.begin(), list.end(), [](const std::pair<float, float>& a, const std::pair<float, float>& b){
+        return a.first > b.first;
+      });
+      if (list.size() > 4)
+        list.resize(4);
+      float total = 0;
+      for (const auto& influence : list)
+        total += influence.first;
+      if (total <= 0){
+        unweighted = true;
+        continue;
+      }
+      for (size_t k = 0; k < list.size(); ++k){
+        weights[4*v+k] = list[k].first/total;
+        joints[4*v+k] = list[k].second;
+      }
+    }
+    if (unweighted)
+      warn("mesh "+mesh+": vertices without weights follow no joint");
+    return true;
+  }
+
   std::unique_ptr<Mesh> readMesh(const cgltf_mesh& gmesh){
     std::unique_ptr<Mesh> mesh(new Mesh());
     std::string name = nameOf(gmesh.name, "mesh", &gmesh-mData->meshes);
     mesh->setName(name);
     mesh->setFilename(mPath);
-    //texture coordinates and colours for all primitives if one has them
+    //texture coordinates, colours and joints for all primitives if one has them
     bool hasTexCoords = false;
     bool hasColors = false;
+    bool hasJoints = false;
     for (cgltf_size p = 0; p < gmesh.primitives_count; ++p){
       hasTexCoords |= attribute(gmesh.primitives[p], cgltf_attribute_type_texcoord) != nullptr;
       hasColors |= attribute(gmesh.primitives[p], cgltf_attribute_type_color) != nullptr;
+      hasJoints |= attribute(gmesh.primitives[p], cgltf_attribute_type_joints) != nullptr &&
+        attribute(gmesh.primitives[p], cgltf_attribute_type_weights) != nullptr;
     }
+    int maxJoint = -1;
     std::map<const cgltf_material*, int> materials;
     int noTexCoord = -1;
     for (cgltf_size p = 0; p < gmesh.primitives_count; ++p){
@@ -463,6 +523,13 @@ private:
       if (colors.size() != count*colorComponents)
         colors.clear();
 
+      std::vector<float> joints, weights;
+      if (hasJoints && !skinWeights(prim, count, name, joints, weights)){
+        warn("mesh "+name+": a primitive without joints follows no joint");
+        joints.assign(count*4, 0.0f);
+        weights.assign(count*4, 0.0f);
+      }
+
       int vertexBase = mesh->getNumVertices();
       int normalBase = mesh->getNumNormals();
       int texBase = mesh->getNumTexCoords();
@@ -475,6 +542,15 @@ private:
           else{
             const float* c = &colors[colorComponents*i];
             mesh->addColor(linearToSrgb(c[0]), linearToSrgb(c[1]), linearToSrgb(c[2]), colorComponents == 4 ? c[3] : 1.0f);
+          }
+        }
+      }
+      if (hasJoints){
+        for (size_t i = 0; i < count; ++i){
+          mesh->addSkinWeights(&joints[4*i], &weights[4*i]);
+          for (int k = 0; k < 4; ++k){
+            if (weights[4*i+k] > 0 && joints[4*i+k] > maxJoint)
+              maxJoint = (int)joints[4*i+k];
           }
         }
       }
@@ -519,7 +595,67 @@ private:
       }
       mesh->addSubMesh(firstTriangle, mesh->getNumTriangles()-firstTriangle, materialIndex);
     }
+    mMaxJoint[mesh.get()] = maxJoint;
     return mesh;
+  }
+
+  //! the skins, shared by the nodes using them, and the skinned models
+  void readSkins(){
+    std::map<const cgltf_skin*, Skin*> skins;
+    for (const auto& entry : mNodes){
+      const cgltf_node* gnode = entry.first;
+      if (!gnode->skin || !gnode->mesh)
+        continue;
+      const cgltf_skin* gskin = gnode->skin;
+      std::string name = nameOf(gskin->name, "skin", gskin-mData->skins);
+      Model* model = static_cast<Model*>(entry.second);
+      Mesh* mesh = model->getMesh();
+      if (!mesh->isSkinned()){
+        warn("mesh "+mesh->getName()+" has no joints and weights; it isn't skinned by skin "+name);
+        continue;
+      }
+      if (gskin->joints_count > (cgltf_size)MAX_JOINTS){
+        warn("skin "+name+" has "+std::to_string(gskin->joints_count)+" joints; more than "+
+          std::to_string(MAX_JOINTS)+" aren't supported, so its mesh isn't skinned");
+        continue;
+      }
+      if (mMaxJoint[mesh] >= (int)gskin->joints_count){
+        warn("mesh "+mesh->getName()+" follows joints that skin "+name+" doesn't have; it isn't skinned");
+        continue;
+      }
+      std::vector<SceneNode*> joints;
+      for (cgltf_size j = 0; j < gskin->joints_count; ++j){
+        auto found = mNodes.find(gskin->joints[j]);
+        if (found == mNodes.end())
+          break;
+        joints.push_back(found->second);
+      }
+      if (joints.size() != gskin->joints_count){
+        warn("skin "+name+" has joints that aren't in the scene; its mesh isn't skinned");
+        continue;
+      }
+      Skin*& skin = skins[gskin];
+      if (!skin){
+        std::vector<float> matrices;
+        if (gskin->inverse_bind_matrices){
+          matrices = unpack(gskin->inverse_bind_matrices, 16);
+          if (matrices.size() != gskin->joints_count*16){
+            warn("skin "+name+": inverse bind matrices that can't be read are taken as identities");
+            matrices.clear();
+          }
+        }
+        std::unique_ptr<Skin> made(new Skin(name));
+        for (cgltf_size j = 0; j < gskin->joints_count; ++j){
+          Matrix inverseBind(Matrix::Identity);
+          if (!matrices.empty())
+            inverseBind = Matrix(&matrices[16*j]);
+          made->addJoint(joints[j]->getName(), inverseBind);
+        }
+        skin = made.get();
+        mModel.mSkins.push_back(std::move(made));
+      }
+      model->setSkin(skin, joints);
+    }
   }
 
   SceneNode* readNode(const cgltf_node* gnode){
@@ -589,6 +725,8 @@ private:
   std::map<size_t, std::shared_ptr<MaterialTexture>> mImages;
   //! the scene's nodes made from the file's (a node in two scenes would be read twice; the last is kept)
   std::map<const cgltf_node*, SceneNode*> mNodes;
+  //! the highest joint index of a skinned mesh's vertices (-1: none)
+  std::map<const Mesh*, int> mMaxJoint;
   std::set<std::string> mWarned;
 };
 
@@ -673,9 +811,11 @@ namespace{
 void addBounds(const SceneNode* node, const Matrix& parent, BBox& box){
   Matrix trafo = parent*node->getTrafo();
   if (node->getType() == SceneNode::MESH){
-    Mesh* mesh = static_cast<const Model*>(node)->getMesh();
+    const Model* model = static_cast<const Model*>(node);
+    Mesh* mesh = model->getMesh();
     if (mesh && mesh->getNumVertices() > 0){
-      BBox extents = mesh->getExtents();
+      //a skinned mesh in its current pose
+      BBox extents = model->getExtents();
       Vec3f lo = extents.getMin(), hi = extents.getMax();
       for (int i = 0; i < 8; ++i){
         Vec3f corner(i&1 ? hi.x : lo.x, i&2 ? hi.y : lo.y, i&4 ? hi.z : lo.z);

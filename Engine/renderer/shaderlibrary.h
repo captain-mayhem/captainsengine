@@ -9,6 +9,7 @@
 
 #include "gfxtypes.h"
 #include "../math/matrix.h"
+#include "../mesh/skin.h"
 
 namespace CGE{
 namespace Gfx{
@@ -25,6 +26,10 @@ enum BuiltinAttribute{
   ATTR_NORMAL = 1,
   ATTR_COLOR = 2,
   ATTR_TEXCOORD = 3,
+  //! a skinned vertex's four joints (Float4, the joints' indices in the skin)
+  ATTR_JOINTS = 4,
+  //! a skinned vertex's four weights (Float4, adding up to 1)
+  ATTR_WEIGHTS = 5,
 };
 
 //! uniform buffer slot of the CGE_Frame block (FrameUniforms)
@@ -35,6 +40,8 @@ const int SLOT_DRAW = 1;
 const int SLOT_MATERIAL = 2;
 //! uniform buffer slot of the CGE_Lights block (LightUniforms)
 const int SLOT_LIGHTS = 3;
+//! uniform buffer slot of the CGE_Skin block (JointUniforms) of skinned shaders
+const int SLOT_SKIN = 4;
 //! the lights a lit draw takes into account
 const int MAX_LIGHTS = 8;
 //! texture slot of the cge_texture sampler
@@ -107,6 +114,14 @@ struct LightUniforms{
 };
 static_assert(sizeof(LightUniforms) == 16+4*MAX_LIGHTS*16, "LightUniforms must match CGE_Lights");
 
+//! the CGE_Skin block (std140) of skinned shaders (skinning.glsl): the joint matrices
+/*! Each takes a vertex of the bind pose into the mesh node's space
+    (Skin::computeJointMatrices); the block always has all MAX_JOINTS. */
+struct JointUniforms{
+  Matrix joints[MAX_JOINTS];
+};
+static_assert(sizeof(JointUniforms) == 64*MAX_JOINTS, "JointUniforms must match CGE_Skin");
+
 //! a shader file compiled into a program (cge_embed_shaders in CMake)
 struct ShaderFile{
   //! the path it is loaded by, e.g. "engine/common.glsl"
@@ -143,6 +158,14 @@ enum class BuiltinShader{
   Pbr,
   //! Pbr with a colour per vertex (ATTR_COLOR, multiplied with the base colour)
   PbrVertexColor,
+  //! the skinned variants of Lit, LitVertexColor, Pbr and PbrVertexColor
+  /*! lit.vert with CGE_SKINNED defined: each vertex has four joints and
+      weights (ATTR_JOINTS, ATTR_WEIGHTS), and the joint matrices are in
+      the CGE_Skin block (SLOT_SKIN, DrawContext::setJointMatrices). */
+  LitSkinned,
+  LitVertexColorSkinned,
+  PbrSkinned,
+  PbrVertexColorSkinned,
 };
 
 //! Shader sources and the built-in shaders
@@ -163,11 +186,12 @@ public:
   static bool loadSource(const std::string& path, std::string& source);
   //! a shader description from a vertex and a fragment shader file
   /*! The description binds the engine's blocks and sampler (CGE_Frame,
-      CGE_Draw, CGE_Material, CGE_Lights, cge_texture and the samplers of
-      pbr.glsl); add more bindings
+      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, cge_texture and the
+      samplers of pbr.glsl); add more bindings
       before creating the shader. */
   /*! defines: names #defined at the start of both sources, for variants of
-      a shader (e.g. CGE_VERTEX_COLOR for lit.vert and lit.frag). */
+      a shader (e.g. CGE_VERTEX_COLOR for lit.vert and lit.frag, CGE_SKINNED
+      for lit.vert). */
   static bool loadDesc(const std::string& vertexPath, const std::string& fragmentPath, ShaderDesc& desc,
     const std::vector<std::string>& defines = {});
   //! the description of a built-in shader

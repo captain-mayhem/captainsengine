@@ -99,8 +99,19 @@ public:
   /*! They have to take the same vertex inputs and blocks; render techniques
       use them, e.g. for the light prepass's G-buffer. Without a
       vertexColorShader, draws with vertex colours use shader too (without
-      the colours). */
-  void setLitShader(Shader* shader, Shader* vertexColorShader = nullptr);
+      the colours). The skinned shaders replace the skinned variants
+      (LitSkinned ...); without them, skinned draws use the unskinned
+      replacements, and the meshes stay in their bind pose. */
+  void setLitShader(Shader* shader, Shader* vertexColorShader = nullptr, Shader* skinnedShader = nullptr,
+    Shader* skinnedVertexColorShader = nullptr);
+
+  // --- CGE_Skin, for skinned draws ---
+
+  //! the joint matrices of the next skinned draws (Skin::computeJointMatrices); count 0 for none
+  /*! The first MAX_JOINTS are used; they're copied. */
+  void setJointMatrices(const Matrix* joints, int count);
+  //! the number of joint matrices set; 0 when draws aren't skinned
+  int getNumJoints() const;
 
   // --- texture and pipeline state ---
 

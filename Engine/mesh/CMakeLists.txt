@@ -10,6 +10,8 @@ SET(Engine_mesh_SRCS
 
 SET(Engine_mesh_HDRS
 	${PRE}/animation.h
+	${PRE}/skin.cpp
+	${PRE}/skin.h
 	${PRE}/mesh.h
 	${PRE}/model.h
 	${PRE}/modelfile.h

@@ -16,6 +16,7 @@
 
 #include "../system/engine.h"
 #include "../renderer/drawcontext.h"
+#include "skin.h"
 #include "../renderer/renderdevice.h"
 #include "../renderer/textureloader.h"
 #include "../math/ray.h"
@@ -104,6 +105,11 @@ void Mesh::addNormal(float x, float y, float z){
 
 void Mesh::addColor(float r, float g, float b, float a){
   mColors.push_back(Vec4f(r, g, b, a));
+}
+
+void Mesh::addSkinWeights(const float joints[4], const float weights[4]){
+  mJoints.push_back(Vec4f(joints[0], joints[1], joints[2], joints[3]));
+  mWeights.push_back(Vec4f(weights[0], weights[1], weights[2], weights[3]));
 }
 
 int Mesh::addMaterial(Material* material){
@@ -409,7 +415,8 @@ void Mesh::buildDrawData(std::vector<float>& vdata, std::vector<int>& idata){
   std::map<Vec3i, int> distinctVertices;
   vdata.clear();
   bool colors = !mColors.empty();
-  vdata.reserve(numVertices_*(3 + 3 + 2 + (colors ? 4 : 0)));
+  bool skinned = !mJoints.empty();
+  vdata.reserve(numVertices_*(3 + 3 + 2 + (colors ? 4 : 0) + (skinned ? 8 : 0)));
   idata.clear();
   idata.reserve(numTriangles_ * 3);
   int vidx = 0;
@@ -451,6 +458,14 @@ void Mesh::buildDrawData(std::vector<float>& vdata, std::vector<int>& idata){
             Vec4f col = tri->data[j] < (int)mColors.size() ? mColors[tri->data[j]] : Vec4f(1, 1, 1, 1);
             vdata.push_back(col.x); vdata.push_back(col.y); vdata.push_back(col.z); vdata.push_back(col.w);
           }
+          if (skinned){
+            //a vertex without joints has no weights, and stays where it is
+            bool has = tri->data[j] < (int)mJoints.size();
+            Vec4f joint = has ? mJoints[tri->data[j]] : Vec4f(0, 0, 0, 0);
+            Vec4f weight = has ? mWeights[tri->data[j]] : Vec4f(0, 0, 0, 0);
+            vdata.push_back(joint.x); vdata.push_back(joint.y); vdata.push_back(joint.z); vdata.push_back(joint.w);
+            vdata.push_back(weight.x); vdata.push_back(weight.y); vdata.push_back(weight.z); vdata.push_back(weight.w);
+          }
           idata.push_back(vidx);
           distinctVertices[idx] = ++vidx;
         }
@@ -474,7 +489,7 @@ bool Mesh::buildBuffers(Gfx::RenderDevice& device){
 namespace{
 
 //! the vertex layout of buildDrawData's vertices
-Gfx::VertexLayout meshLayout(bool texCoords, bool colors){
+Gfx::VertexLayout meshLayout(bool texCoords, bool colors, bool skinned){
   using namespace Gfx;
   VertexLayout layout;
   int offset = 0;
@@ -490,6 +505,12 @@ Gfx::VertexLayout meshLayout(bool texCoords, bool colors){
     layout.attributes.push_back({ATTR_COLOR, VertexFormat::Float4, 0, offset});
     offset += 4*sizeof(float);
   }
+  if (skinned){
+    layout.attributes.push_back({ATTR_JOINTS, VertexFormat::Float4, 0, offset});
+    offset += 4*sizeof(float);
+    layout.attributes.push_back({ATTR_WEIGHTS, VertexFormat::Float4, 0, offset});
+    offset += 4*sizeof(float);
+  }
   layout.buffers.push_back({offset, false});
   return layout;
 }
@@ -501,7 +522,7 @@ bool Mesh::createDeviceResources(Gfx::RenderDevice& device, const std::vector<fl
   mDeviceTried = true;
   mVertices = device.createBuffer({BufferType::Vertex, Usage::Immutable, vdata.size()*sizeof(float)}, vdata.data());
   mIndices = device.createBuffer({BufferType::Index, Usage::Immutable, idata.size()*sizeof(int)}, idata.data());
-  mLayout = meshLayout(numTexCoords_ > 0, !mColors.empty());
+  mLayout = meshLayout(numTexCoords_ > 0, !mColors.empty(), !mJoints.empty());
   //the materials' textures, each file once
   mMaterialTextures.assign(mMaterials.size(), nullptr);
   mPbrTextures.assign(mMaterials.size(), {nullptr, nullptr, nullptr, nullptr});
@@ -551,6 +572,8 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part){
   Gfx::Texture* texture = ctx.getTexture();
   Gfx::Sampler* sampler = ctx.getSampler();
   Gfx::CullMode cull = ctx.getCull();
+  //without joint matrices, a skinned mesh is drawn in its bind pose
+  bool skinned = !mJoints.empty() && ctx.getNumJoints() > 0;
   for (const SubMesh& msh : mDrawList){
     Material* mat = mMaterials[msh.material];
     //no material is assumed opaque
@@ -575,7 +598,13 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part){
     //double-sided materials are seen from behind too
     ctx.setCull(mat && mat->isDoubleSided() ? Gfx::CullMode::Off : cull);
     Gfx::BuiltinShader shader;
-    if (pbr)
+    if (skinned){
+      if (pbr)
+        shader = mColors.empty() ? Gfx::BuiltinShader::PbrSkinned : Gfx::BuiltinShader::PbrVertexColorSkinned;
+      else
+        shader = mColors.empty() ? Gfx::BuiltinShader::LitSkinned : Gfx::BuiltinShader::LitVertexColorSkinned;
+    }
+    else if (pbr)
       shader = mColors.empty() ? Gfx::BuiltinShader::Pbr : Gfx::BuiltinShader::PbrVertexColor;
     else
       shader = mColors.empty() ? Gfx::BuiltinShader::Lit : Gfx::BuiltinShader::LitVertexColor;
@@ -589,13 +618,23 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part){
 }
 
 //! intersects a ray and a triangle
-float Mesh::intersect(const CGE::Ray& r) const{
+float Mesh::intersect(const CGE::Ray& r, const std::vector<Matrix>* joints) const{
   float intersection = FLT_MAX;
+  //the skinned positions, each vertex once
+  std::vector<Vec3f> skinned;
+  if (joints && !mJoints.empty()){
+    skinned.resize(vertices_.size());
+    for (size_t i = 0; i < vertices_.size(); ++i)
+      skinned[i] = getSkinnedVertex((int)i, *joints);
+  }
+  auto position = [&](int index){
+    return skinned.empty() ? getVertex(index) : skinned[index];
+  };
   //go over all triangles
   for (unsigned i = 0; i < triangles_.size(); i++){
-    Vector3D v0 = vertices_[triangles_[i]->v0];
-    Vector3D e1 = vertices_[triangles_[i]->v1] - v0;
-    Vector3D e2 = vertices_[triangles_[i]->v2] - v0;
+    Vector3D v0 = position(triangles_[i]->v0);
+    Vector3D e1 = position(triangles_[i]->v1) - v0;
+    Vector3D e2 = position(triangles_[i]->v2) - v0;
     Vector3D p = r.getDirection().cross(e2);
     float a = e1.dot(p);
     if (a > -1e-7 && a < 1e-7)
@@ -619,6 +658,24 @@ float Mesh::intersect(const CGE::Ray& r) const{
   return intersection;
 }
 
+Vec3f Mesh::getSkinnedVertex(int i, const std::vector<Matrix>& joints) const{
+  Vec3f point = getVertex(i);
+  if (i >= (int)mJoints.size())
+    return point;
+  const Vec4f& joint = mJoints[i];
+  const Vec4f& weight = mWeights[i];
+  float j[4] = {joint.x, joint.y, joint.z, joint.w};
+  float w[4] = {weight.x, weight.y, weight.z, weight.w};
+  return Skin::skinPoint(point, joints, j, w);
+}
+
+BBox Mesh::getSkinnedExtents(const std::vector<Matrix>& joints) const{
+  BBox box;
+  for (int i = 0; i < numVertices_; ++i)
+    box.addPoint(getSkinnedVertex(i, joints));
+  return box;
+}
+
 bool Mesh::getTriangle(int i, Vector3D** result) const{
   if (i >= numTriangles_)
     return false;
@@ -637,6 +694,8 @@ void Mesh::clear(){
   texCoords_.clear();
   mNormals.clear();
   mColors.clear();
+  mJoints.clear();
+  mWeights.clear();
   indices_.clear();
   name_ = "none";
   filename_ = "none";

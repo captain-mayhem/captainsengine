@@ -1,0 +1,552 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "make_fixtures.py"
+ },
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 36,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 36,
+   "byteLength": 12,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 48,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 96,
+   "byteLength": 12,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 108,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 156,
+   "byteLength": 12,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 168,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 216,
+   "byteLength": 12,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 228,
+   "byteLength": 48,
+   "target": 34962
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "min": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "max": [
+    1.0,
+    1.0,
+    0.0
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5121,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5121,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5121,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5121,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  }
+ ],
+ "meshes": [
+  {
+   "name": "many",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "JOINTS_0": 1,
+      "WEIGHTS_0": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "eight",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "JOINTS_0": 3,
+      "WEIGHTS_0": 4,
+      "JOINTS_1": 5,
+      "WEIGHTS_1": 6
+     }
+    }
+   ]
+  },
+  {
+   "name": "beyond",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "JOINTS_0": 7,
+      "WEIGHTS_0": 8
+     }
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "joint 0"
+  },
+  {
+   "name": "joint 1"
+  },
+  {
+   "name": "joint 2"
+  },
+  {
+   "name": "joint 3"
+  },
+  {
+   "name": "joint 4"
+  },
+  {
+   "name": "joint 5"
+  },
+  {
+   "name": "joint 6"
+  },
+  {
+   "name": "joint 7"
+  },
+  {
+   "name": "joint 8"
+  },
+  {
+   "name": "joint 9"
+  },
+  {
+   "name": "joint 10"
+  },
+  {
+   "name": "joint 11"
+  },
+  {
+   "name": "joint 12"
+  },
+  {
+   "name": "joint 13"
+  },
+  {
+   "name": "joint 14"
+  },
+  {
+   "name": "joint 15"
+  },
+  {
+   "name": "joint 16"
+  },
+  {
+   "name": "joint 17"
+  },
+  {
+   "name": "joint 18"
+  },
+  {
+   "name": "joint 19"
+  },
+  {
+   "name": "joint 20"
+  },
+  {
+   "name": "joint 21"
+  },
+  {
+   "name": "joint 22"
+  },
+  {
+   "name": "joint 23"
+  },
+  {
+   "name": "joint 24"
+  },
+  {
+   "name": "joint 25"
+  },
+  {
+   "name": "joint 26"
+  },
+  {
+   "name": "joint 27"
+  },
+  {
+   "name": "joint 28"
+  },
+  {
+   "name": "joint 29"
+  },
+  {
+   "name": "joint 30"
+  },
+  {
+   "name": "joint 31"
+  },
+  {
+   "name": "joint 32"
+  },
+  {
+   "name": "joint 33"
+  },
+  {
+   "name": "joint 34"
+  },
+  {
+   "name": "joint 35"
+  },
+  {
+   "name": "joint 36"
+  },
+  {
+   "name": "joint 37"
+  },
+  {
+   "name": "joint 38"
+  },
+  {
+   "name": "joint 39"
+  },
+  {
+   "name": "joint 40"
+  },
+  {
+   "name": "joint 41"
+  },
+  {
+   "name": "joint 42"
+  },
+  {
+   "name": "joint 43"
+  },
+  {
+   "name": "joint 44"
+  },
+  {
+   "name": "joint 45"
+  },
+  {
+   "name": "joint 46"
+  },
+  {
+   "name": "joint 47"
+  },
+  {
+   "name": "joint 48"
+  },
+  {
+   "name": "joint 49"
+  },
+  {
+   "name": "joint 50"
+  },
+  {
+   "name": "joint 51"
+  },
+  {
+   "name": "joint 52"
+  },
+  {
+   "name": "joint 53"
+  },
+  {
+   "name": "joint 54"
+  },
+  {
+   "name": "joint 55"
+  },
+  {
+   "name": "joint 56"
+  },
+  {
+   "name": "joint 57"
+  },
+  {
+   "name": "joint 58"
+  },
+  {
+   "name": "joint 59"
+  },
+  {
+   "name": "joint 60"
+  },
+  {
+   "name": "joint 61"
+  },
+  {
+   "name": "joint 62"
+  },
+  {
+   "name": "joint 63"
+  },
+  {
+   "name": "joint 64"
+  },
+  {
+   "name": "many",
+   "mesh": 0,
+   "skin": 0
+  },
+  {
+   "name": "eight",
+   "mesh": 1,
+   "skin": 1
+  },
+  {
+   "name": "beyond",
+   "mesh": 2,
+   "skin": 2
+  }
+ ],
+ "skins": [
+  {
+   "name": "big",
+   "joints": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64
+   ]
+  },
+  {
+   "name": "eight",
+   "joints": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ]
+  },
+  {
+   "name": "small",
+   "joints": [
+    0,
+    1
+   ]
+  }
+ ],
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67
+   ]
+  }
+ ],
+ "buffers": [
+  {
+   "byteLength": 276,
+   "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAQAAAAEAAAABAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAECAwABAgMAAQIDAACAPwAAAEAAAEBAAACAQAAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAABAUGBwQFBgcEBQYHAACgQAAAwEAAAOBAAAAAQQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAMAAAADAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAA"
+  }
+ ]
+}
