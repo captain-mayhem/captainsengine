@@ -16,7 +16,7 @@ TR_CHANNEL(CGE_DrawContext);
 
 namespace{
 
-const int BUILTIN_COUNT = (int)BuiltinShader::PbrVertexColor+1;
+const int BUILTIN_COUNT = (int)BuiltinShader::PbrVertexColorSkinned+1;
 
 //! the metallic-roughness textures' slots, in the order of MaterialTextureBit
 const int MATERIAL_SLOTS[] = {SLOT_METALLIC_ROUGHNESS, SLOT_NORMAL_MAP, SLOT_OCCLUSION, SLOT_EMISSIVE};
@@ -122,6 +122,13 @@ struct DrawContext::Impl{
   Bound lightsBound;
   Shader* litShader = nullptr;
   Shader* litVertexColorShader = nullptr;
+  Shader* litSkinnedShader = nullptr;
+  Shader* litSkinnedVertexColorShader = nullptr;
+
+  JointUniforms joints;
+  int jointCount = 0;
+  bool jointsDirty = true;
+  Bound jointsBound;
 
   Texture* texture = nullptr;
   Sampler* sampler = nullptr;
@@ -277,9 +284,30 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   copy4(uniforms.attenuation[index], light.getAttenuation(), 0, 0, 0);
 }
 
-void DrawContext::setLitShader(Shader* shader, Shader* vertexColorShader){
+void DrawContext::setLitShader(Shader* shader, Shader* vertexColorShader, Shader* skinnedShader,
+  Shader* skinnedVertexColorShader){
   impl_->litShader = shader;
   impl_->litVertexColorShader = vertexColorShader;
+  impl_->litSkinnedShader = skinnedShader;
+  impl_->litSkinnedVertexColorShader = skinnedVertexColorShader;
+}
+
+void DrawContext::setJointMatrices(const Matrix* joints, int count){
+  Impl& d = *impl_;
+  if (count > MAX_JOINTS)
+    count = MAX_JOINTS;
+  if (!joints || count < 0)
+    count = 0;
+  d.jointCount = count;
+  if (count == 0)
+    return;
+  for (int i = 0; i < count; ++i)
+    d.joints.joints[i] = joints[i];
+  d.jointsDirty = true;
+}
+
+int DrawContext::getNumJoints() const{
+  return impl_->jointCount;
 }
 
 void DrawContext::setTexture(Texture* texture, Sampler* sampler){
@@ -323,6 +351,16 @@ CullMode DrawContext::getCull() const{
 }
 
 Shader* DrawContext::getShader(BuiltinShader shader){
+  //the replacements of the skinned variants, or else of the unskinned ones
+  if (impl_->litShader){
+    bool vertexColor = shader == BuiltinShader::LitVertexColorSkinned || shader == BuiltinShader::PbrVertexColorSkinned;
+    if (shader == BuiltinShader::LitSkinned || shader == BuiltinShader::PbrSkinned || vertexColor){
+      Impl& d = *impl_;
+      if (d.litSkinnedShader)
+        return vertexColor && d.litSkinnedVertexColorShader ? d.litSkinnedVertexColorShader : d.litSkinnedShader;
+      shader = vertexColor ? BuiltinShader::LitVertexColor : BuiltinShader::Lit;
+    }
+  }
   if (shader == BuiltinShader::Lit && impl_->litShader)
     return impl_->litShader;
   if ((shader == BuiltinShader::LitVertexColor || shader == BuiltinShader::PbrVertexColor) && impl_->litShader)
@@ -399,6 +437,10 @@ void DrawContext::forgetShader(Shader* shader){
     impl_->litShader = nullptr;
   if (impl_->litVertexColorShader == shader)
     impl_->litVertexColorShader = nullptr;
+  if (impl_->litSkinnedShader == shader)
+    impl_->litSkinnedShader = nullptr;
+  if (impl_->litSkinnedVertexColorShader == shader)
+    impl_->litSkinnedVertexColorShader = nullptr;
 }
 
 bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveType primitive){
@@ -436,9 +478,17 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
     d.updateLightData();
   if (!d.bind(SLOT_LIGHTS, &d.lightData, sizeof(d.lightData), d.lightsDirty, d.lightsBound))
     return false;
+  //a skinned shader reads the whole block; the matrices past jointCount are left as they were
+  if (d.jointCount > 0 && !d.bind(SLOT_SKIN, &d.joints, sizeof(d.joints), d.jointsDirty, d.jointsBound))
+    return false;
 
   //the metallic-roughness shaders sample all their slots
-  bool pbr = shader == d.builtins[(int)BuiltinShader::Pbr].get() || shader == d.builtins[(int)BuiltinShader::PbrVertexColor].get();
+  bool pbr = false;
+  for (BuiltinShader builtin : {BuiltinShader::Pbr, BuiltinShader::PbrVertexColor, BuiltinShader::PbrSkinned,
+    BuiltinShader::PbrVertexColorSkinned}){
+    if (shader && shader == d.builtins[(int)builtin].get())
+      pbr = true;
+  }
   if (d.texture || pbr){
     Sampler* sampler = d.sampler;
     if (!sampler){

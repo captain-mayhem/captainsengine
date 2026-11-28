@@ -116,7 +116,8 @@ bool ShaderLibrary::loadDesc(const std::string& vertexPath, const std::string& f
     desc.vertexSource = header+desc.vertexSource;
     desc.fragmentSource = header+desc.fragmentSource;
   }
-  desc.uniformBlocks = {{"CGE_Frame", SLOT_FRAME}, {"CGE_Draw", SLOT_DRAW}, {"CGE_Material", SLOT_MATERIAL}, {"CGE_Lights", SLOT_LIGHTS}};
+  desc.uniformBlocks = {{"CGE_Frame", SLOT_FRAME}, {"CGE_Draw", SLOT_DRAW}, {"CGE_Material", SLOT_MATERIAL}, {"CGE_Lights", SLOT_LIGHTS},
+    {"CGE_Skin", SLOT_SKIN}};
   desc.textures = {{"cge_texture", SLOT_TEXTURE}, {"cge_metallicRoughnessTexture", SLOT_METALLIC_ROUGHNESS},
     {"cge_normalTexture", SLOT_NORMAL_MAP}, {"cge_occlusionTexture", SLOT_OCCLUSION}, {"cge_emissiveTexture", SLOT_EMISSIVE}};
   if (desc.name.empty())
@@ -158,6 +159,22 @@ ShaderDesc ShaderLibrary::getBuiltinDesc(BuiltinShader shader){
     case BuiltinShader::PbrVertexColor:
       loadDesc("engine/lit.vert", "engine/pbr.frag", desc, {"CGE_VERTEX_COLOR"});
       desc.name = "engine/pbr_vertex_color";
+      return desc;
+    case BuiltinShader::LitSkinned:
+      loadDesc("engine/lit.vert", "engine/lit.frag", desc, {"CGE_SKINNED"});
+      desc.name = "engine/lit_skinned";
+      return desc;
+    case BuiltinShader::LitVertexColorSkinned:
+      loadDesc("engine/lit.vert", "engine/lit.frag", desc, {"CGE_VERTEX_COLOR", "CGE_SKINNED"});
+      desc.name = "engine/lit_vertex_color_skinned";
+      return desc;
+    case BuiltinShader::PbrSkinned:
+      loadDesc("engine/lit.vert", "engine/pbr.frag", desc, {"CGE_SKINNED"});
+      desc.name = "engine/pbr_skinned";
+      return desc;
+    case BuiltinShader::PbrVertexColorSkinned:
+      loadDesc("engine/lit.vert", "engine/pbr.frag", desc, {"CGE_VERTEX_COLOR", "CGE_SKINNED"});
+      desc.name = "engine/pbr_vertex_color_skinned";
       return desc;
   }
   //the built-in files are part of the engine library, so this can't fail

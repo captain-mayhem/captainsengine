@@ -9,6 +9,7 @@
 
 #include "animation.h"
 #include "mesh.h"
+#include "skin.h"
 #include "../math/bbox.h"
 
 namespace CGE{
@@ -44,15 +45,20 @@ class RenderDevice;
     textures' colours. The animations become AnimationClips (translations,
     rotations and scales of the nodes, with each interpolation), whose
     channels find their nodes by their paths from the root, so they play
-    on copies of the nodes too (AnimationPlayer). Cameras, lights, skins,
+    on copies of the nodes too (AnimationPlayer). Skins become Skins of
+    the skinned Models (Model::setSkin): the joints' inverse bind matrices,
+    and each vertex's strongest four joints (JOINTS_n, WEIGHTS_n) with
+    their weights normalised; a skin with more than MAX_JOINTS joints is
+    left out. The joints are nodes, so animations move the skinned meshes.
+    Cameras, lights,
     morph targets and their weights' animations, tangents (the Pbr shader
     makes its own), samplers and texture transforms are left out;
     getWarnings lists what a file had of them.
     glTF's coordinate system (y up, front faces counter-clockwise) and
     column-major matrices are the engine's.
 
-    The meshes belong to the model file. The nodes refer to them, so copies
-    of the nodes (SceneNode::clone) must not outlive it. */
+    The meshes and skins belong to the model file. The nodes refer to them,
+    so copies of the nodes (SceneNode::clone) must not outlive it. */
 class CGE_API ModelFile{
 public:
   ~ModelFile();
@@ -66,6 +72,8 @@ public:
   SceneNode* findNode(const std::string& name) const;
   //! the meshes, in the file's order
   const std::vector<std::unique_ptr<Mesh>>& getMeshes() const {return mMeshes;}
+  //! the skins, used by the skinned models (Model::getSkin) of the hierarchy and its copies
+  const std::vector<std::unique_ptr<Skin>>& getSkins() const {return mSkins;}
   //! the animations, in the file's order, to be played on the root or a copy of it
   const std::vector<AnimationClip>& getAnimations() const {return mAnimations;}
   //! the first animation of that name; nullptr if there is none
@@ -83,6 +91,7 @@ private:
   friend class GltfReader;
   std::unique_ptr<SceneNode> mRoot;
   std::vector<std::unique_ptr<Mesh>> mMeshes;
+  std::vector<std::unique_ptr<Skin>> mSkins;
   std::vector<AnimationClip> mAnimations;
   std::vector<std::string> mWarnings;
 };

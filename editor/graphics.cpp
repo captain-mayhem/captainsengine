@@ -233,7 +233,8 @@ namespace{
 void addBounds(const SceneNode* node, const Matrix& parent, Vec3f& lower, Vec3f& upper){
   Matrix trafo = parent*node->getTrafo();
   if (node->getType() == SceneNode::MESH && ((const Model*)node)->getMesh()){
-    BBox box = ((const Model*)node)->getMesh()->getExtents();
+    //a skinned mesh in its pose
+    BBox box = ((const Model*)node)->getExtents();
     Vec3f lo = box.getMin();
     Vec3f hi = box.getMax();
     for (int i = 0; i < 8; ++i){

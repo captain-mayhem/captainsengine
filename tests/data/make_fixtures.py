@@ -782,6 +782,132 @@ def animated_model():
     return g
 
 
+def skinned_model():
+    """A cylinder along y (radius 0.25, 2 high, rings every 0.25) skinned to
+    the joints root > middle > top at the heights 0, 1 and 2, with the
+    weights blending from one joint to the next. The mesh node stands at x
+    5, which the skinned draw ignores. "bend" turns the middle joint a
+    quarter round z in 1 s. test_skin.cpp checks what it reads against
+    this; the weights of the third ring are stored doubled (normalised when
+    read) and the joints as unsigned bytes."""
+    g = Gltf()
+    sides = 8
+    positions, normals, joints, weights = [], [], [], []
+    for ring in range(9):
+        y = ring * 0.25
+        # the weight of the joint below and the one above the vertex
+        if y <= 1.0:
+            pair, upper = (0, 1), y
+        else:
+            pair, upper = (1, 2), y - 1.0
+        scale = 2.0 if ring == 2 else 1.0
+        for side in range(sides):
+            a = 2 * math.pi * side / sides
+            positions.append((0.25 * math.cos(a), y, 0.25 * math.sin(a)))
+            normals.append((math.cos(a), 0.0, math.sin(a)))
+            joints.append((pair[0], pair[1], 0, 0))
+            weights.append(((1.0 - upper) * scale, upper * scale, 0.0, 0.0))
+    indices = []
+    for ring in range(8):
+        for side in range(sides):
+            a = ring * sides + side
+            b = ring * sides + (side + 1) % sides
+            # counter-clockwise seen from outside
+            indices += [a, b + sides, b, a, a + sides, b + sides]
+    g.add("materials", {"name": "skin", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.6, 0.4, 1.0],
+                                                                 "metallicFactor": 0.0, "roughnessFactor": 0.6}})
+    g.add("meshes", {"name": "cylinder", "primitives": [{
+        "attributes": {
+            "POSITION": g.accessor(positions, "VEC3", GL_FLOAT),
+            "NORMAL": g.accessor(normals, "VEC3", GL_FLOAT),
+            "JOINTS_0": g.accessor(joints, "VEC4", GL_UNSIGNED_BYTE),
+            "WEIGHTS_0": g.accessor(weights, "VEC4", GL_FLOAT),
+        },
+        "indices": g.accessor(indices, "SCALAR", GL_UNSIGNED_SHORT, indices=True),
+        "material": 0}]})
+    # the inverse bind matrices: the joints stand at 0, 1 and 2 (column-major)
+    inverse_bind = [(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -float(h), 0.0, 1.0)
+                    for h in range(3)]
+    g.add("skins", {"name": "body", "joints": [1, 2, 3], "skeleton": 1,
+                    "inverseBindMatrices": g.accessor(inverse_bind, "MAT4", GL_FLOAT)})
+    g.doc["nodes"] = [
+        {"name": "cylinder", "mesh": 0, "skin": 0, "translation": [5.0, 0.0, 0.0]},
+        {"name": "root", "children": [2]},
+        {"name": "middle", "translation": [0.0, 1.0, 0.0], "children": [3]},
+        {"name": "top", "translation": [0.0, 1.0, 0.0]},
+    ]
+    g.doc["scenes"] = [{"nodes": [0, 1]}]
+    g.doc["scene"] = 0
+    s = math.sqrt(0.5)
+    g.add("animations", {"name": "bend",
+                         "samplers": [{"input": g.accessor([0.0, 1.0], "SCALAR", GL_FLOAT),
+                                       "output": g.accessor([(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, s, s)], "VEC4", GL_FLOAT),
+                                       "interpolation": "LINEAR"}],
+                         "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}]})
+    return g
+
+
+def skinned_quad():
+    """For the drawing tests: a white quad from (0, 0) to (1, 2), its lower
+    half on the joint "base" (at 0), its top edge on "tip" (at 1)."""
+    g = Gltf()
+    positions = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0), (1.0, 2.0, 0.0), (0.0, 2.0, 0.0)]
+    g.add("materials", {"pbrMetallicRoughness": {"metallicFactor": 0.0}})
+    g.add("meshes", {"primitives": [{
+        "attributes": {
+            "POSITION": g.accessor(positions, "VEC3", GL_FLOAT),
+            "NORMAL": g.accessor([(0.0, 0.0, 1.0)] * 6, "VEC3", GL_FLOAT),
+            "TEXCOORD_0": g.accessor([(0.0, 0.0)] * 6, "VEC2", GL_FLOAT),
+            "JOINTS_0": g.accessor([(0, 0, 0, 0)] * 4 + [(1, 0, 0, 0)] * 2, "VEC4", GL_UNSIGNED_SHORT),
+            "WEIGHTS_0": g.accessor([(255, 0, 0, 0)] * 6, "VEC4", GL_UNSIGNED_BYTE, normalized=True),
+        },
+        "indices": g.accessor([0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5], "SCALAR", GL_UNSIGNED_SHORT, indices=True),
+        "material": 0}]})
+    g.add("skins", {"joints": [1, 2], "inverseBindMatrices": g.accessor(
+        [(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -float(h), 0.0, 1.0) for h in range(2)],
+        "MAT4", GL_FLOAT)})
+    g.doc["nodes"] = [
+        {"name": "quad", "mesh": 0, "skin": 0},
+        {"name": "base", "children": [2]},
+        {"name": "tip", "translation": [0.0, 1.0, 0.0]},
+    ]
+    g.doc["scenes"] = [{"nodes": [0, 1]}]
+    return g
+
+
+def skinned_problems():
+    """Skins the reader leaves out or changes, each with its warning: 65
+    joints (more than the engine's 64), eight influences on a vertex (the
+    strongest four are kept), a vertex without weights, and a mesh skinned
+    by a skin with fewer joints than its vertices name."""
+    g = Gltf()
+    triangle = g.accessor([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], "VEC3", GL_FLOAT)
+    one = [(0, 0, 0, 0)] * 3
+    g.add("meshes", {"name": "many", "primitives": [{"attributes": {
+        "POSITION": triangle, "JOINTS_0": g.accessor([(64, 0, 0, 0)] * 3, "VEC4", GL_UNSIGNED_BYTE),
+        "WEIGHTS_0": g.accessor([(1.0, 0.0, 0.0, 0.0)] * 3, "VEC4", GL_FLOAT)}}]})
+    # vertex 0: joints 0..7 with the weights 1..8 (the strongest: 7, 6, 5, 4);
+    # vertex 1 has no weights
+    g.add("meshes", {"name": "eight", "primitives": [{"attributes": {
+        "POSITION": triangle,
+        "JOINTS_0": g.accessor([(0, 1, 2, 3)] * 3, "VEC4", GL_UNSIGNED_BYTE),
+        "WEIGHTS_0": g.accessor([(1.0, 2.0, 3.0, 4.0), (0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)], "VEC4", GL_FLOAT),
+        "JOINTS_1": g.accessor([(4, 5, 6, 7)] * 3, "VEC4", GL_UNSIGNED_BYTE),
+        "WEIGHTS_1": g.accessor([(5.0, 6.0, 7.0, 8.0), (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)], "VEC4", GL_FLOAT)}}]})
+    g.add("meshes", {"name": "beyond", "primitives": [{"attributes": {
+        "POSITION": triangle, "JOINTS_0": g.accessor([(3, 0, 0, 0)] * 3, "VEC4", GL_UNSIGNED_BYTE),
+        "WEIGHTS_0": g.accessor([(1.0, 0.0, 0.0, 0.0)] * 3, "VEC4", GL_FLOAT)}}]})
+    g.doc["nodes"] = [{"name": "joint %d" % i} for i in range(65)] + [
+        {"name": "many", "mesh": 0, "skin": 0},
+        {"name": "eight", "mesh": 1, "skin": 1},
+        {"name": "beyond", "mesh": 2, "skin": 2},
+    ]
+    g.doc["skins"] = [{"name": "big", "joints": list(range(65))}, {"name": "eight", "joints": list(range(8))},
+                      {"name": "small", "joints": [0, 1]}]
+    g.doc["scenes"] = [{"nodes": list(range(68))}]
+    return g
+
+
 def quad_model(name, x0, y0, x1, y1, material, colors=None, texcoords=True, clockwise=False, normal=(0.0, 0.0, 1.0)):
     """A one-quad model for the drawing tests. Clockwise: seen from +z, the
     quad shows its back."""
@@ -838,6 +964,10 @@ def gltf_models():
     parts.write(path("parts_embedded.gltf"), "embedded")
     parts.write(path("parts.glb"), "glb")
     animated_model().write(path("animated.gltf"), "embedded")
+    skinned_model().write(path("skinned.gltf"), "embedded")
+    skinned_model().write(path("skinned.glb"), "glb")
+    skinned_quad().write(path("skinned_quad.gltf"), "embedded")
+    skinned_problems().write(path("skinned_problems.gltf"), "embedded")
 
     # the drawing tests: image.png on a quad of 3x2 pixels; grey vertex
     # colours (linear 0.5, sRGB 188) on a white quad; rgba.png (an opaque red

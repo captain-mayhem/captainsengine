@@ -4,8 +4,11 @@
 
 #include <cge_export.h>
 
+#include <vector>
+
 #include "../renderer/scenenode.h"
 #include "../mesh/mesh.h"
+#include "../mesh/skin.h"
 
 namespace CGE{
 class BoundingObject;
@@ -46,6 +49,21 @@ public:
   void setAttrib(int position, int value) {attribs_[position] = value;}
   //! Get an attribute
   int getAttrib(int position) {return attribs_[position];}
+  //! skins the mesh with a skin and its joint nodes (one per joint of the skin, in its order)
+  /*! The joints are nodes of the same hierarchy; they're kept as the ways
+      from the model to them (NodePath), so a copy of a node above the
+      model and its joints is skinned by the copies of the joints. Joints
+      not in the model's hierarchy, or more joints than MAX_JOINTS, leave
+      the model unskinned. nullptr: no skin. The skin isn't owned. */
+  void setSkin(const Skin* skin, const std::vector<SceneNode*>& joints);
+  //! the skin; nullptr for none
+  const Skin* getSkin() const {return mSkin;}
+  //! the joint nodes, found from the model; false if one of them isn't there (or there's no skin)
+  bool getJointNodes(std::vector<SceneNode*>& joints) const;
+  //! the joint matrices of the current pose (Skin::computeJointMatrices); false if the model isn't skinned now
+  bool computeJointMatrices(std::vector<Matrix>& joints) const;
+  //! the box around the mesh in the model's space: skinned in the current pose, if it is skinned
+  BBox getExtents() const;
 protected:
   //! draws the mesh
   /*! The mesh's materials decide the textures. Submeshes without a
@@ -60,6 +78,9 @@ protected:
   Gfx::Texture* deviceTextures_[MAX_TEXTURES];
   //! The model attributes
   int attribs_[MAX_ATTRIBS];
+  //! the skin and the ways to its joints
+  const Skin* mSkin;
+  std::vector<NodePath> mJoints;
 };
 
 };

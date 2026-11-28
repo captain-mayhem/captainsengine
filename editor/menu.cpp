@@ -265,11 +265,15 @@ void addModelDialog(){
 
 // --- the selected model ---
 
-//! the node and its children as a tree, with the names of their meshes
+//! the node and its children as a tree, with the names of their meshes and skins
 void nodeTree(SceneNode* node){
   string label = node->getName().empty() ? "(no name)" : node->getName();
-  if (node->getType() == SceneNode::MESH && ((Model*)node)->getMesh())
-    label += "  [mesh "+((Model*)node)->getMesh()->getName()+"]";
+  if (node->getType() == SceneNode::MESH && ((Model*)node)->getMesh()){
+    Model* model = (Model*)node;
+    label += "  [mesh "+model->getMesh()->getName()+"]";
+    if (const CGE::Skin* skin = model->getSkin())
+      label += "  [skin "+skin->getName()+", "+std::to_string(skin->getNumJoints())+" joints]";
+  }
   ImGui::PushID(node);
   ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DefaultOpen;
   if (node->getChildren().empty())

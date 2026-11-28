@@ -359,7 +359,10 @@ float nearestHit(const SceneNode* node, const Matrix& parent, const Ray& ray){
         //the real intersection, in the model's space; its distances are along the transformed ray
         Ray r(ray);
         r.transform(trafo.inverse());
-        float hit = mdl->getMesh()->intersect(r);
+        //a skinned model in its pose
+        std::vector<Matrix> joints;
+        bool skinned = mdl->computeJointMatrices(joints);
+        float hit = mdl->getMesh()->intersect(r, skinned ? &joints : nullptr);
         if (hit < FLT_MAX){
           Vec3f point = trafo*(r.getOrigin()+r.getDirection()*hit);
           nearest = (point-ray.getOrigin()).length();

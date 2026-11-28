@@ -11,7 +11,7 @@
 
 using namespace CGE;
 
-Model::Model() : SceneNode(MESH){
+Model::Model() : SceneNode(MESH), mSkin(nullptr){
   trafo_ = Matrix(Matrix::Identity);
   mesh_ = NULL;
   boundingObj_ = NULL;
@@ -23,7 +23,7 @@ Model::Model() : SceneNode(MESH){
   }
 }
 
-Model::Model(Mesh* mesh) : SceneNode(MESH){
+Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr){
   trafo_ = Matrix(Matrix::Identity);
   mesh_ = mesh;
   BBox box = mesh_->getExtents();
@@ -39,7 +39,7 @@ Model::Model(Mesh* mesh) : SceneNode(MESH){
 }
 
 //! Copy constructor
-Model::Model(const Model& m) : SceneNode(m){
+Model::Model(const Model& m) : SceneNode(m), mSkin(m.mSkin), mJoints(m.mJoints){
   //trafo_ = m.trafo_;
   mesh_ = m.mesh_;
   boundingObj_ = m.boundingObj_ ? m.boundingObj_->copy() : nullptr;
@@ -59,8 +59,73 @@ Model* Model::clone() const{
   return new Model(*this);
 }
 
+void Model::setSkin(const Skin* skin, const std::vector<SceneNode*>& joints){
+  mSkin = nullptr;
+  mJoints.clear();
+  if (!skin || (int)joints.size() != skin->getNumJoints() || joints.size() > (size_t)MAX_JOINTS)
+    return;
+  for (SceneNode* joint : joints){
+    NodePath path = NodePath::between(this, joint);
+    if (!path.isValid()){
+      mJoints.clear();
+      return;
+    }
+    mJoints.push_back(path);
+  }
+  mSkin = skin;
+  //a skinned mesh's vertices move away from the bind pose; picking tests the
+  //triangles in their pose after the sphere, so the sphere is generous
+  if (boundingObj_ && mesh_){
+    BBox box = mesh_->getExtents();
+    Vector3D center = (box.getMin()+box.getMax())/2.0f;
+    float radius = (box.getMax()-box.getMin()).length();
+    delete boundingObj_;
+    boundingObj_ = new BSphere(center, radius);
+  }
+}
+
+bool Model::getJointNodes(std::vector<SceneNode*>& joints) const{
+  joints.clear();
+  if (!mSkin)
+    return false;
+  for (const NodePath& path : mJoints){
+    SceneNode* joint = path.resolve(this);
+    if (!joint){
+      joints.clear();
+      return false;
+    }
+    joints.push_back(joint);
+  }
+  return true;
+}
+
+bool Model::computeJointMatrices(std::vector<Matrix>& joints) const{
+  std::vector<SceneNode*> nodes;
+  if (!getJointNodes(nodes) || !mesh_ || !mesh_->isSkinned()){
+    joints.clear();
+    return false;
+  }
+  //in the space of the hierarchy's top; the part above it cancels out
+  std::vector<Matrix> world(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i)
+    world[i] = nodes[i]->getWorldTrafo();
+  mSkin->computeJointMatrices(getWorldTrafo(), world, joints);
+  return true;
+}
+
+BBox Model::getExtents() const{
+  std::vector<Matrix> joints;
+  if (mesh_ && computeJointMatrices(joints))
+    return mesh_->getSkinnedExtents(joints);
+  return mesh_ ? mesh_->getExtents() : BBox();
+}
+
 void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   assert(mesh_ && "A mesh needs to be assigned to the model");
+  std::vector<Matrix> joints;
+  bool skinned = computeJointMatrices(joints);
+  if (skinned)
+    ctx.setJointMatrices(joints.data(), (int)joints.size());
   if (deviceTextures_[0]){
     Gfx::Texture* texture = ctx.getTexture();
     Gfx::Sampler* sampler = ctx.getSampler();
@@ -70,4 +135,6 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   }
   else
     mesh_->draw(ctx, part);
+  if (skinned)
+    ctx.setJointMatrices(nullptr, 0);
 }

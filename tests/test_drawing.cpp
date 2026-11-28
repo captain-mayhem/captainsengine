@@ -754,6 +754,74 @@ TEST_F(Drawing, LightPrepassDrawsMetallicRoughnessMaterialsWithPhong){
   scene.clear();
 }
 
+TEST_F(Drawing, SkinnedMeshesFollowTheirJoints){
+  //the white quad from (0, 0) to (1, 2), its top edge on the joint "tip";
+  //with Phong and with the metallic-roughness material, unlit
+  for (Material::Shading shading : {Material::Shading::MetallicRoughness, Material::Shading::Phong}){
+    SCOPED_TRACE(shading == Material::Shading::Phong ? "Phong" : "metallic-roughness");
+    std::unique_ptr<ModelFile> model = ModelFile::load("gltf/skinned_quad.gltf");
+    ASSERT_NE(model, nullptr);
+    model->getMeshes()[0]->getMaterials()[1]->setShading(shading);
+    SceneNode* tip = model->findNode("tip");
+    ASSERT_NE(tip, nullptr);
+    //in its bind pose, then with the top edge 2 to the right: the upper half leans over
+    auto bind = target(4, 2);
+    begin(bind.get());
+    model->render(*ctx_);
+    end();
+    tip->setTrafo(Matrix(Matrix::Translation, Vec3f(2, 1, 0)));
+    auto bent = target(4, 2);
+    begin(bent.get());
+    model->render(*ctx_);
+    EXPECT_EQ(ctx_->getNumJoints(), 0);
+    end();
+    std::vector<Pixel> before = read(bind.get());
+    std::vector<Pixel> after = read(bent.get());
+    //rows from the bottom up; the upper half at the height 1.5 is from 1 to 2 when bent
+    const int expectBefore[2][4] = {{255, 0, 0, 0}, {255, 0, 0, 0}};
+    const int expectAfter[2][4] = {{255, 0, 0, 0}, {0, 255, 0, 0}};
+    for (int y = 0; y < 2; ++y){
+      for (int x = 0; x < 4; ++x){
+        int b = expectBefore[y][x], a = expectAfter[y][x];
+        EXPECT_TRUE(isNear(before[y*4+x], b, b, b)) << "bind pose, pixel " << x << ", " << y;
+        EXPECT_TRUE(isNear(after[y*4+x], a, a, a)) << "bent, pixel " << x << ", " << y;
+      }
+    }
+  }
+}
+
+TEST_F(Drawing, LightPrepassDrawsSkinnedMeshesInTheirPose){
+  std::unique_ptr<ModelFile> model = ModelFile::load("gltf/skinned_quad.gltf");
+  ASSERT_NE(model, nullptr);
+  Scene scene;
+  SceneNode* copy = model->getRoot()->clone();
+  scene.addNode(copy);
+  copy->findNode("tip")->setTrafo(Matrix(Matrix::Translation, Vec3f(2, 1, 0)));
+  Light* light = new Light(Light::Directional, Vec3f(0, 0, 1));
+  scene.addLight(light);
+  Camera cam;
+  cam.project(60, 1.0f, 0.1f, 100);
+  cam.lookAt(Vec3f(1.5f, 1, 4), Vec3f(1.5f, 1, 0), Vec3f(0, 1, 0));
+  scene.setActiveCam(&cam);
+  LightPrepassRenderer prepass;
+  prepass.setScene(scene);
+  ASSERT_TRUE(prepass.createResources(*ctx_));
+  auto rt = target(16, 16, Format::Depth24);
+  ASSERT_TRUE(device_->beginFrame());
+  PassDesc output;
+  output.target = rt.get();
+  prepass.render(*ctx_, output);
+  device_->endFrame();
+  prepass.releaseResources(*ctx_);
+  std::vector<Pixel> pixels = read(rt.get());
+  //a pixel is 0.29 wide; column 3 is at x 0.2, column 6 at x 1.07, row 6 at
+  //y 0.57 and row 9 at y 1.44, where the leaning upper half is from 0.87 to 1.87
+  EXPECT_GT(pixels[6*16+3].r, 100);
+  EXPECT_LT(pixels[9*16+3].r, 10);
+  EXPECT_GT(pixels[9*16+6].r, 100);
+  scene.clear();
+}
+
 TEST_F(Drawing, ScenesLoadTheirTexturesOntoTheDevice){
   //a scene file with the quad without material, image.png and one model with it
   std::string obj = writeQuadObj("plain", 0, 0, 3, 2, 0, nullptr);
