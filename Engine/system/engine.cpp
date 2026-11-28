@@ -16,6 +16,7 @@
 #include "../math/matrixstack.h"
 #include "../io/Tracing.h"
 #include "../io/TraceManager.h"
+#include "../platform/assets.h"
 #include "../platform/settings.h"
 #include "../platform/platform_internal.h"
 
@@ -108,6 +109,21 @@ void Engine::startup(int argc, char** argv){
   Script::instance()->initEnv();
   PlatformInternal::applyEngineSettings(Script::instance()->getStringSetting("assetDir", false),
     Script::instance()->getStringSetting("appName", false));
+  //the asset archives (zip files, separated by ';'), searched before the asset
+  //folder; one that isn't there is skipped, so the same engine.ini serves
+  //builds that keep their assets as plain files
+  std::string archives = Script::instance()->getStringSetting("assetArchives", false);
+  for (size_t start = 0; start < archives.size();){
+    size_t end = archives.find(';', start);
+    if (end == string::npos)
+      end = archives.size();
+    std::string archive = archives.substr(start, end-start);
+    archive.erase(0, archive.find_first_not_of(" \t"));
+    archive.erase(archive.find_last_not_of(" \t")+1);
+    if (!archive.empty())
+      Assets::mount(archive);
+    start = end+1;
+  }
   //the render backend
   string type = Script::instance()->getStringSetting("renderer");
   if (type.empty())

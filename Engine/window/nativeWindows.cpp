@@ -258,12 +258,19 @@ void WindowsWindow::init(const std::string& name){
   wndclass.cbClsExtra = 0;
   wndclass.cbWndExtra = 0;
   wndclass.hInstance = GetModuleHandle(nullptr);
-  wndclass.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+  //the application's icon is the executable's icon resource 1 (an .rc file
+  //among its sources: 1 ICON "<name>.ico"), else Windows' default one; the
+  //sizes the system wants are picked from the .ico
+  HICON icon = (HICON)LoadImageW(wndclass.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+    GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  HICON smallIcon = (HICON)LoadImageW(wndclass.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+  wndclass.hIcon = icon ? icon : LoadIcon(nullptr, IDI_APPLICATION);
   wndclass.hCursor = LoadCursor(nullptr, IDC_ARROW);
   wndclass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
   wndclass.lpszMenuName = nullptr;
   wndclass.lpszClassName = L"" WINDOW_NAME;
-  wndclass.hIconSm = LoadIcon(nullptr, IDI_APPLICATION);
+  wndclass.hIconSm = smallIcon ? smallIcon : LoadIcon(nullptr, IDI_APPLICATION);
 
   instance_ = wndclass.hInstance;
 

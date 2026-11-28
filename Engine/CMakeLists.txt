@@ -310,7 +310,9 @@ endfunction()
 #   cge_add_application(Game WIN32 main.cpp)
 # ), but on Android a shared library, lib<target>.so, which the activity
 # loads (android.app.lib_name in the manifest; see Engine/android). The
-# application links CGE::Engine itself.
+# application links CGE::Engine itself. On Windows the window takes the
+# executable's icon resource 1: an .rc file among the sources with
+# 1 ICON "<name>.ico".
 function(cge_add_application target)
 	if (ANDROID)
 		set(args ${ARGN})
@@ -349,28 +351,36 @@ set(CGE_FONTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/fonts CACHE INTERNAL "")
 
 # installs the engine library, the backend plugins and the engine's fonts
 # (in fonts/) for an application installed to <destination>: next to the
-# executable on Windows, in lib/ (found through RPATH) elsewhere
+# executable on Windows, in lib/ (found through RPATH) elsewhere. NO_FONTS
+# leaves the fonts out, for an application that packs them into an asset
+# archive (Assets::mount, engine.ini's assetArchives) as fonts/. Further
+# arguments (e.g. COMPONENT) go to install().
 function(cge_install_runtime target destination)
+	cmake_parse_arguments(PARSE_ARGV 2 arg "NO_FONTS" "" "")
 	# the subfolders normalized (no "./fonts" for the destination ".")
 	cmake_path(SET fonts NORMALIZE "${destination}/fonts")
 	cmake_path(SET lib NORMALIZE "${destination}/lib")
 	if (WIN32)
-		install(TARGETS Engine RUNTIME DESTINATION ${destination} ${ARGN})
+		install(TARGETS Engine RUNTIME DESTINATION ${destination} ${arg_UNPARSED_ARGUMENTS})
 		if (TARGET EngineGL)
-			install(TARGETS EngineGL LIBRARY DESTINATION ${destination} ${ARGN})
+			install(TARGETS EngineGL LIBRARY DESTINATION ${destination} ${arg_UNPARSED_ARGUMENTS})
 		endif()
-		install(DIRECTORY ${CGE_FONTS_DIR}/ DESTINATION ${fonts} ${ARGN})
+		if (NOT arg_NO_FONTS)
+			install(DIRECTORY ${CGE_FONTS_DIR}/ DESTINATION ${fonts} ${arg_UNPARSED_ARGUMENTS})
+		endif()
 	elseif (EMSCRIPTEN)
 		# the engine is linked in; the page's other files go with its .html
 		set(base $<TARGET_FILE_DIR:${target}>/$<TARGET_FILE_BASE_NAME:${target}>)
-		install(FILES ${base}.js ${base}.wasm DESTINATION ${destination} ${ARGN})
-		install(FILES ${base}.data DESTINATION ${destination} OPTIONAL ${ARGN})
+		install(FILES ${base}.js ${base}.wasm DESTINATION ${destination} ${arg_UNPARSED_ARGUMENTS})
+		install(FILES ${base}.data DESTINATION ${destination} OPTIONAL ${arg_UNPARSED_ARGUMENTS})
 	else()
-		install(TARGETS Engine LIBRARY DESTINATION ${lib} ${ARGN})
+		install(TARGETS Engine LIBRARY DESTINATION ${lib} ${arg_UNPARSED_ARGUMENTS})
 		if (TARGET EngineGL)
-			install(TARGETS EngineGL LIBRARY DESTINATION ${lib} ${ARGN})
+			install(TARGETS EngineGL LIBRARY DESTINATION ${lib} ${arg_UNPARSED_ARGUMENTS})
 		endif()
-		install(DIRECTORY ${CGE_FONTS_DIR}/ DESTINATION ${fonts} ${ARGN})
+		if (NOT arg_NO_FONTS)
+			install(DIRECTORY ${CGE_FONTS_DIR}/ DESTINATION ${fonts} ${arg_UNPARSED_ARGUMENTS})
+		endif()
 		set_target_properties(${target} PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
 	endif()
 endfunction()

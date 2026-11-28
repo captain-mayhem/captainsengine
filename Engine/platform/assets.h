@@ -20,14 +20,23 @@ class MemReader;
     an asset in the APK (AAssetManager), and on the web a file in the virtual
     file system that --preload-file fills. Absolute paths (for example below
     UserDirs::getDataDir()) are always read as plain files.
-    Paths use '/' as separator. */
+    Paths use '/' as separator.
+    Zip archives can be mounted (at the start, engine.ini's assetArchives
+    mounts the ones it lists, separated by ';'): a relative path is then looked up in them first, in the order
+    they were mounted, and only then in the asset folder. */
 class CGE_API Assets{
 public:
+  //! mounts a zip archive (a plain file, or an asset itself, below the asset folder or in the APK); false if it can't be read
+  static bool mount(const std::string& archive);
+  //! removes a mounted archive (by the name it was mounted with); false if it isn't mounted
+  static bool unmount(const std::string& archive);
+  //! the mounted archives, in the order they are searched
+  static std::vector<std::string> getMounts();
   //! sets the folder relative asset paths are resolved against (desktop and web)
   static void setRoot(const std::string& dir);
   //! the folder relative asset paths are resolved against; empty means the working directory
   static const std::string& getRoot();
-  //! the path of an asset as a plain file (desktop and web); empty on Android, where assets are in the APK
+  //! the path of an asset as a plain file (desktop and web); empty on Android, where assets are in the APK. Not for assets in a mounted archive
   static std::string getFilePath(const std::string& path);
   //! does the asset exist
   static bool exists(const std::string& path);
