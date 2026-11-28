@@ -10,6 +10,7 @@
 #include "camera.h"
 
 namespace CGE{
+  class AnimationPlayer;
   class ModelFile;
   class RenderTechnique;
 }
@@ -37,6 +38,8 @@ public:
   const std::vector<std::unique_ptr<CGE::ModelFile>>& getModelFiles() const {return mModelFiles;}
   //! the glTF model a node of the scene is a copy of; nullptr for other nodes
   CGE::ModelFile* getModelFileOf(CGE::SceneNode* node) const;
+  //! the animation player of a copy of a glTF model (made when first asked for); nullptr for other nodes
+  CGE::AnimationPlayer* getPlayer(CGE::SceneNode* node);
   //! takes a copy of a node of the scene (key C) as another node of the scene, selected
   void copyNode(CGE::SceneNode* node);
   //! removes a node from the scene and deletes it
@@ -84,6 +87,8 @@ protected:
   std::vector<std::unique_ptr<CGE::ModelFile>> mModelFiles;
   //! the scene's nodes that are copies of glTF models, and those models
   std::map<CGE::SceneNode*, CGE::ModelFile*> mModelFileNodes;
+  //! the animation players of the copies of glTF models, which they move
+  std::map<CGE::SceneNode*, std::unique_ptr<CGE::AnimationPlayer>> mPlayers;
   //! the scene
   CGE::Scene scene_;
   //! the selected node

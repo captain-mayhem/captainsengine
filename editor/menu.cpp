@@ -13,6 +13,7 @@
 
 #include "system/engine.h"
 #include "system/file.h"
+#include "mesh/animation.h"
 #include "mesh/mesh.h"
 #include "mesh/model.h"
 #include "mesh/modelfile.h"
@@ -22,6 +23,8 @@
 using std::string;
 using std::vector;
 
+using CGE::AnimationClip;
+using CGE::AnimationPlayer;
 using CGE::Filesystem;
 using CGE::Material;
 using CGE::Mesh;
@@ -361,7 +364,66 @@ void materialEditor(Material& mat){
   ImGui::Text("Alpha: %s%s", modes[(int)mat.getAlphaMode()], mat.isDoubleSided() ? ", double-sided" : "");
 }
 
-//! the selected node: its hierarchy, its materials and its glTF file's warnings
+//! the glTF model's animations: a list, play and stop with a cross-fade, the speed and the time
+void animationControls(const ModelFile& file, SceneNode* node){
+  AnimationPlayer* player = Graphic::instance()->getPlayer(node);
+  if (!player)
+    return;
+  const vector<AnimationClip>& clips = file.getAnimations();
+  //the choices stay for the next model
+  static int selected = 0;
+  static bool loop = true;
+  static float fade = 0.3f;
+  if (selected >= (int)clips.size())
+    selected = 0;
+  const float rows = (float)(std::min)((size_t)6, clips.size());
+  if (ImGui::BeginListBox("##animations", ImVec2(-FLT_MIN, rows*ImGui::GetTextLineHeightWithSpacing()+ImGui::GetStyle().FramePadding.y*2))){
+    for (size_t i = 0; i < clips.size(); ++i){
+      ImGui::PushID((int)i);
+      char label[256];
+      snprintf(label, sizeof(label), "%s (%.2f s, %d channels)", clips[i].getName().c_str(), clips[i].getDuration(),
+        (int)clips[i].getChannels().size());
+      if (ImGui::Selectable(label, selected == (int)i, ImGuiSelectableFlags_AllowDoubleClick)){
+        selected = (int)i;
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+          player->play(&clips[i], loop ? AnimationPlayer::Mode::Loop : AnimationPlayer::Mode::Once, fade);
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndListBox();
+  }
+  if (ImGui::Button("Play"))
+    player->play(&clips[selected], loop ? AnimationPlayer::Mode::Loop : AnimationPlayer::Mode::Once, fade);
+  ImGui::SameLine();
+  if (ImGui::Button("Stop"))
+    player->stop(fade);
+  ImGui::SameLine();
+  ImGui::Checkbox("Loop", &loop);
+  ImGui::SliderFloat("Fade", &fade, 0, 2, "%.1f s");
+  float speed = player->getSpeed();
+  if (ImGui::SliderFloat("Speed", &speed, -2, 2, "%.2f"))
+    player->setSpeed(speed);
+  ImGui::SameLine();
+  if (ImGui::SmallButton("1x"))
+    player->setSpeed(1);
+  const AnimationClip* clip = player->getClip();
+  if (clip){
+    float time = player->getTime();
+    if (ImGui::SliderFloat("Time", &time, 0, clip->getDuration(), "%.2f s")){
+      player->setTime(time);
+      player->apply();
+    }
+    const char* what = player->isPlaying() ? "playing" : "at its end";
+    if (player->getFadeWeight() < 1)
+      ImGui::Text("%s: fading in (%.0f%%)", clip->getName().c_str(), player->getFadeWeight()*100);
+    else
+      ImGui::Text("%s: %s", clip->getName().c_str(), what);
+  }
+  else
+    ImGui::TextDisabled(player->getFadeWeight() < 1 ? "Fading back to the rest pose" : "Nothing plays");
+}
+
+//! the selected node: its hierarchy, its animations, its materials and its glTF file's warnings
 void modelWindow(){
   SceneNode* node = Graphic::instance()->getCurrNode();
   if (!node)
@@ -375,6 +437,8 @@ void modelWindow(){
     ImGui::Text("%s%s", node->getName().empty() ? "(no name)" : node->getName().c_str(), file ? " (glTF)" : "");
     if (ImGui::CollapsingHeader("Nodes", ImGuiTreeNodeFlags_DefaultOpen))
       nodeTree(node);
+    if (file && !file->getAnimations().empty() && ImGui::CollapsingHeader("Animations", ImGuiTreeNodeFlags_DefaultOpen))
+      animationControls(*file, node);
     vector<Material*> materials;
     collectMaterials(node, materials);
     if (ImGui::CollapsingHeader("Materials", ImGuiTreeNodeFlags_DefaultOpen)){

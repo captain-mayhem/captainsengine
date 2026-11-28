@@ -1,6 +1,7 @@
 SET(PRE mesh)
 
 SET(Engine_mesh_SRCS
+	${PRE}/animation.cpp
 	${PRE}/mesh.cpp
 	${PRE}/model.cpp
 	${PRE}/modelfile.cpp
@@ -8,6 +9,7 @@ SET(Engine_mesh_SRCS
 	${PRE}/triangle.cpp)
 
 SET(Engine_mesh_HDRS
+	${PRE}/animation.h
 	${PRE}/mesh.h
 	${PRE}/model.h
 	${PRE}/modelfile.h

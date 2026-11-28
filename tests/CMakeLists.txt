@@ -4,6 +4,7 @@
 
 add_executable(cge_tests
 	main.cpp
+	test_animation.cpp
 	test_assets.cpp
 	test_audio.cpp
 	test_drawing.cpp

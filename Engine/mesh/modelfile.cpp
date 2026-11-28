@@ -148,8 +148,6 @@ public:
       if (!isSupported(name))
         warn(std::string("the extension ")+name+" is left out");
     }
-    if (mData->animations_count > 0)
-      warn("animations are left out");
     if (mData->skins_count > 0)
       warn("skins are left out (the meshes are shown as they are stored)");
     if (mData->cameras_count > 0)
@@ -173,6 +171,8 @@ public:
           mModel.mRoot->addChild(readNode(&mData->nodes[i]));
       }
     }
+    for (cgltf_size i = 0; i < mData->animations_count; ++i)
+      mModel.mAnimations.push_back(readAnimation(mData->animations[i]));
     return true;
   }
 
@@ -535,9 +535,50 @@ private:
     float matrix[16];
     cgltf_node_transform_local(gnode, matrix);
     node->setTrafo(Matrix(matrix));
+    mNodes[gnode] = node;
     for (cgltf_size i = 0; i < gnode->children_count; ++i)
       node->addChild(readNode(gnode->children[i]));
     return node;
+  }
+
+  //! an animation; channels that can't be read are left out with a warning
+  AnimationClip readAnimation(const cgltf_animation& ganim){
+    std::string name = nameOf(ganim.name, "animation", &ganim-mData->animations);
+    AnimationClip clip(name);
+    for (cgltf_size i = 0; i < ganim.channels_count; ++i){
+      const cgltf_animation_channel& gchannel = ganim.channels[i];
+      AnimationChannel channel;
+      switch (gchannel.target_path){
+        case cgltf_animation_path_type_translation: channel.path = AnimationPath::Translation; break;
+        case cgltf_animation_path_type_rotation: channel.path = AnimationPath::Rotation; break;
+        case cgltf_animation_path_type_scale: channel.path = AnimationPath::Scale; break;
+        case cgltf_animation_path_type_weights:
+          warn("animation "+name+": the morph targets' weights are left out");
+          continue;
+        default:
+          warn("animation "+name+": a channel without a known target is left out");
+          continue;
+      }
+      auto found = mNodes.find(gchannel.target_node);
+      if (found == mNodes.end()){
+        warn("animation "+name+": a channel moving a node that isn't in the scene is left out");
+        continue;
+      }
+      channel.targetPath = AnimationChannel::pathTo(mModel.mRoot.get(), found->second);
+      channel.targetName = found->second->getName();
+      const cgltf_animation_sampler* sampler = gchannel.sampler;
+      switch (sampler->interpolation){
+        case cgltf_interpolation_type_step: channel.interpolation = Interpolation::Step; break;
+        case cgltf_interpolation_type_cubic_spline: channel.interpolation = Interpolation::CubicSpline; break;
+        default: channel.interpolation = Interpolation::Linear; break;
+      }
+      //the times are floats; the values may be normalized integers (KHR_mesh_quantization)
+      channel.times = unpack(sampler->input, 1);
+      channel.values = unpack(sampler->output, channel.components());
+      if (!clip.addChannel(channel))
+        warn("animation "+name+": a channel whose keys can't be read is left out");
+    }
+    return clip;
   }
 
   ModelFile& mModel;
@@ -546,6 +587,8 @@ private:
   cgltf_options mOptions;
   cgltf_data* mData;
   std::map<size_t, std::shared_ptr<MaterialTexture>> mImages;
+  //! the scene's nodes made from the file's (a node in two scenes would be read twice; the last is kept)
+  std::map<const cgltf_node*, SceneNode*> mNodes;
   std::set<std::string> mWarned;
 };
 
@@ -602,6 +645,14 @@ std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::string*
 
 SceneNode* ModelFile::findNode(const std::string& name) const{
   return mRoot->findNode(name);
+}
+
+const AnimationClip* ModelFile::findAnimation(const std::string& name) const{
+  for (const AnimationClip& clip : mAnimations){
+    if (clip.getName() == name)
+      return &clip;
+  }
+  return nullptr;
 }
 
 bool ModelFile::buildBuffers(Gfx::RenderDevice& device){

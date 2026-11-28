@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "system/engine.h"
+#include "mesh/animation.h"
 #include "mesh/mesh.h"
 #include "mesh/model.h"
 #include "mesh/modelfile.h"
@@ -71,6 +72,9 @@ void Graphic::addMesh(std::string filename){
 
 void Graphic::render(){
   Editor::instance()->update();
+  float dt = (float)Engine::instance()->getFrameInterval();
+  for (auto& entry : gra_->mPlayers)
+    entry.second->update(dt);
   gra_->render_();
   Menu::render();
 }
@@ -192,6 +196,15 @@ CGE::ModelFile* Graphic::getModelFileOf(CGE::SceneNode* node) const{
   return found == mModelFileNodes.end() ? nullptr : found->second;
 }
 
+CGE::AnimationPlayer* Graphic::getPlayer(CGE::SceneNode* node){
+  if (!getModelFileOf(node))
+    return nullptr;
+  std::unique_ptr<AnimationPlayer>& player = mPlayers[node];
+  if (!player)
+    player.reset(new AnimationPlayer(node));
+  return player.get();
+}
+
 void Graphic::copyNode(CGE::SceneNode* node){
   if (!node)
     return;
@@ -208,6 +221,7 @@ void Graphic::deleteNode(CGE::SceneNode* node){
     return;
   scene_.deleteModel(node->getID());
   mModelFileNodes.erase(node);
+  mPlayers.erase(node);
   if (currNode_ == node)
     currNode_ = nullptr;
   delete node;

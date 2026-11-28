@@ -730,6 +730,58 @@ def parts_model():
     return g
 
 
+def animated_model():
+    """A hierarchy base > arm > hand and a quad with a morph target, with
+    animations of every path and interpolation. test_animation.cpp checks
+    what it reads against this."""
+    g = Gltf()
+    g.doc["extensionsUsed"] = ["KHR_mesh_quantization"]
+    quad = g.accessor(quad_positions(0.0, 0.0, 1.0, 1.0), "VEC3", GL_FLOAT)
+    g.add("meshes", {"name": "quad", "primitives": [{"attributes": {"POSITION": quad}}]})
+    g.add("meshes", {"name": "morph", "primitives": [{
+        "attributes": {"POSITION": quad},
+        "targets": [{"POSITION": g.accessor([(0.0, 0.0, 1.0)] * 4, "VEC3", GL_FLOAT)}]}]})
+    g.doc["nodes"] = [
+        {"name": "base", "mesh": 0, "children": [1]},
+        {"name": "arm", "translation": [1.0, 0.0, 0.0], "children": [2]},
+        {"name": "hand"},
+        {"name": "morph", "mesh": 1},
+    ]
+    g.doc["scenes"] = [{"nodes": [0, 3]}]
+    g.doc["scene"] = 0
+    scalars = lambda values: g.accessor(values, "SCALAR", GL_FLOAT)
+
+    def animation(name, channels):
+        samplers = []
+        targets = []
+        for node, path, interpolation, times, values in channels:
+            samplers.append({"input": times, "output": values, "interpolation": interpolation})
+            targets.append({"sampler": len(samplers) - 1, "target": {"node": node, "path": path}})
+        item = {"samplers": samplers, "channels": targets}
+        if name:
+            item["name"] = name
+        g.add("animations", item)
+
+    # "move": the base along x, then up y
+    animation("move", [(0, "translation", "LINEAR", scalars([0.0, 1.0, 2.0]),
+                        g.accessor([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 2.0, 0.0)], "VEC3", GL_FLOAT))])
+    # "turn": the arm a quarter round y, as normalized shorts
+    # (KHR_mesh_quantization), and the hand's scale doubled at 0.5 s (STEP)
+    q = round(math.sqrt(0.5) * 32767)
+    animation("turn", [
+        (1, "rotation", "LINEAR", scalars([0.0, 1.0]), g.accessor([(0, 0, 0, 32767), (0, q, 0, q)], "VEC4", GL_SHORT,
+                                                                   normalized=True)),
+        (2, "scale", "STEP", scalars([0.0, 0.5]), g.accessor([(1.0, 1.0, 1.0), (2.0, 2.0, 2.0)], "VEC3", GL_FLOAT))])
+    # "spline": the hand from x 0 to 2 in 2 s, leaving at 1 unit per second
+    # (in-tangent, value, out-tangent per key): 1.25 at 1 s
+    animation("spline", [(2, "translation", "CUBICSPLINE", scalars([0.0, 2.0]), g.accessor(
+        [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 0.0, 0.0)],
+        "VEC3", GL_FLOAT))])
+    # no name, and only the morph target's weight: left out with a warning
+    animation(None, [(3, "weights", "LINEAR", scalars([0.0, 1.0]), scalars([0.0, 1.0]))])
+    return g
+
+
 def quad_model(name, x0, y0, x1, y1, material, colors=None, texcoords=True, clockwise=False, normal=(0.0, 0.0, 1.0)):
     """A one-quad model for the drawing tests. Clockwise: seen from +z, the
     quad shows its back."""
@@ -785,6 +837,7 @@ def gltf_models():
     parts.write(path("parts.gltf"), "gltf")
     parts.write(path("parts_embedded.gltf"), "embedded")
     parts.write(path("parts.glb"), "glb")
+    animated_model().write(path("animated.gltf"), "embedded")
 
     # the drawing tests: image.png on a quad of 3x2 pixels; grey vertex
     # colours (linear 0.5, sRGB 188) on a white quad; rgba.png (an opaque red

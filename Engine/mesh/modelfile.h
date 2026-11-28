@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "animation.h"
 #include "mesh.h"
 #include "../math/bbox.h"
 
@@ -40,9 +41,13 @@ class RenderDevice;
     what draws them with Phong (the light prepass), the roughness is also a
     shininess and the metalness a specular colour. The colour factors and
     vertex colours, which glTF keeps linear, are converted to sRGB like the
-    textures' colours. Cameras, lights, skins, animations, morph targets,
-    tangents (the Pbr shader makes its own), samplers and texture
-    transforms are left out; getWarnings lists what a file had of them.
+    textures' colours. The animations become AnimationClips (translations,
+    rotations and scales of the nodes, with each interpolation), whose
+    channels find their nodes by their paths from the root, so they play
+    on copies of the nodes too (AnimationPlayer). Cameras, lights, skins,
+    morph targets and their weights' animations, tangents (the Pbr shader
+    makes its own), samplers and texture transforms are left out;
+    getWarnings lists what a file had of them.
     glTF's coordinate system (y up, front faces counter-clockwise) and
     column-major matrices are the engine's.
 
@@ -61,6 +66,10 @@ public:
   SceneNode* findNode(const std::string& name) const;
   //! the meshes, in the file's order
   const std::vector<std::unique_ptr<Mesh>>& getMeshes() const {return mMeshes;}
+  //! the animations, in the file's order, to be played on the root or a copy of it
+  const std::vector<AnimationClip>& getAnimations() const {return mAnimations;}
+  //! the first animation of that name; nullptr if there is none
+  const AnimationClip* findAnimation(const std::string& name) const;
   //! what the file had that was left out or couldn't be read, one message each
   const std::vector<std::string>& getWarnings() const {return mWarnings;}
   //! builds the meshes' buffers and textures on a device; otherwise that happens when they're first drawn
@@ -74,6 +83,7 @@ private:
   friend class GltfReader;
   std::unique_ptr<SceneNode> mRoot;
   std::vector<std::unique_ptr<Mesh>> mMeshes;
+  std::vector<AnimationClip> mAnimations;
   std::vector<std::string> mWarnings;
 };
 
