@@ -345,8 +345,8 @@ Model* Scene::pickModel(const Ray& ray) const {
 
 namespace{
 
-//! the distance of the nearest of the models on the ray at and below node, in trafo (FLT_MAX: none)
-float nearestHit(const SceneNode* node, const Matrix& parent, const Ray& ray){
+//! the distance of the nearest of the models on the ray at and below node, in trafo (FLT_MAX: none), and that model
+float nearestHit(const SceneNode* node, const Matrix& parent, const Ray& ray, const Model** hitModel = nullptr){
   Matrix trafo = parent*node->getTrafo();
   float nearest = FLT_MAX;
   if (node->getType() == SceneNode::MESH){
@@ -366,13 +366,22 @@ float nearestHit(const SceneNode* node, const Matrix& parent, const Ray& ray){
         if (hit < FLT_MAX){
           Vec3f point = trafo*(r.getOrigin()+r.getDirection()*hit);
           nearest = (point-ray.getOrigin()).length();
+          if (hitModel)
+            *hitModel = mdl;
         }
       }
       delete tmp;
     }
   }
-  for (const SceneNode* child : node->getChildren())
-    nearest = (std::min)(nearest, nearestHit(child, trafo, ray));
+  for (const SceneNode* child : node->getChildren()){
+    const Model* childModel = nullptr;
+    float distance = nearestHit(child, trafo, ray, &childModel);
+    if (distance < nearest){
+      nearest = distance;
+      if (hitModel)
+        *hitModel = childModel;
+    }
+  }
   return nearest;
 }
 
@@ -389,6 +398,36 @@ SceneNode* Scene::pickNode(const Ray& ray) const{
     }
   }
   return nearest;
+}
+
+Model* Scene::pickNodeModel(const Ray& ray, float* distance) const{
+  const Model* nearest = nullptr;
+  float nearDistance = FLT_MAX;
+  for (SceneNode* node : mNodes){
+    const Model* model = nullptr;
+    float hit = nearestHit(node, Matrix(Matrix::Identity), ray, &model);
+    if (hit < nearDistance){
+      nearDistance = hit;
+      nearest = model;
+    }
+  }
+  if (distance)
+    *distance = nearDistance;
+  return const_cast<Model*>(nearest);
+}
+
+bool Scene::removeNode(SceneNode* node){
+  auto found = std::find(mNodes.begin(), mNodes.end(), node);
+  if (found == mNodes.end())
+    return false;
+  mNodes.erase(found);
+  return true;
+}
+
+void Scene::insertNode(SceneNode* node, SceneNode* before){
+  if (node == before)
+    return;
+  mNodes.insert(std::find(mNodes.begin(), mNodes.end(), before), node);
 }
 
 //! Delete a model

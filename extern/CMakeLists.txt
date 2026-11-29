@@ -47,6 +47,7 @@ set(FT_DISABLE_BROTLI ON)
 add_subdirectory(freetype)
 
 add_subdirectory(imgui)
+add_subdirectory(imguizmo)
 add_subdirectory(miniaudio)
 # libogg finds its integer types with check_type_size, which reads the sizes
 # from the test program; linked with emscripten that is a .js file without

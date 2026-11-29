@@ -154,6 +154,7 @@ public:
   }
   
   std::string const & getName() const { return mName; }
+  void setName(std::string const& name) { mName = name; }
 
   //! adds the materials of an MTL file; the textures are loaded when a mesh is drawn
   static bool loadFromMTL(std::string const& file, std::vector<Material*>& materials);

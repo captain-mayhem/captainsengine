@@ -6,6 +6,8 @@ class Menu{
 public:
   //! builds the ImGui windows; called every frame from the render function
   static void render();
+  //! the textures of the assets' pictures go, before the render device
+  static void release();
 };
 
 #endif

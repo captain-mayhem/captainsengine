@@ -17,5 +17,6 @@ cge_install_sdk(FILES ${Engine_ui_HDRS} DESTINATION Engine/include/${PRE})
 cge_install_sdk(FILES
 	${CaptainsEngine_SOURCE_DIR}/extern/imgui/imgui.h
 	${CaptainsEngine_SOURCE_DIR}/extern/imgui/imconfig.h
+	${CaptainsEngine_SOURCE_DIR}/extern/imguizmo/ImGuizmo.h
 	DESTINATION Engine/include
 )

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -92,4 +93,44 @@ TEST(Json, RefusesNestingTooDeep){
   std::string ok(100, '[');
   ok += std::string(100, ']');
   EXPECT_TRUE(JsonValue::parse(ok, v));
+}
+
+TEST(Json, WritesWhatItReadsBack){
+  JsonValue doc = JsonValue::object();
+  doc.set("name", "a \"quoted\" \\ line\nand a tab\t\x01");
+  doc.set("int", -12);
+  doc.set("float", 0.1f);
+  doc.set("double", 2.5e-7);
+  doc.set("yes", true);
+  doc.set("none", JsonValue());
+  JsonValue& list = doc.set("list", JsonValue::array());
+  list.append(1);
+  list.append(JsonValue::object()).set("k", "v");
+  JsonValue& vec = doc.set("vec", JsonValue::array());
+  vec.append(1.5f);
+  vec.append(-2);
+  //set replaces a member of the same name, in its place
+  doc.set("int", 7);
+  for (int indent : {0, 2}){
+    std::string text = doc.write(indent);
+    JsonValue back;
+    std::string error;
+    ASSERT_TRUE(JsonValue::parse(text, back, &error)) << error << "\n" << text;
+    EXPECT_EQ(back.write(indent), text);
+    EXPECT_EQ(back["name"].getString(), doc["name"].getString());
+    EXPECT_EQ(back["int"].getInt(), 7);
+    EXPECT_EQ(back.getMembers()[1].first, "int");
+    EXPECT_EQ(back["float"].getFloat(), 0.1f);
+    EXPECT_DOUBLE_EQ(back["double"].getNumber(), 2.5e-7);
+    EXPECT_TRUE(back["yes"].getBool());
+    EXPECT_TRUE(back["none"].isNull());
+    EXPECT_TRUE(back.has("none"));
+    EXPECT_EQ(back["list"][1]["k"].getString(), "v");
+  }
+  //floats are written as their shortest decimal, numbers in lists on one line
+  std::string text = doc.write(2);
+  EXPECT_NE(text.find("\"float\": 0.1,"), std::string::npos) << text;
+  EXPECT_NE(text.find("\"vec\": [1.5, -2]"), std::string::npos) << text;
+  EXPECT_EQ(JsonValue::array().write(0), "[]");
+  EXPECT_EQ(JsonValue(std::nan("")).write(0), "null");
 }

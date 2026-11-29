@@ -42,6 +42,10 @@ public:
   void addNode(SceneNode* node) {mNodes.push_back(node);}
   //! Delete a model
   void deleteModel(const unsigned id);
+  //! takes a node out of the scene without deleting it; false if it isn't one of the scene's nodes
+  bool removeNode(SceneNode* node);
+  //! adds a node (taken over) before another of the scene's nodes; nullptr or not one: at the end
+  void insertNode(SceneNode* node, SceneNode* before);
   //! Get a model
   Model* getModel(const unsigned id);
   //! a texture the scene loaded onto a render device, by its file name in the scene file
@@ -76,6 +80,9 @@ public:
   Model* pickModel(const CGE::Ray& ray) const;
   //! the scene's node with the nearest model on the ray, itself or below it; nullptr if none is hit
   SceneNode* pickNode(const CGE::Ray& ray) const;
+  //! the nearest model on the ray, one of the scene's nodes or below one; nullptr if none is hit
+  /*! distance: the distance along the ray to the hit. */
+  Model* pickNodeModel(const CGE::Ray& ray, float* distance = nullptr) const;
   //! get the models
   const std::list<SceneNode*>& getNodes() const {return mNodes;}
   //! set active camera

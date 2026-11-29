@@ -39,10 +39,17 @@ Matrix SceneNode::getWorldTrafo() const{
 }
 
 void SceneNode::addChild(SceneNode* child){
+  insertChild(child, nullptr);
+}
+
+void SceneNode::insertChild(SceneNode* child, SceneNode* before){
+  if (child == before)
+    return;
   if (child->mParent)
     child->mParent->removeChild(child);
   child->mParent = this;
-  mChildren.push_back(child);
+  auto pos = std::find(mChildren.begin(), mChildren.end(), before);
+  mChildren.insert(pos, child);
 }
 
 bool SceneNode::removeChild(SceneNode* child){

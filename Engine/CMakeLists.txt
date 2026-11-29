@@ -201,6 +201,9 @@ cge_engine_public_headers(minizip)
 # and the application share one ImGui context. Applications include <imgui.h>.
 target_link_libraries(Engine PRIVATE imgui)
 cge_engine_public_headers(imgui)
+# ImGuizmo (the editor's gizmos) the same way
+target_link_libraries(Engine PRIVATE imguizmo)
+cge_engine_public_headers(imguizmo)
 target_compile_definitions(Engine PUBLIC IMGUI_USER_CONFIG="ui/imgui_config.h")
 
 # the render backends: OpenGL (renderer/GL/)

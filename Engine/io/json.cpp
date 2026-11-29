@@ -1,5 +1,9 @@
 #include "json.h"
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <locale>
 #include <sstream>
 
@@ -284,9 +288,205 @@ const JsonValue& nullValue(){
   return null;
 }
 
+//! the number in the C locale with that many significant digits
+std::string formatNumber(double number, int precision){
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out.precision(precision);
+  out << number;
+  return out.str();
+}
+
+double readNumber(const std::string& text){
+  std::istringstream in(text);
+  in.imbue(std::locale::classic());
+  double number = 0;
+  in >> number;
+  return number;
+}
+
+//! the shortest text that reads back as the same double
+std::string shortestNumber(double number){
+  //whole numbers as they are (10, not 1e+01)
+  if (number == std::floor(number) && std::fabs(number) < 1e15){
+    char text[32];
+    snprintf(text, sizeof(text), "%.0f", number);
+    return strcmp(text, "-0") == 0 ? "0" : text;
+  }
+  for (int precision = 1; precision < 17; ++precision){
+    std::string text = formatNumber(number, precision);
+    if (readNumber(text) == number)
+      return text;
+  }
+  return formatNumber(number, 17);
+}
+
+void writeString(const std::string& text, std::string& out){
+  out += '"';
+  for (char c : text){
+    switch (c){
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      default:
+        //the other control characters as escapes; UTF-8 stays as it is
+        if ((unsigned char)c < 0x20){
+          char escape[8];
+          snprintf(escape, sizeof(escape), "\\u%04x", (unsigned char)c);
+          out += escape;
+        }
+        else
+          out += c;
+    }
+  }
+  out += '"';
+}
+
+void writeValue(const JsonValue& value, int indent, int depth, std::string& out){
+  auto newline = [&](int level){
+    if (indent <= 0)
+      return;
+    out += '\n';
+    out.append((size_t)(indent*level), ' ');
+  };
+  switch (value.getType()){
+    case JsonValue::Null:
+      out += "null";
+      break;
+    case JsonValue::Bool:
+      out += value.getBool() ? "true" : "false";
+      break;
+    case JsonValue::Number:{
+      double number = value.getNumber();
+      if (std::isnan(number) || std::isinf(number))
+        out += "null";
+      else
+        out += shortestNumber(number);
+      break;
+    }
+    case JsonValue::String:
+      writeString(value.getString(), out);
+      break;
+    case JsonValue::Array:{
+      const std::vector<JsonValue>& elements = value.getElements();
+      if (elements.empty()){
+        out += "[]";
+        break;
+      }
+      //arrays of numbers (vectors, colours) stay on one line
+      bool flat = true;
+      for (const JsonValue& element : elements)
+        flat = flat && (element.isNumber() || element.isBool() || element.isNull());
+      out += '[';
+      for (size_t i = 0; i < elements.size(); ++i){
+        if (i > 0)
+          out += flat && indent > 0 ? ", " : ",";
+        if (!flat)
+          newline(depth+1);
+        writeValue(elements[i], indent, depth+1, out);
+      }
+      if (!flat)
+        newline(depth);
+      out += ']';
+      break;
+    }
+    case JsonValue::Object:{
+      const auto& members = value.getMembers();
+      if (members.empty()){
+        out += "{}";
+        break;
+      }
+      out += '{';
+      for (size_t i = 0; i < members.size(); ++i){
+        if (i > 0)
+          out += ',';
+        newline(depth+1);
+        writeString(members[i].first, out);
+        out += indent > 0 ? ": " : ":";
+        writeValue(members[i].second, indent, depth+1, out);
+      }
+      newline(depth);
+      out += '}';
+      break;
+    }
+  }
+}
+
 }
 
 JsonValue::JsonValue() : type_(Null), bool_(false), number_(0){
+}
+
+JsonValue::JsonValue(bool value) : type_(Bool), bool_(value), number_(0){
+}
+
+JsonValue::JsonValue(int value) : type_(Number), bool_(false), number_(value){
+}
+
+JsonValue::JsonValue(double value) : type_(Number), bool_(false), number_(value){
+}
+
+JsonValue::JsonValue(float value) : type_(Number), bool_(false), number_(value){
+  //the shortest decimal that is the same float, kept as that decimal
+  if (std::isnan(value) || std::isinf(value))
+    return;
+  for (int precision = 1; precision <= 9; ++precision){
+    double number = readNumber(formatNumber(value, precision));
+    if ((float)number == value){
+      number_ = number;
+      return;
+    }
+  }
+}
+
+JsonValue::JsonValue(const char* value) : type_(String), bool_(false), number_(0), string_(value ? value : ""){
+}
+
+JsonValue::JsonValue(const std::string& value) : type_(String), bool_(false), number_(0), string_(value){
+}
+
+JsonValue JsonValue::array(){
+  JsonValue value;
+  value.type_ = Array;
+  return value;
+}
+
+JsonValue JsonValue::object(){
+  JsonValue value;
+  value.type_ = Object;
+  return value;
+}
+
+JsonValue& JsonValue::append(const JsonValue& value){
+  if (type_ == Null)
+    type_ = Array;
+  elements_.push_back(value);
+  return elements_.back();
+}
+
+JsonValue& JsonValue::set(const std::string& key, const JsonValue& value){
+  if (type_ == Null)
+    type_ = Object;
+  for (auto& member : members_){
+    if (member.first == key){
+      member.second = value;
+      return member.second;
+    }
+  }
+  members_.emplace_back(key, value);
+  return members_.back().second;
+}
+
+std::string JsonValue::write(int indent) const{
+  std::string out;
+  writeValue(*this, indent, 0, out);
+  if (indent > 0)
+    out += '\n';
+  return out;
 }
 
 bool JsonValue::parse(const std::string& text, JsonValue& value, std::string* error){

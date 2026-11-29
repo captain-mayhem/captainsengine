@@ -9,11 +9,12 @@
 
 namespace CGE{
 
-//! A parsed JSON document (RFC 8259), read-only
-/*! For the engine's data files, e.g. texture atlases (TextureAtlas). Reading
-    a member or an element that doesn't exist, or a value as the wrong type,
-    gives a null value or the default, so files can be read without checking
-    every step. Objects keep their members in the file's order. */
+//! A JSON document (RFC 8259): parsed, or built and written
+/*! For the engine's data files, e.g. texture atlases (TextureAtlas) and
+    levels (LevelFile). Reading a member or an element that doesn't exist,
+    or a value as the wrong type, gives a null value or the default, so
+    files can be read without checking every step. Objects keep their
+    members in the file's order, and write keeps that order too. */
 class CGE_API JsonValue{
 public:
   enum Type{
@@ -27,6 +28,17 @@ public:
 
   //! a null value
   JsonValue();
+  //! values for building a document (write)
+  JsonValue(bool value);
+  JsonValue(int value);
+  JsonValue(double value);
+  //! the shortest number that reads back as the same float, so files show 0.1 and not 0.100000001
+  JsonValue(float value);
+  JsonValue(const char* value);
+  JsonValue(const std::string& value);
+  //! an empty array or object
+  static JsonValue array();
+  static JsonValue object();
 
   //! parses a whole document; false (and a message with the line) if it isn't valid JSON
   static bool parse(const std::string& text, JsonValue& value, std::string* error = nullptr);
@@ -58,6 +70,15 @@ public:
   const std::vector<JsonValue>& getElements() const {return elements_;}
   //! the members of an object in the file's order; empty for other types
   const std::vector<std::pair<std::string, JsonValue>>& getMembers() const {return members_;}
+
+  //! appends an element (to an array; a null value becomes an array first); returns it
+  JsonValue& append(const JsonValue& value);
+  //! sets a member (of an object; a null value becomes an object first), replacing one of that name; returns it
+  JsonValue& set(const std::string& key, const JsonValue& value);
+  //! the value as JSON text: indented by indent spaces per level, or on one line for 0
+  /*! Numbers are written independent of the C locale, in the shortest form
+      that reads back as the same number; NaN and infinities as null. */
+  std::string write(int indent = 2) const;
 
 private:
   friend class JsonParser;
