@@ -26,6 +26,7 @@ public:
   void kill() override;
   virtual void changeSize(int width, int height) override;
   void setFullscreen(bool fullscreen) override;
+  void maximize() override;
   //! the window's DPI changed (WM_DPICHANGED) and suggests a new rectangle
   void dpiChanged(const RECT& suggested);
 

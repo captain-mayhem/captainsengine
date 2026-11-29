@@ -146,6 +146,13 @@ void X11Window::init(const std::string& name){
     fullscreen_ = false;
     setFullscreen(true);
   }
+  //maximized: a property the window manager reads when the window is mapped
+  else if (maximized_){
+    bool shown = shown_;
+    shown_ = false;
+    maximize();
+    shown_ = shown;
+  }
   if (shown_)
     show(true);
   XFree(vi);
@@ -221,6 +228,32 @@ void X11Window::setFullscreen(bool fullscreen){
     windowedPixels(width, height);
     XResizeWindow(disp_, win_, width, height);
   }
+  XFlush(disp_);
+}
+
+void X11Window::maximize(){
+  if (!win_ || fullscreen_)
+    return;
+  Atom state = XInternAtom(disp_, "_NET_WM_STATE", False);
+  Atom maximized[2] = {XInternAtom(disp_, "_NET_WM_STATE_MAXIMIZED_VERT", False),
+    XInternAtom(disp_, "_NET_WM_STATE_MAXIMIZED_HORZ", False)};
+  if (!shown_){
+    //the window manager reads it when the window is mapped
+    XChangeProperty(disp_, win_, state, XA_ATOM, 32, PropModeReplace, (unsigned char*)maximized, 2);
+    return;
+  }
+  //a mapped window asks the window manager (EWMH)
+  XEvent event;
+  memset(&event, 0, sizeof(event));
+  event.xclient.type = ClientMessage;
+  event.xclient.window = win_;
+  event.xclient.message_type = state;
+  event.xclient.format = 32;
+  event.xclient.data.l[0] = 1; //_NET_WM_STATE_ADD
+  event.xclient.data.l[1] = maximized[0];
+  event.xclient.data.l[2] = maximized[1];
+  event.xclient.data.l[3] = 1; //from an application
+  XSendEvent(disp_, RootWindow(disp_, screen_), False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
   XFlush(disp_);
 }
 

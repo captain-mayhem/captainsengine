@@ -7,6 +7,8 @@
 #include <iostream>
 #include "system/engine.h"
 #include "system/application.h"
+#include "window/window.h"
+#include "system/script.h"
 #include "math/vector.h"
 #include "input/keyboard.h"
 #include "input/mouse.h"
@@ -14,6 +16,7 @@
 
 #include <imgui.h>
 #include <cstring>
+#include <string>
 
 #include "graphics.h"
 #include "editor.h"
@@ -24,15 +27,36 @@ using namespace CGE;
 class EditorApp : public CGE::IApplication{
 public:
   void init(int argc, char** argv) override;
-  void render() override {Graphic::render();}
+  void render() override {Graphic::render(); updateTitle();}
   //the scene's buffers and textures go before the render device
   void shutdown() override {Graphic::release();}
   void onResize(int width, int height) override {Graphic::resize(width, height);}
   void onKeyDown(int key) override {Editor::keypress(key);}
+
+private:
+  //! "CGEditor - level.json *": the level's file, and * while it has changes
+  void updateTitle(){
+    Graphic* gfx = Graphic::instance();
+    if (!gfx)
+      return;
+    std::string title = "CGEditor";
+    const std::string& file = gfx->getLevelFile();
+    if (!file.empty())
+      title += " - " + file.substr(file.find_last_of("/\\")+1);
+    if (gfx->isModified())
+      title += " *";
+    if (title != mTitle){
+      mTitle = title;
+      if (CGE::AppWindow* win = CGE::Engine::instance()->getWindow())
+        win->setTitle(mTitle);
+    }
+  }
+
+  std::string mTitle;
 };
 
 void EditorApp::init(int argc, char** argv){
-  CGE::LogOutputter* putty = new CGE::LogOutputter("editor.log");
+  CGE::LogOutputter* putty = new CGE::LogOutputter("CGEditor.log");
   CGE::TraceManager::instance()->setTraceOutputter(putty);
   Editor::init();
   ImGuiIO& io = ImGui::GetIO();
@@ -75,6 +99,13 @@ void EditorApp::init(int argc, char** argv){
   }
 
   Graphic::init();
+  //engine.ini's maximized decides (the window did it); without it, e.g. in a
+  //game's engine.ini (the working directory's comes first), maximized
+  bool maximizedSet = false;
+  CGE::Script::instance()->getBoolSetting("maximized", &maximizedSet);
+  CGE::AppWindow* win = CGE::Engine::instance()->getWindow();
+  if (win && !maximizedSet)
+    win->maximize();
 }
 
 CGE_MAIN(EditorApp)

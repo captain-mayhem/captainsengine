@@ -125,6 +125,8 @@ struct State{
   bool changed = false;
   //the gizmo was dragged in the last frame
   bool gizmoUsed = false;
+  //the node's scale when the gizmo's drag started (the gizmo scales from it)
+  float scaleStart[3] = {1, 1, 1};
   //a model asset dragged from the assets, dropped on the view when released there
   string draggedModel;
   //the level file waiting to be opened after the question
@@ -245,6 +247,37 @@ void listDirectory(){
   std::sort(state.files.begin(), state.files.end());
 }
 
+//! the dialog's directory as an absolute path, without . and ..
+string absoluteDir(){
+  string full = state.cwd+SEPARATOR+state.path;
+  std::replace(full.begin(), full.end(), '\\', '/');
+  //the root: a drive (C:) or /
+  string root;
+  size_t pos = 0;
+  if (full.size() >= 2 && full[1] == ':'){
+    root = full.substr(0, 2);
+    pos = 2;
+  }
+  vector<string> parts;
+  while (pos < full.size()){
+    size_t end = full.find('/', pos);
+    if (end == string::npos)
+      end = full.size();
+    string part = full.substr(pos, end-pos);
+    if (part == ".."){
+      if (!parts.empty())
+        parts.pop_back();
+    }
+    else if (!part.empty() && part != ".")
+      parts.push_back(part);
+    pos = end+1;
+  }
+  string dir = root;
+  for (const string& part : parts)
+    dir += SEPARATOR+part;
+  return parts.empty() ? dir+SEPARATOR : dir;
+}
+
 void openFile(FileAction action){
   state.fileAction = action;
   state.filename[0] = '\0';
@@ -338,7 +371,7 @@ void acceptFile(){
 
 void fileDialog(){
   if (beginDialog("Choose a file", 50, 30)){
-    ImGui::TextUnformatted(state.path.c_str());
+    ImGui::TextWrapped("%s", absoluteDir().c_str());
     const ImGuiStyle& style = ImGui::GetStyle();
     const float half = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x)/2;
     const ImVec2 listSize(half, -2*ImGui::GetFrameHeightWithSpacing());
@@ -781,6 +814,28 @@ void animationControls(const ModelFile& file, SceneNode* node){
   ImGui::TextDisabled("The level keeps the rest pose");
 }
 
+//! the scale with all three axes changed by the factor of the one that changed most
+void uniformScale(const float before[3], float after[3]){
+  int axis = -1;
+  float most = 0;
+  for (int i = 0; i < 3; ++i){
+    float change = fabsf(after[i]-before[i]);
+    if (change > most){
+      most = change;
+      axis = i;
+    }
+  }
+  if (axis < 0)
+    return;
+  if (fabsf(before[axis]) < 1e-6f){
+    after[0] = after[1] = after[2] = after[axis];
+    return;
+  }
+  float factor = after[axis]/before[axis];
+  for (int i = 0; i < 3; ++i)
+    after[i] = before[i]*factor;
+}
+
 //! the node's place, turn and size relative to its parent
 void transformEditor(SceneNode* node){
   float m[16];
@@ -802,7 +857,18 @@ void transformEditor(SceneNode* node){
   edited |= ImGui::DragFloat3("Position", t, step > 0 ? step*0.05f : 0.01f);
   edited |= ImGui::DragFloat3("Rotation", state.euler, 0.5f, 0, 0, "%.1f");
   bool rotationActive = ImGui::IsItemActive();
-  edited |= ImGui::DragFloat3("Scale", s, 0.01f);
+  float before[3] = {s[0], s[1], s[2]};
+  if (ImGui::DragFloat3("Scale", s, 0.01f)){
+    if (Editor::instance()->isUniform())
+      uniformScale(before, s);
+    edited = true;
+  }
+  ImGui::SameLine();
+  bool uniform = Editor::instance()->isUniform();
+  if (ImGui::Checkbox("##uniform", &uniform))
+    Editor::instance()->setUniform(uniform);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Uniform: the three axes scale together");
   state.eulerNode = rotationActive ? node : nullptr;
   if (edited){
     ImGuizmo::RecomposeMatrixFromComponents(t, state.euler, s, m);
@@ -1849,10 +1915,26 @@ void view(){
     snapValues[0] = snapValues[1] = snapValues[2] = step;
     //no gizmo while a window is over the view or a dialog is open
     ImGuizmo::Enable(state.dialog == Dialog::None && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
+    if (!state.gizmoUsed){
+      float local[16], t[3], r[3];
+      memcpy(local, node->getTrafo().getData(), sizeof(local));
+      ImGuizmo::DecomposeMatrixToComponents(local, t, r, state.scaleStart);
+    }
     if (ImGuizmo::Manipulate(viewMat.getData(), proj.getData(), op, mode, m, nullptr, snap && step > 0 ? snapValues : nullptr)){
       SceneNode* parent = node->getParent();
       Matrix parentWorld = parent ? parent->getWorldTrafo() : Matrix(Matrix::Identity);
-      node->setTrafo(parentWorld.inverse()*Matrix(m));
+      Matrix local = parentWorld.inverse()*Matrix(m);
+      if (op == ImGuizmo::SCALE && editor->isUniform()){
+        //any handle scales the three axes together, by the factor of the
+        //dragged one since the drag started
+        float now[16], t[3], r[3], after[3];
+        memcpy(now, local.getData(), sizeof(now));
+        ImGuizmo::DecomposeMatrixToComponents(now, t, r, after);
+        uniformScale(state.scaleStart, after);
+        ImGuizmo::RecomposeMatrixFromComponents(t, r, after, now);
+        local = Matrix(now);
+      }
+      node->setTrafo(local);
       changed();
     }
   }
@@ -2044,6 +2126,13 @@ void mainMenu(){
       editor->setGizmo(Editor::Gizmo::Rotate);
     if (ImGui::RadioButton("Scale (R)", &gizmo, 2))
       editor->setGizmo(Editor::Gizmo::Scale);
+    if (gizmo == 2){
+      bool uniform = editor->isUniform();
+      if (ImGui::Checkbox("Uniform", &uniform))
+        editor->setUniform(uniform);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Scaling changes the three axes together");
+    }
     bool local = editor->isLocal();
     if (ImGui::Checkbox("Local", &local))
       editor->setLocal(local);

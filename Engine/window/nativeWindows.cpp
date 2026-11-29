@@ -413,9 +413,22 @@ void WindowsWindow::messageBox(const std::string& title, const std::string& mess
   MessageBox(handle_, message.c_str(), title.c_str(), MB_OK);
 }
 
+void WindowsWindow::maximize(){
+  if (fullscreen_)
+    return;
+  //a hidden window is maximized when it's shown
+  if (!shown_){
+    maximized_ = true;
+    return;
+  }
+  ShowWindow(handle_, SW_MAXIMIZE);
+}
+
 void WindowsWindow::show(bool doit){
   if (doit){
-    ShowWindow(handle_, SW_SHOW);
+    //maximized when it's first shown, if engine.ini says so
+    ShowWindow(handle_, maximized_ && !fullscreen_ ? SW_SHOWMAXIMIZED : SW_SHOW);
+    maximized_ = false;
     SetForegroundWindow(handle_);
     SetFocus(handle_);
   }

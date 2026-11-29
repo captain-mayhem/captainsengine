@@ -41,6 +41,7 @@ Editor::Editor(){
   mSnap = true;
   mGizmo = Gizmo::Translate;
   mLocal = false;
+  mUniform = true;
   mShowGrid = true;
   editPlane_ = XZ;
   mOrbiting = false;

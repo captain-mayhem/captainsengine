@@ -35,6 +35,10 @@ public:
   /*! Windows and Linux; Alt+Enter toggles it there. The window's size
       follows with the resize event. Elsewhere it does nothing. */
   virtual void setFullscreen(bool fullscreen) {}
+  //! maximizes the window (not in fullscreen)
+  /*! Windows and Linux; engine.ini's maximized does it at the start.
+      Elsewhere it does nothing. */
+  virtual void maximize() {}
   //! get window width in pixels
   inline const int getWidth() const {return width_;}
   //! set window width
@@ -76,6 +80,8 @@ protected:
   Gfx::RenderDevice* device_;
   Gfx::DeviceDesc deviceDesc_;
   bool fullscreen_;
+  //! the window starts maximized (engine.ini's maximized; Windows and Linux)
+  bool maximized_;
   //! the size in pixels
   int width_;
   int height_;

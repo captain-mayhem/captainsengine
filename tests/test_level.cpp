@@ -286,6 +286,19 @@ TEST(Level, PicksTheLevelNodeOfTheModelHit){
   EXPECT_FALSE(level.isLevelNode(quad->getChildren()[0]));
 }
 
+TEST(Level, PicksAScaledModelAtItsEdge){
+  Level level;
+  SceneNode* group = level.addEmpty("group");
+  //four times as big: the quad is from (4, 0) to (8, 4)
+  group->setTrafo(Matrix(Matrix::Scale, Vec3f(4, 4, 4)));
+  SceneNode* quad = level.addModel("gltf/quad_dielectric.gltf", group);
+  ASSERT_TRUE(quad);
+  //near a corner, outside the sphere of the unscaled quad
+  EXPECT_EQ(level.pick(Ray(Vec3f(7.5f, 3.5f, 10), Vec3f(0, 0, -1))), quad);
+  EXPECT_EQ(level.pick(Ray(Vec3f(4.2f, 0.2f, 10), Vec3f(0, 0, -1))), quad);
+  EXPECT_EQ(level.pick(Ray(Vec3f(9, 2, 10), Vec3f(0, 0, -1))), nullptr);
+}
+
 TEST(Level, KeepsItsCamerasThroughAFile){
   Level level;
   EXPECT_EQ(level.getStartCamera(), nullptr);

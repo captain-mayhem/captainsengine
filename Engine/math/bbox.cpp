@@ -42,7 +42,7 @@ float BBox::hit(const Ray& r) const{
     tymax = (min_.y - r.getOrigin().y)/r.getDirection().y;
   }
   if (tmin > tymax || tymin > tmax)
-    return false;
+    return FLT_MAX;
   if (tymin > tmin)
     tmin = tymin;
   if (tymax < tmax)
@@ -57,7 +57,7 @@ float BBox::hit(const Ray& r) const{
     tzmax = (min_.z - r.getOrigin().z)/r.getDirection().z;
   }
   if (tmin > tzmax || tzmin > tmax)
-    return false;
+    return FLT_MAX;
   if (tzmin > tmin)
     tmin = tzmin;
   if (tzmax < tmax)
@@ -70,8 +70,15 @@ float BBox::hit(const Ray& r) const{
 }
 
 void BBox::transform(const Matrix& mat){
-  min_ = mat*min_;
-  max_ = mat*max_;
+  //the box around the eight transformed corners: rotations and mirrors swap them
+  Vec3f lo = min_;
+  Vec3f hi = max_;
+  min_ = Vector3D(FLT_MAX, FLT_MAX, FLT_MAX);
+  max_ = Vector3D(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+  for (int i = 0; i < 8; ++i){
+    Vec3f corner(i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z);
+    addPoint(mat*corner);
+  }
 }
 
 BoundingObject* BBox::copy(){

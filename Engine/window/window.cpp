@@ -12,6 +12,8 @@ AppWindow::AppWindow(Gfx::RenderDevice* device, const Gfx::DeviceDesc& desc){
   device_ = device;
   deviceDesc_ = desc;
   fullscreen_ = CGE::Script::instance()->getBoolSetting("fullscreen");
+  bool maximizedSet;
+  maximized_ = CGE::Script::instance()->getBoolSetting("maximized", &maximizedSet);
   width_ = CGE::Script::instance()->getNumberSetting("width");
   if (width_ == 0)
     width_ = 640;

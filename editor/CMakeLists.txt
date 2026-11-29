@@ -1,3 +1,4 @@
+# CGEditor, the 3D level editor (the folder is editor/)
 SET(editor_SRCS
 	camera.cpp
 	editor.cpp
@@ -14,20 +15,20 @@ SET(editor_HDRS
 	menu.h)
 
 if (OS STREQUAL "android")
-add_library(editor SHARED
+add_library(CGEditor SHARED
 ${editor_SRCS} ${editor_HDRS})
 else()
-ADD_EXECUTABLE(editor ${editor_SRCS} ${editor_HDRS})
+ADD_EXECUTABLE(CGEditor ${editor_SRCS} ${editor_HDRS})
 endif()
 
-TARGET_LINK_LIBRARIES(editor PRIVATE CGE::Engine)
+TARGET_LINK_LIBRARIES(CGEditor PRIVATE CGE::Engine)
 
 IF (${OS} STREQUAL "windows")
-SET_TARGET_PROPERTIES(editor PROPERTIES WIN32_EXECUTABLE TRUE)
+SET_TARGET_PROPERTIES(CGEditor PROPERTIES WIN32_EXECUTABLE TRUE)
 ENDIF (${OS} STREQUAL "windows")
 
-cge_copy_runtime(editor)
-INSTALL(TARGETS editor RUNTIME DESTINATION editor LIBRARY DESTINATION editor)
-cge_install_runtime(editor editor)
+cge_copy_runtime(CGEditor)
+INSTALL(TARGETS CGEditor RUNTIME DESTINATION CGEditor LIBRARY DESTINATION CGEditor)
+cge_install_runtime(CGEditor CGEditor)
 # an example of a game's object types (Level window, Game object types)
-INSTALL(FILES engine.ini objecttypes.json DESTINATION editor)
+INSTALL(FILES engine.ini objecttypes.json DESTINATION CGEditor)

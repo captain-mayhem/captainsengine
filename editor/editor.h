@@ -72,6 +72,9 @@ public:
   //! the gizmo in the node's axes, or the world's
   void setLocal(bool local) {mLocal = local;}
   bool isLocal() const {return mLocal;}
+  //! scaling changes the three axes together
+  void setUniform(bool uniform) {mUniform = uniform;}
+  bool isUniform() const {return mUniform;}
   //! show the grid
   void setShowGrid(bool show) {mShowGrid = show;}
   bool getShowGrid() const {return mShowGrid;}
@@ -107,6 +110,7 @@ protected:
   bool mSnap;
   Gizmo mGizmo;
   bool mLocal;
+  bool mUniform;
   bool mShowGrid;
   //! the editing plane
   Plane editPlane_;

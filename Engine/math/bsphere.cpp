@@ -48,6 +48,12 @@ float BSphere::hit(const Ray& r) const{
 }
 
 void BSphere::transform(const Matrix& mat){
+  //the radius grows with the largest scale along the axes
+  Vector3D origin = mat*Vector3D(0, 0, 0);
+  float scale = (mat*Vector3D(1, 0, 0) - origin).length();
+  scale = std::max(scale, (mat*Vector3D(0, 1, 0) - origin).length());
+  scale = std::max(scale, (mat*Vector3D(0, 0, 1) - origin).length());
+  radius_ *= scale;
   center_ = mat*center_;
 }
 

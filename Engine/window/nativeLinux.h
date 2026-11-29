@@ -34,6 +34,7 @@ public:
   virtual void changeSize(int width, int height) override;
   //! asks the window manager for fullscreen (_NET_WM_STATE_FULLSCREEN)
   void setFullscreen(bool fullscreen) override;
+  void maximize() override;
   
   virtual void show(bool doit) override;
   void setTitle(const std::string& title) override;
