@@ -16,10 +16,9 @@
 #include <map>
 #include <sstream>
 
-#include "system/engine.h"
-#include "mesh/mesh.h"
-#include "renderer/light.h"
-#include "renderer/textureloader.h"
+#include "mesh/modelfile.h"
+#include "renderer/level.h"
+#include "renderer/material.h"
 
 #include "../TDClient/common.h"
 #include "compiler.h"
@@ -83,7 +82,7 @@ const std::map<std::string, MonsterKind>& monsterKinds(){
 
 
 //Constructor, takes map size
-Compiler::Compiler(short width, short height) : mLightOffset(0){
+Compiler::Compiler(short width, short height){
   width_ = width;
   height_ = height;
 }
@@ -104,31 +103,9 @@ void Compiler::setWall(const Vector2D& pos, Direction d){
     tilename = "wallRl.obj";
   else if (length == 1)
     tilename = "wallLl.obj";
-  
-   //see if the wall tile is in there
-  CGE::Mesh* msh = getMesh(tilename, "models/world/");
 
-  //build texture name
-  std::string texName;
-  texName = "textures/world/floorWall.jpg";
-  
-  //get texture
-  CGE::Gfx::Texture* tex = getTexture(texName);
-  
-  CGE::Model* mdl = new CGE::Model(msh);
-  mdl->assignDeviceTexture(tex, 0);
-  //wall
-  mdl->setAttrib(0, 1001);
-  //mdl->setAttrib(1, id);
   CGE::Matrix mat(Matrix::Translation, Vector3D((float)(pos.x*8+4),0,(float)(pos.y*8+4)));
-  CGE::Matrix trafo = mat*rot;
-  if (mLightOffset++ % 8 == 0){
-    CGE::Light* lt = new CGE::Light(CGE::Light::Point, trafo*Vec3f(0, 8, -2.8f));
-    lt->setAttenuation(0.01f);
-    scene_.addLight(lt);
-  }
-  mdl->setTrafo(trafo);
-  scene_.addModel(mdl);
+  addPiece("models/world/"+tilename, "Wall", mat*rot);
 }
 
 //is it a wall?
@@ -183,25 +160,9 @@ void Compiler::setDoor(const Vector2D& pos, Direction d, short type){
   else if (length == 1)
     tilename = "doorLl.obj";
 
-  //see if the wall tile is in there
-  CGE::Mesh* msh = getMesh(tilename, "models/world/");
-
-  //build texture name
-  std::string texName;
-  texName = "textures/world/floorWall.jpg";
-
-  //get texture
-  CGE::Gfx::Texture* tex = getTexture(texName);
-
-  CGE::Model* mdl = new CGE::Model(msh);
-  mdl->assignDeviceTexture(tex, 0);
-  //wall
-  mdl->setAttrib(0, 1004);
   CGE::Matrix mat(Matrix::Translation, Vector3D((float)(pos.x*8+4),0,(float)(pos.y*8+4)));
-  mdl->setTrafo(mat*rot);
-  scene_.addModel(mdl);
+  addPiece("models/world/"+tilename, "WallPart", mat*rot);
 
-  
   //now add the real door
   //we want only one door (parsed two times)
   //TODO level entry/exit doors
@@ -213,77 +174,43 @@ void Compiler::setDoor(const Vector2D& pos, Direction d, short type){
   else
     rot = CGE::Matrix(Matrix::Identity);
 
-  //standard
-  if (type == 0){
-    tilename = "door.obj";
-    texName = "textures/world/door.jpg";
-  }
-  //secret or hidden
-  else{
-    tilename = "door_hidden.obj";
-    texName = "textures/world/floorWall.jpg";
-  }
-  
-  msh = getMesh(tilename, "models/world/");
-  mdl = new CGE::Model(msh);
-
-  tex = getTexture(texName);
-  mdl->assignDeviceTexture(tex, 0);
-  //door
-  mdl->setAttrib(0, 1003);
-  mdl->setAttrib(1, type);
-
-  mat = CGE::Matrix(Matrix::Translation, Vector3D((float)(pos.x*8+4),0,(float)(pos.y*8+4)));
-  mdl->setTrafo(mat*rot);
-  scene_.addModel(mdl);
+  //standard, or secret or hidden (looking like the wall, models/world/door_hidden.mtl)
+  tilename = type == 0 ? "door.obj" : "door_hidden.obj";
+  CGE::SceneNode* door = addPiece("models/world/"+tilename, "Door", mat*rot);
+  level_.setProperty(door, "type", std::to_string(type));
 }
 
-//write the map as .hsf file
-void Compiler::write(string filename){
+//write the level next to the map, as JSON
+bool Compiler::write(string filename){
   int idx = filename.find_last_of(".");
   filename.erase(idx);
-  filename += ".hsf";
-  scene_.save(filename);
+  filename += ".json";
+  level_.setTypesFile("data/objecttypes.json");
+  std::string error;
+  if (!level_.save(filename, &error)){
+    cerr << "cannot write " << filename << ": " << error << endl;
+    return false;
+  }
+  return true;
 }
 
 //add a field to a room
 void Compiler::addRoom(const Vector2D& pos, short id){
-  //see if the ground tile is in there
-  CGE::Mesh* msh = getMesh("ground.obj", "models/world/");
-  //build texture name
-  std::string texName;
-  if (id == 0)
-    texName = "textures/world/floor.jpg";
-  else
-    texName = "textures/world/room"+std::to_string(id)+".jpg";
-
-  //get texture
-  CGE::Gfx::Texture* tex = getTexture(texName);
-  
-  CGE::Model* mdl = new CGE::Model(msh);
-  mdl->assignDeviceTexture(tex, 0);
-  //ground
-  mdl->setAttrib(0, 1000);
-  mdl->setAttrib(1, id);
   CGE::Matrix mat(Matrix::Translation, Vector3D((float)(pos.x*8+4),0,(float)(pos.y*8+4)));
-  mdl->setTrafo(mat);
-  scene_.addModel(mdl);
+  CGE::SceneNode* ground = addPiece("models/world/ground.obj", "Floor", mat);
+  level_.setProperty(ground, "room", std::to_string(id));
+  //a corridor keeps the model's floor (textures/world/floor.jpg), a room has its own
+  if (id != 0){
+    CGE::Material* material = roomMaterial(id);
+    if (material)
+      level_.assignMaterial(ground, 0, material);
+  }
 }
 
 //add hero starting position
 void Compiler::addStartPos(const Vector2D& pos){
-  //starts_.push_back(pos);
-
-  CGE::Mesh* msh = getMesh("startpos.obj", "models/world/");
-  CGE::Model* mdl = new CGE::Model(msh);
-  
-  CGE::Gfx::Texture* tex = getTexture("textures/world/startpos1.jpg");
-  mdl->assignDeviceTexture(tex, 0);
-  //startpos
-  mdl->setAttrib(0, 1002);
   CGE::Matrix mat(Matrix::Translation, Vector3D((float)(pos.x*8+4),4,(float)(pos.y*8+4)));
-  mdl->setTrafo(mat);
-  scene_.addModel(mdl);
+  addPiece("models/world/startpos.obj", "Start", mat);
 }
 
 //add a monster
@@ -304,18 +231,10 @@ void Compiler::addMonster(const Vector2D& pos, char monster[2]){
     std::cerr << "unknown monster " << monster[0] << monster[1] << std::endl;
     return;
   }
-  //build monster model
-  CGE::Mesh* msh = getMesh(monstername+".obj", "models/monsters/");
-  CGE::Model* mdl = new CGE::Model(msh);
-
-  CGE::Gfx::Texture* tex = getTexture("textures/monsters/"+monstername+".jpg");
-  mdl->assignDeviceTexture(tex, 0);
-  //monster
-  mdl->setAttrib(0, 1005);
-  mdl->setAttrib(1, monstervalue);
+  //the model's material names its skin
   CGE::Matrix mat(Matrix::Translation, Vector3D((float)(pos.x*8+4),0,(float)(pos.y*8+4)));
-  mdl->setTrafo(mat);
-  scene_.addModel(mdl);
+  CGE::SceneNode* node = addPiece("models/monsters/"+monstername+".obj", "Monster", mat);
+  level_.setProperty(node, "monster", std::to_string(monstervalue));
 }
 
 //add furniture
@@ -394,20 +313,11 @@ void Compiler::addFurniture(const Vector2D& pos, char furniture[2]){
   else
     return;
     //assert(false);
-  CGE::Mesh* msh = getMesh(furniturename+".obj", "models/furniture/");
-  CGE::Model* mdl = new CGE::Model(msh);
-
-  CGE::Gfx::Texture* tex = getTexture(std::string("textures/furniture/")+(char)towlower(furniture[0])+(char)towlower(furniture[1])+".jpg");
-  mdl->assignDeviceTexture(tex, 0);
-  //furniture
-  mdl->setAttrib(0, 1006);
-  mdl->setAttrib(1, furniturevalue);
-  mdl->setAttrib(2, width);
-  mdl->setAttrib(3, height);
-  //determine rotation
-  mdl->setTrafo(calcTrafo(pos, width, height, furniture));
-  
-  scene_.addModel(mdl);
+  //the model's material names its skin; turned as the map's letters say
+  CGE::SceneNode* node = addPiece("models/furniture/"+furniturename+".obj", "Furniture", calcTrafo(pos, width, height, furniture));
+  level_.setProperty(node, "furniture", std::to_string(furniturevalue));
+  level_.setProperty(node, "width", std::to_string(width));
+  level_.setProperty(node, "height", std::to_string(height));
 }
 
 //add overlay
@@ -437,69 +347,51 @@ void Compiler::addOverlay(const Vector2D& pos, char overlay[3]){
   else
     return;
 
-  CGE::Mesh* msh = getMesh(overlayname + ".obj", "models/overlays/");
-  CGE::Model* mdl = new CGE::Model(msh);
-
-  CGE::Gfx::Texture* tex = getTexture("textures/overlays/" + overlayname + ".jpg");
-  mdl->assignDeviceTexture(tex, 0);
-
-  //overlays
-  mdl->setAttrib(0, 1007);
-  mdl->setAttrib(1, overlayvalue);
-  mdl->setAttrib(2, width);
-  mdl->setAttrib(3, height);
-
-  //determine rotation
-  mdl->setTrafo(calcTrafo(pos, width, height, overlay));
-  scene_.addModel(mdl);
+  //the model's material names its skin; turned as the map's letters say
+  CGE::SceneNode* node = addPiece("models/overlays/"+overlayname+".obj", "Overlay", calcTrafo(pos, width, height, overlay));
+  level_.setProperty(node, "overlay", std::to_string(overlayvalue));
+  level_.setProperty(node, "width", std::to_string(width));
+  level_.setProperty(node, "height", std::to_string(height));
 }
 
 
 void Compiler::addScript(char ident, const Vector2D& pos){
-  CGE::Mesh* msh = getMesh("script.obj", "models/other/");
-  CGE::Model* mdl = new CGE::Model(msh);
-
-  CGE::Gfx::Texture* tex = getTexture("textures/other/script.jpg");
-  mdl->assignDeviceTexture(tex, 0);
-  //script
-  mdl->setAttrib(0, 1008);
-  mdl->setAttrib(1, 5000);
-  mdl->setAttrib(2, (int)ident);
   CGE::Matrix mat(Matrix::Translation, Vector3D((float)(pos.x * 8 + 4), 0, (float)(pos.y * 8 + 4)));
-  mdl->setTrafo(mat);
-  scene_.addModel(mdl);
+  CGE::SceneNode* node = addPiece("models/other/script.obj", "Script", mat);
+  level_.setProperty(node, "letter", std::string(1, ident));
 }
 
-CGE::Mesh* Compiler::getMesh(std::string tilename, std::string path){
-  //see if the mesh is in there
-  CGE::Mesh* msh = NULL;
-  std::vector<CGE::Mesh*> meshes = scene_.getMeshes();
-  for (unsigned  i = 0; i < meshes.size(); ++i){
-    if (meshes[i]->getFilename() == path+tilename){
-      msh = meshes[i];
-      break;
-    }
+CGE::SceneNode* Compiler::addPiece(const std::string& model, const std::string& type, const CGE::Matrix& trafo){
+  std::string error;
+  CGE::SceneNode* node = level_.addModel(model, nullptr, &error);
+  if (!node){
+    //the board keeps the piece (the server needs it), the client draws nothing for it
+    cerr << "cannot load " << model << ": " << error << endl;
+    node = level_.addEmpty(type);
   }
-  //load mesh
-  if (!msh){
-    msh = new CGE::Mesh();
-    msh->loadFromFile(path+tilename);
-    scene_.addMesh(msh);
-  }
-  return msh;
+  node->setTrafo(trafo);
+  level_.setObjectType(node, type);
+  return node;
 }
 
-CGE::Gfx::Texture* Compiler::getTexture(std::string texname){
-  //see if the texture is in there
-  const std::vector<std::string>& names = scene_.getDeviceTextureNames();
-  for (unsigned i = 0; i < names.size(); ++i){
-    if (names[i] == texname)
-      return scene_.getDeviceTextureAt(i);
+CGE::Material* Compiler::roomMaterial(short id){
+  std::string name = "room"+std::to_string(id);
+  if (CGE::Material* material = level_.findMaterial(name))
+    return material;
+  CGE::ModelFile* ground = level_.loadModelFile("models/world/ground.obj");
+  std::vector<CGE::Material*> slots;
+  if (ground)
+    slots = CGE::Level::getMaterialSlots(*ground);
+  std::string file = "textures/world/"+name+".jpg";
+  std::string error;
+  std::shared_ptr<CGE::MaterialTexture> texture = level_.loadTexture(file, &error);
+  if (slots.empty() || !texture){
+    cerr << "no floor for room " << id << ": " << (texture ? "the ground has no material" : error) << endl;
+    return nullptr;
   }
-  //load texture; only its name goes into the compiled scene, so the engine's
-  //device can be the Null device (graphics = false)
-  scene_.addDeviceTexture(CGE::Gfx::loadTexture(*CGE::Engine::instance()->getRenderDevice(), texname), texname);
-  return scene_.getDeviceTextureAt((unsigned)names.size()-1);
+  CGE::Material* material = level_.addMaterial(name, slots[0]);
+  material->setDiffuseTexture(texture);
+  return material;
 }
 
 short Compiler::getLengthInfo(const Vector2D& pos, Direction d, Matrix* rot){

@@ -1,1 +1,1 @@
-..\editor\editor.exe
+..\CGEditor\CGEditor.exe

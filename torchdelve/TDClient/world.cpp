@@ -35,6 +35,8 @@
 
 #include "math/matrix.h"
 #include "mesh/mesh.h"
+#include "mesh/modelfile.h"
+#include "io/TraceManager.h"
 
 #include "player.h"
 #ifdef _CLIENT_
@@ -56,6 +58,8 @@ using std::ios;
 using CGE::Matrix;
 
 extern string path;
+
+TR_CHANNEL(TD_World);
 
 //the 2D map's tile of fields not seen yet: after the corridor (0) and the rooms (1..22)
 //in textures/map/ground.dat
@@ -156,12 +160,38 @@ bool World::load(const string& name){
 	deInit();
   
 #ifdef _CLIENT_
-  //load scene file
-  std::string scenename = name;
-  unsigned idx = name.find_last_of('.');
-  scenename.erase(idx+1);
-  scenename += "hsf";
-  scene_.load(scenename, *CGE::Engine::instance()->getRenderDevice());
+  TR_USE(TD_World);
+  //the level with the board's models, next to the board
+  scene_.clear();
+  models_.clear();
+  walls_.clear();
+  std::string levelname = name;
+  levelname.erase(levelname.find_last_of('.')+1);
+  levelname += "json";
+  if (!level_)
+    level_.reset(new CGE::Level());
+  std::string error;
+  if (!level_->load(levelname, &error))
+    TR_ERROR("cannot load the level %s: %s", levelname.c_str(), error.c_str());
+  for (const std::string& warning : level_->getWarnings())
+    TR_WARN("%s: %s", levelname.c_str(), warning.c_str());
+  //each piece is a copy of a model file: a node with the file's model below
+  //it (an OBJ has one), which is drawn on its own at the node's place
+  for (CGE::SceneNode* node : level_->getChildren(nullptr)){
+    CGE::Model* mdl = nullptr;
+    for (CGE::SceneNode* child : node->getChildren()){
+      if (child->getType() == CGE::SceneNode::MESH){
+        mdl = ((CGE::Model*)child)->clone();
+        mdl->setTrafo(node->getTrafo()*child->getTrafo());
+        scene_.addModel(mdl);
+        break;
+      }
+    }
+    std::string type = level_->getObjectType(node);
+    if (mdl && (type == "Wall" || type == "WallPart"))
+      walls_.insert(mdl);
+    models_.push_back(mdl);
+  }
 #endif
   
   float version;
@@ -204,13 +234,15 @@ bool World::load(const string& name){
 			//readin 3D geometry
       unsigned numModels;
       in.read((char*)&numModels, sizeof(numModels));
-      f->numModels = numModels;
+      f->numModels = 0;
       f->models = new CGE::Model*[numModels];
       for (unsigned i = 0; i < numModels; ++i){
         unsigned modelid;
         in.read((char*)&modelid, sizeof(modelid));
-        //resolve pointers
-        f->models[i] = scene_.getModel(modelid);
+        //resolve pointers; a piece whose model couldn't be loaded isn't drawn
+        CGE::Model* mdl = getModel(modelid);
+        if (mdl)
+          f->models[f->numModels++] = mdl;
       }
       /*
 			in.read((char*)&f->numVertices, sizeof(unsigned));
@@ -264,7 +296,10 @@ bool World::load(const string& name){
 	doors_.resize(size);
 	for (unsigned i = 0; i < size; i++){
 		Door* d = new Door();
-		d->read(in, scene_);
+		d->read(in);
+#ifdef _CLIENT_
+    d->setModel(getModel(d->getModelId()));
+#endif
 		d->update();
 		doors_[i] = d;
 	}
@@ -282,7 +317,7 @@ bool World::load(const string& name){
     Monster m = Templates::instance()->getMonster(instanceid);
     Monster* ptr = new Monster(m);
 #ifdef _CLIENT_
-    CGE::Model* mdl = scene_.getModel(mid);
+    CGE::Model* mdl = getModel(mid);
     ptr->setModel(mdl);
 #endif
 		addMonster(ptr, pos, i);
@@ -308,7 +343,7 @@ bool World::load(const string& name){
         Furniture* f = new Furniture(*furnitureTypes_[j]);
         //*f = *furnitureTypes_[j];
 #ifdef _CLIENT_
-        CGE::Model* mdl = scene_.getModel(mid);
+        CGE::Model* mdl = getModel(mid);
         f->setModel(mdl);
 #endif
 				addFurniture(f, pos, d, i);
@@ -334,7 +369,7 @@ bool World::load(const string& name){
     Overlay& tmplover = Templates::instance()->getOverlay(instanceid);
     Overlay* o = new Overlay(tmplover);
 #ifdef _CLIENT_
-    CGE::Model* mdl = scene_.getModel(mid);
+    CGE::Model* mdl = getModel(mid);
     o->setModel(mdl);
 #endif
     addOverlay(o, pos, d, i);
@@ -376,6 +411,34 @@ bool World::load(const string& name){
 void World::releaseResources(){
   ceiling_.reset();
   scene_.clear();
+  models_.clear();
+  walls_.clear();
+  //the model files' meshes and textures are on the render device
+  level_.reset();
+}
+
+CGE::Model* World::getModel(unsigned id) const{
+  return id < models_.size() ? models_[id] : nullptr;
+}
+
+CGE::Model* World::addModel(const std::string& file){
+  TR_USE(TD_World);
+  if (!level_)
+    level_.reset(new CGE::Level());
+  std::string error;
+  CGE::ModelFile* model = level_->loadModelFile(file, &error);
+  if (!model){
+    TR_ERROR("cannot load %s: %s", file.c_str(), error.c_str());
+    return nullptr;
+  }
+  for (CGE::SceneNode* child : model->getRoot()->getChildren()){
+    if (child->getType() == CGE::SceneNode::MESH){
+      CGE::Model* mdl = ((CGE::Model*)child)->clone();
+      scene_.addModel(mdl);
+      return mdl;
+    }
+  }
+  return nullptr;
 }
 
 //Render world in 3D
@@ -744,9 +807,8 @@ void World::updateCollisionVertices(Vector2D modelPos){
     //collision with walls
     for (unsigned k = 0; k < world_[j][i].numModels; ++k){
       CGE::Model* mdl = world_[j][i].models[k];
-      int attrib = mdl->getAttrib(0);
-      //collide with walls, wallparts and doors
-      if ((attrib == 1001 || attrib == 1004 || attrib == 1003) && wallCollision_){
+      //collide with walls and wallparts (the doors follow)
+      if (walls_.count(mdl) && wallCollision_){
         coll_models_.push_back(mdl);
       }
     }
@@ -1160,10 +1222,12 @@ void World::addHero(Hero const& heroe, const short posIdx){
   wrld.setObject(&heros_[posIdx], pos);
 #ifdef _CLIENT_
   heros_[posIdx].createModel();
-  scene_.addMesh(heros_[posIdx].getModel()->getMesh());
-  scene_.addModel(heros_[posIdx].getModel());
   Vector3D p = modelToRealPos(pos);
-  heros_[posIdx].getModel()->setTrafo(CGE::Matrix(CGE::Matrix::Translation, p));
+  if (CGE::Model* model = heros_[posIdx].getModel()){
+    scene_.addMesh(model->getMesh());
+    scene_.addModel(model);
+    model->setTrafo(CGE::Matrix(CGE::Matrix::Translation, p));
+  }
   if (heroe.getPlayer() == plyr.getName()){
     cam.positionCamera(p, Vector3D(p.x+1,p.y,p.z), Vector3D(0,1,0));
     //game.setMoves(0);

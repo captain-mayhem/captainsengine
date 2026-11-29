@@ -66,7 +66,6 @@ void addBounds(const SceneNode* node, const Matrix& parent, Vec3f& lower, Vec3f&
 Graphic::Graphic() : mHistoryPos(-1), mSavedPos(-1){
   currNode_ = NULL;
   mDefaultLights = true;
-  filename_ = "";
 
   mLevel.getScene().setActiveCam(&mCam);
   //the ground from above, at an angle
@@ -252,8 +251,7 @@ bool Graphic::isTypesFile(const std::string& filename){
 
 void Graphic::newLevel(){
   mPlayers.clear();
-  if (currNode_ && mLevel.isLevelNode(currNode_))
-    currNode_ = nullptr;
+  currNode_ = nullptr;
   //the next level of the game has the same object types
   std::string types = mLevel.getTypesFile();
   mLevel.clear();
@@ -268,8 +266,7 @@ void Graphic::newLevel(){
 
 bool Graphic::openLevel(const std::string& filename){
   mPlayers.clear();
-  if (currNode_ && mLevel.isLevelNode(currNode_))
-    currNode_ = nullptr;
+  currNode_ = nullptr;
   std::string error;
   if (!mLevel.load(filename, &error)){
     mMessage = "Cannot open "+filename+": "+error;
@@ -309,10 +306,7 @@ bool Graphic::saveLevel(const std::string& filename){
   }
   mLevelFile = file;
   mSavedPos = mHistoryPos;
-  if (!getOtherNodes().empty())
-    mMessage = "Saved "+file+"; the old scene's models aren't part of the level (save them with Old scene, Save)";
-  else
-    mMessage = "Saved "+file;
+  mMessage = "Saved "+file;
   return true;
 }
 
@@ -461,10 +455,6 @@ bool Graphic::syncTypes(){
 void Graphic::duplicateSelection(){
   if (!currNode_)
     return;
-  if (!mLevel.isLevelNode(currNode_)){
-    copyNode(currNode_);
-    return;
-  }
   SceneNode* copy = mLevel.duplicate(currNode_);
   if (!copy)
     return;
@@ -475,10 +465,6 @@ void Graphic::duplicateSelection(){
 void Graphic::deleteSelection(){
   if (!currNode_)
     return;
-  if (!mLevel.isLevelNode(currNode_)){
-    deleteNode(currNode_);
-    return;
-  }
   //the players of the copies below it go with them
   for (auto it = mPlayers.begin(); it != mPlayers.end();){
     bool below = false;
@@ -509,23 +495,20 @@ Graphic::Snapshot Graphic::snapshot() const{
 
 void Graphic::restore(const Snapshot& snap){
   mPlayers.clear();
-  bool otherSelected = currNode_ && !mLevel.isLevelNode(currNode_);
   JsonValue json;
   JsonValue::parse(snap.level, json);
   mLevel.fromJson(json);
-  if (!otherSelected){
-    currNode_ = nullptr;
-    SceneNode* node = nullptr;
-    for (int index : snap.selection){
-      std::vector<SceneNode*> children = mLevel.getChildren(node);
-      if (index < 0 || index >= (int)children.size()){
-        node = nullptr;
-        break;
-      }
-      node = children[index];
+  currNode_ = nullptr;
+  SceneNode* node = nullptr;
+  for (int index : snap.selection){
+    std::vector<SceneNode*> children = mLevel.getChildren(node);
+    if (index < 0 || index >= (int)children.size()){
+      node = nullptr;
+      break;
     }
-    currNode_ = node;
+    node = children[index];
   }
+  currNode_ = node;
   mLevel.updateLights();
   syncTypes();
 }
@@ -569,12 +552,6 @@ void Graphic::redo(){
 }
 
 // --- the selection ---
-
-CGE::Model* Graphic::getCurrModel() const{
-  if (!currNode_ || currNode_->getType() != SceneNode::MESH || mLevel.isLevelNode(currNode_))
-    return nullptr;
-  return (Model*)currNode_;
-}
 
 CGE::ModelFile* Graphic::getModelFileOf(CGE::SceneNode* node) const{
   return mLevel.getModelFile(node);
@@ -700,64 +677,4 @@ bool Graphic::toScreen(const Vec3f& point, float& x, float& y) const{
   x = (clip.x/clip.w*0.5f+0.5f)*(float)screen.getWindowWidth();
   y = (0.5f-clip.y/clip.w*0.5f)*(float)screen.getWindowHeight();
   return true;
-}
-
-// --- old scene files ---
-
-void Graphic::addMesh(std::string filename){
-  TR_USE(CGE_Editor);
-  CGE::Mesh* mesh = new CGE::Mesh();
-  if (!mesh->loadFromFile(filename)){
-    TR_ERROR("cannot load file %s", filename.c_str());
-    mMessage = "Cannot load "+filename;
-    delete mesh;
-    return;
-  }
-  mesh->buildBuffers(*Engine::instance()->getRenderDevice());
-  getScene().addMesh(mesh);
-}
-
-void Graphic::addModel(unsigned int idx){
-  Mesh* mesh = getScene().getMeshes()[idx];
-  Model* mdl = new Model(mesh);
-  float offset = Editor::instance()->getGridOffset();
-  Matrix mat = Matrix(Matrix::Translation, Vector3D(offset,0,offset));
-  mdl->setTrafo(mat);
-  currNode_ = mdl;
-  getScene().addModel(mdl);
-}
-
-void Graphic::addTexture(const std::string& filename){
-  getScene().addDeviceTexture(Gfx::loadTexture(*Engine::instance()->getRenderDevice(), filename), filename);
-}
-
-void Graphic::loadScene(const std::string& filename){
-  getScene().load(filename, *Engine::instance()->getRenderDevice());
-}
-
-std::vector<CGE::SceneNode*> Graphic::getOtherNodes() const{
-  std::vector<SceneNode*> nodes;
-  for (SceneNode* node : const_cast<Level&>(mLevel).getScene().getNodes()){
-    if (!mLevel.isLevelNode(node))
-      nodes.push_back(node);
-  }
-  return nodes;
-}
-
-void Graphic::copyNode(CGE::SceneNode* node){
-  if (!node || mLevel.isLevelNode(node))
-    return;
-  SceneNode* copy = node->clone();
-  copy->setName(node->getName());
-  getScene().addNode(copy);
-  currNode_ = copy;
-}
-
-void Graphic::deleteNode(CGE::SceneNode* node){
-  if (!node || mLevel.isLevelNode(node))
-    return;
-  getScene().removeNode(node);
-  if (currNode_ == node)
-    currNode_ = nullptr;
-  delete node;
 }

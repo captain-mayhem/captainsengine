@@ -45,10 +45,6 @@ public:
   inline unsigned int getID() const { return id_; }
   //! set id
   void setID(unsigned id) { id_ = id; }
-  //! set id count
-  static void setIDCount(unsigned start) { idCount_ = start; }
-  //! get id count
-  static unsigned getIDCount(){ return idCount_; }
   //! get the type
   Type getType() const { return mType; }
   //! the name (from a model file); names need not be unique

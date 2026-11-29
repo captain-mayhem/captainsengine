@@ -10,7 +10,6 @@
 #include "input/keyboard.h"
 #include "input/mouse.h"
 #include "mesh/model.h"
-#include "system/file.h"
 
 #include <imgui.h>
 
@@ -18,23 +17,18 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-TR_CHANNEL(CGE_Editor_Main);
-
 using CGE::Vector2D;
 using CGE::Vector3D;
 using CGE::Matrix;
 using CGE::Ray;
 using CGE::Model;
-using CGE::Filesystem;
 
 Editor* Editor::edi_ = nullptr;
 
 Editor::Editor(){
-  TR_USE(CGE_Editor_Main);
   arcball_ = new CGE::Arcball();
   lastPos_ = Vector2D();
   gridStep_ = 1;
-  gridOffset_ = 4;
   rotationStep_ = (float)M_PI/2.0f;
   mAngleStep = 15;
   mScaleStep = 0.1f;
@@ -46,25 +40,6 @@ Editor::Editor(){
   editPlane_ = XZ;
   mOrbiting = false;
   mPanning = false;
-  //the attributes of an old scene's models, where they are used (Torchdelve's TDEditor folder)
-  std::string path = Filesystem::getCwd();
-  std::ifstream in((path+"/data/attributes.dat").c_str());
-  if (!in){
-    TR_INFO("no data/attributes.dat: the old scenes' attributes are numbers");
-    return;
-  }
-  std::string attrib;
-  char buffer[1024];
-  while(in >> attrib){
-    if (attrib[0] == '#'){
-      in.getline(buffer, 1024);
-      continue;
-    }
-    int value;
-    in >> value;
-    aTov_[attrib] = value;
-    vToa_[value] = attrib;
-  }
 }
 
 Editor::~Editor(){
@@ -204,43 +179,18 @@ void Editor::update(){
   cam.orbit(arcball_->getIncTrafo());
 }
 
-//! get the string to an attribute
-std::string Editor::attribString(int attrib){
-  //normal number
-  if (attrib < 1000)
-    return std::to_string(attrib);
-  return vToa_[attrib];
-}
-
-//! get the attribute to a string
-int Editor::attribValue(const std::string& attrib){
-  //try to get a value from string
-  int att = aTov_[attrib];
-  if (att >= 1000)
-    return att;
-  else
-    return toInt(attrib);
-}
-
 //! startup after renderer is initialized
 void Editor::startup(){
   Graphic* gfx = Graphic::instance();
   if (!mLoadLevel.empty())
     gfx->openLevel(mLoadLevel);
-  if (!mLoadScene.empty()){
-    gfx->loadScene(mLoadScene);
-    gfx->setFilename(mLoadScene);
-  }
   for (unsigned i = 0; i < mLoadModels.size(); ++i){
-    if (Graphic::isModelFile(mLoadModels[i])){
-      CGE::Vec3f origin;
-      if (gfx->addModelFile(mLoadModels[i], &origin))
-        gfx->frame(gfx->getCurrNode());
+    if (!Graphic::isModelFile(mLoadModels[i])){
+      gfx->setMessage(mLoadModels[i]+" isn't a model file (glTF, GLB or OBJ)");
       continue;
     }
-    size_t count = gfx->getScene().getMeshes().size();
-    gfx->addMesh(mLoadModels[i]);
-    if (gfx->getScene().getMeshes().size() > count)
-      gfx->addModel(count);
+    CGE::Vec3f origin;
+    if (gfx->addModelFile(mLoadModels[i], &origin))
+      gfx->frame(gfx->getCurrNode());
   }
 }

@@ -57,8 +57,10 @@ public:
   void update();
   //! writes door data
   void write(ofstream& out);
-  //! reads door data
-  void read(ifstream& in, CGE::Scene& scene);
+  //! reads door data; its model is the model id's (getModelId), which the world resolves
+  void read(ifstream& in);
+  //! the model id read (the .tdm's)
+  unsigned getModelId() const {return modelId_;}
   //! provides vertices for collision detection
   inline Vector3D* getColVerts(){return verts_;}
   //! set the door script
@@ -90,6 +92,8 @@ private:
   bool closed_;
   //! the door model
   CGE::Model* model_;
+  //! the model id read
+  unsigned modelId_;
   //! collision vertices
   Vector3D verts_[8];
   //! door script

@@ -18,9 +18,6 @@ Model::Model() : SceneNode(MESH), mSkin(nullptr){
   for (int i = 0; i < MAX_TEXTURES; i++){
     deviceTextures_[i] = nullptr;
   }
-  for (int i = 0; i < MAX_ATTRIBS; i++){
-    attribs_[i] = 0;
-  }
 }
 
 Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr){
@@ -33,9 +30,6 @@ Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr){
   for (int i = 0; i < MAX_TEXTURES; i++){
     deviceTextures_[i] = nullptr;
   }
-  for (int i = 0; i < MAX_ATTRIBS; i++){
-    attribs_[i] = 0;
-  }
 }
 
 //! Copy constructor
@@ -45,9 +39,6 @@ Model::Model(const Model& m) : SceneNode(m), mSkin(m.mSkin), mJoints(m.mJoints),
   boundingObj_ = m.boundingObj_ ? m.boundingObj_->copy() : nullptr;
   for (int i = 0; i < MAX_TEXTURES; i++){
     deviceTextures_[i] = m.deviceTextures_[i];
-  }
-  for (int i = 0; i < MAX_ATTRIBS; i++){
-    attribs_[i] = m.attribs_[i];
   }
 }
 

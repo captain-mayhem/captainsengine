@@ -151,6 +151,13 @@ play Umbrath, who moves the monsters and sees the whole board.
  - python tools/install_pack.py <install folder> compiles all quests of the
    lists with TDEditor and copies them where the client and the server load
    them.
+ - TDEditor writes two files per quest: the level the client draws
+   (<quest>.json, a level of the engine: each piece is an object of a type of
+   TDClient/data/objecttypes.json, e.g. Floor with its room) and the board the
+   client and the server play on (<quest>.tdm). The engine's level editor
+   (CGEditor, started by TDClient's editor launcher) shows the level; the
+   layout stays the source, so changes made there are gone after the next
+   compile.
 
 2. Monsters, heroes, equipment, spells
  The game's content is data and Lua scripts in TDClient:

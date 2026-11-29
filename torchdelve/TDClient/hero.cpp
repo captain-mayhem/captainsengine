@@ -350,7 +350,13 @@ void Hero::createModel(){
   CGE::Mesh* mesh = new CGE::Mesh();
   auto named = modelNames().find(type_);
   string model = named != modelNames().end() ? named->second : toLower(type_);
-  mesh->loadFromFile("models/heros/"+model+".obj");
+  //e.g. a saved hero of a class the game doesn't have: no model
+  if (!mesh->loadFromFile("models/heros/"+model+".obj")){
+    std::cerr << "no model models/heros/" << model << ".obj for the hero " << name_ << std::endl;
+    delete mesh;
+    model_ = nullptr;
+    return;
+  }
   mesh->buildBuffers(*CGE::Engine::instance()->getRenderDevice());
   model_ = new CGE::Model(mesh);
   //model_->assignTexture

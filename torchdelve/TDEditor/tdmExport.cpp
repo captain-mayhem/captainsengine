@@ -2,15 +2,12 @@
 #include <math.h>
 
 #include "tdmExport.h"
-#include "editor.h"
 
-#include "mesh/model.h"
-#include "renderer/scene.h"
+#include "renderer/level.h"
 #include "math/matrix.h"
 #include "system/engine.h"
 
-#include <math.h>
-#include <list>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -22,11 +19,9 @@ using std::vector;
 #define M_PI 3.14159265358979323846
 #endif
 
-using std::list;
 using std::max;
 using std::ofstream;
 using std::ios;
-using CGE::Model;
 using CGE::Matrix;
 using CGE::Vector3D;
 using CGE::Vector2D;
@@ -48,14 +43,22 @@ TDMExport::~TDMExport(){
   map_ = NULL;
 }
 
-bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
+namespace{
+
+//! a whole number property of a piece
+int intProperty(const CGE::Level& level, const CGE::SceneNode* node, const char* key){
+  return atoi(level.getProperty(node, key, "0").c_str());
+}
+
+}
+
+bool TDMExport::exportTDM(CGE::Level& level, const std::string& filename){
   TR_USE(TD_Editor_TDM);
-  const list<CGE::SceneNode*>& models = scn.getNodes();
+  //the pieces; their place in this order is their model id
+  const vector<CGE::SceneNode*> pieces = level.getChildren(nullptr);
   //determine size of the map
-  list<CGE::SceneNode*>::const_iterator iter;
-  for (iter = models.begin(); iter != models.end(); iter++){
-    Matrix mat = (*iter)->getTrafo();
-    Vector3D trans = mat.getTranslation();
+  for (CGE::SceneNode* node : pieces){
+    Vector3D trans = node->getTrafo().getTranslation();
     Vector2D pos = convertToMap(trans, 0.5f, 0.5f);
     short tmpX = pos.x;
     short tmpY = pos.y;
@@ -69,19 +72,17 @@ bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
     map_[i] = new TDField[width_];
   }
   //extract the informations needed for the map
-  for (iter = models.begin(); iter != models.end(); iter++){
-    if ((*iter)->getType() != CGE::SceneNode::MESH)
-      continue;
-    CGE::Model* mdl = (CGE::Model*)*iter;
-    Matrix mat = (*iter)->getTrafo();
+  for (unsigned id = 0; id < pieces.size(); ++id){
+    CGE::SceneNode* node = pieces[id];
+    const std::string type = level.getObjectType(node);
+    Matrix mat = node->getTrafo();
     Vector3D trans = mat.getTranslation();
     Vector2D pos = convertToMap(trans, 0.5f, 0.5f);
     TDField* f = &map_[pos.y][pos.x];
-    int classAttrib = mdl->getAttrib(0);
     //ground
-    if (classAttrib == Editor::GROUND){
+    if (type == "Floor"){
       f->position = pos;
-      f->id = mdl->getAttrib(1);
+      f->id = (short)intProperty(level, node, "room");
       //update rooms
       while (rooms_.size() <= (unsigned short)f->id){
         vector<Vector2D> tmp;
@@ -89,29 +90,27 @@ bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
       }
       vector<Vector2D>* room = &rooms_[f->id];
       room->push_back(pos);
-      f->modelids.push_back((*iter)->getID());
-      //std::cerr << (*iter)->getID();
+      f->modelids.push_back(id);
     }
     //wall
-    else if (classAttrib == Editor::WALL){
+    else if (type == "Wall"){
       Direction d = extractDir(mat);
-      //std::cerr << d << " " << pos << "\n";
       f->wallbits.set(d);
-      f->modelids.push_back((*iter)->getID());
+      f->modelids.push_back(id);
     }
     //wallpart
-    else if (classAttrib == Editor::WALLPART){
-      f->modelids.push_back((*iter)->getID());
+    else if (type == "WallPart"){
+      f->modelids.push_back(id);
     }
     //starting position
-    else if (classAttrib == Editor::STARTPOS){
+    else if (type == "Start"){
       startpos_.push_back(pos);
     }
     //door
-    else if (classAttrib == Editor::DOOR){
+    else if (type == "Door"){
       TDDoor door;
-      door.id = (*iter)->getID();
-      door.type = mdl->getAttrib(1);
+      door.id = id;
+      door.type = (short)intProperty(level, node, "type");
       int idx = (int)doors_.size();
       Direction d = extractDir(mat);
       f->doorbits.set(d);
@@ -148,21 +147,20 @@ bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
     }
 
     //monsters
-    else if (classAttrib == Editor::MONSTER){
+    else if (type == "Monster"){
       Monster m;
-      m.id = (*iter)->getID();
-      m.instanceid = mdl->getAttrib(1);
+      m.id = id;
+      m.instanceid = intProperty(level, node, "monster");
       m.pos = pos;
       monsters_.push_back(m);
     }
-    else if (classAttrib == Editor::FURNITURE){
-      Furniture f;
-      f.id = (*iter)->getID();
-      f.instanceid = mdl->getAttrib(1);
-      int w = mdl->getAttrib(2);
-      int h = mdl->getAttrib(3);
+    //furniture and overlays: their place is the corner field, by the way they're turned
+    else if (type == "Furniture" || type == "Overlay"){
+      bool furniture = type == "Furniture";
+      unsigned instanceid = intProperty(level, node, furniture ? "furniture" : "overlay");
+      int w = intProperty(level, node, "width");
+      int h = intProperty(level, node, "height");
       Direction d = extractDir(mat);
-      f.direction = (unsigned)d;
 
       float xoffset = w*0.5f;
       float yoffset = h*0.5f;
@@ -179,45 +177,36 @@ bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
         yoffset = w*0.5f;
       }
 
-      f.pos = convertToMap(trans, xoffset, yoffset);
-      furnitures_.push_back(f);
+      if (furniture){
+        Furniture f;
+        f.id = id;
+        f.instanceid = instanceid;
+        f.direction = (unsigned)d;
+        f.pos = convertToMap(trans, xoffset, yoffset);
+        furnitures_.push_back(f);
+      }
+      else{
+        TDOverlay o;
+        o.id = id;
+        o.instanceid = instanceid;
+        o.direction = (unsigned)d;
+        o.pos = convertToMap(trans, xoffset, yoffset);
+        overlays_.push_back(o);
+      }
     }
-    else if (classAttrib == Editor::OVERLAY){
-      TDOverlay o;
-      o.id = (*iter)->getID();
-      o.instanceid = mdl->getAttrib(1);
-      int w = mdl->getAttrib(2);
-      int h = mdl->getAttrib(3);
-      Direction d = extractDir(mat);
-      o.direction = (unsigned)d;
-
-      float xoffset = w*0.5f;
-      float yoffset = h*0.5f;
-      if (d == LEFT){
-        xoffset = h*0.5f;
-        yoffset = 1.0f - w*0.5f;
-      }
-      else if (d == BOTTOM){
-        xoffset = 1.0f - w*0.5f;
-        yoffset = 1.0f - h*0.5f;
-      }
-      if (d == RIGHT){
-        xoffset = 1.0f - h*0.5f;
-        yoffset = w*0.5f;
-      }
-
-      o.pos = convertToMap(trans, xoffset, yoffset);
-      overlays_.push_back(o);
-    }
-    else if (classAttrib == Editor::SCRIPT){
+    //scripts: the map's letter
+    else if (type == "Script"){
       TDScript s;
-      s.id = (*iter)->getID();
-      s.instanceid = mdl->getAttrib(2);
+      s.id = id;
+      std::string letter = level.getProperty(node, "letter");
+      s.instanceid = letter.empty() ? 0 : (unsigned)letter[0];
       s.pos = pos;
       scripts_.push_back(s);
     }
+    else
+      TR_WARN("piece %u (%s) has the unknown type \"%s\"", id, node->getName().c_str(), type.c_str());
   }
-  
+
   //write
   ofstream out(filename.c_str(), ios::binary);
   float version = 0.7f;
@@ -314,8 +303,11 @@ bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
     out.write((char*)&s.pos, sizeof(s.pos));
   }
 
+  bool written = out.good();
   out.close();
-  
+  if (!written)
+    TR_ERROR("cannot write %s", filename.c_str());
+
   //print out map
   for(int j = 0; j < height_; j++){
     std::ostringstream Log;
@@ -327,7 +319,7 @@ bool TDMExport::exportTDM(CGE::Scene& scn, const std::string& filename){
     }
     TR_INFO(Log.str().c_str());
   }
-  return false;
+  return written;
 }
 
 //! Get the field position given a world position

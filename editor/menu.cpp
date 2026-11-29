@@ -1,7 +1,6 @@
 #include "menu.h"
 #include "graphics.h"
 #include "editor.h"
-#include "tdmExport.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -71,9 +70,6 @@ const char* PAYLOAD_TYPES = "CGE_ASSET_TYPES";
 enum class Dialog{
   None,
   File,
-  AddModel,
-  Properties,
-  AssignTexture,
   Options,
 };
 
@@ -82,10 +78,6 @@ enum class FileAction{
   OpenLevel,
   SaveLevel,
   AddModelFile,
-  AddMesh,
-  AddTexture,
-  SaveScene,
-  LoadScene,
 };
 
 //! what waits for the user to throw away the level's changes
@@ -95,8 +87,6 @@ enum class Pending{
   Open,
 };
 
-const int NUM_ATTRIBS = 8;
-const int NUM_STAGES = 8;
 const char* PLANE_NAMES[] = {"XZ Plane", "XY Plane", "YZ Plane"};
 
 //! the open dialog and what it shows
@@ -111,12 +101,7 @@ struct State{
   vector<string> dirs;
   vector<string> files;
   char filename[256] = "";
-  //the selected list entry
-  int selected = -1;
-  //the texture stage
-  int stage = 0;
-  //the current model's attributes
-  char attribs[NUM_ATTRIBS][64] = {};
+  //the arrow keys' plane
   int plane = 0;
   float gridStep = 1;
   //the docked layout is made once
@@ -170,7 +155,6 @@ void changed(){
 void open(Dialog dialog){
   state.dialog = dialog;
   state.opened = true;
-  state.selected = -1;
 }
 
 void close(){
@@ -334,7 +318,6 @@ void ask(Pending pending, const string& file = ""){
 
 void acceptFile(){
   string relFile = state.path+SEPARATOR+state.filename;
-  string file = state.cwd+SEPARATOR+relFile;
   switch (state.fileAction){
     case FileAction::OpenLevel:
       ask(Pending::Open, assetPathOf(relFile));
@@ -348,22 +331,6 @@ void acceptFile(){
     }
     case FileAction::AddModelFile:
       gfx()->addModelFile(assetPathOf(relFile));
-      break;
-    case FileAction::AddMesh:
-      gfx()->addMesh(relFile);
-      break;
-    case FileAction::AddTexture:
-      gfx()->addTexture(relFile);
-      break;
-    case FileAction::SaveScene:
-      gfx()->getScene().save(file);
-      gfx()->setFilename(file);
-      if (!level().getChildren(nullptr).empty())
-        gfx()->setMessage("The old scene file keeps the old scene's models, not the level's (File, Save level)");
-      break;
-    case FileAction::LoadScene:
-      gfx()->loadScene(file);
-      gfx()->setFilename(file);
       break;
   }
   close();
@@ -439,98 +406,7 @@ void discardQuestion(){
   }
 }
 
-// --- old scenes' dialogs ---
-
-//! a list box of names that sets state.selected
-void selectionList(const char* id, const vector<string>& names){
-  if (ImGui::BeginListBox(id, ImVec2(-FLT_MIN, -ImGui::GetFrameHeightWithSpacing()*2))){
-    for (int i = 0; i < (int)names.size(); i++){
-      ImGui::PushID(i);
-      if (ImGui::Selectable(names[i].c_str(), state.selected == i))
-        state.selected = i;
-      ImGui::PopID();
-    }
-    ImGui::EndListBox();
-  }
-}
-
-void addModelDialog(){
-  if (beginDialog("Add a model of a mesh", 30, 30)){
-    vector<string> names;
-    for (Mesh* mesh : gfx()->getScene().getMeshes())
-      names.push_back(mesh->getName());
-    selectionList("##meshes", names);
-    if (ImGui::Button("OK", ImVec2(6*ImGui::GetFontSize(), 0))){
-      if (state.selected >= 0 && state.selected < (int)names.size())
-        gfx()->addModel(state.selected);
-      close();
-    }
-  }
-  ImGui::End();
-}
-
-void openProperties(){
-  Model* mdl = gfx()->getCurrModel();
-  for (int i = 0; i < NUM_ATTRIBS; i++){
-    string text = mdl ? Editor::instance()->attribString(mdl->getAttrib(i)) : "-1";
-    snprintf(state.attribs[i], sizeof(state.attribs[i]), "%s", text.c_str());
-  }
-  open(Dialog::Properties);
-}
-
-void evaluateAttribs(){
-  Model* mdl = gfx()->getCurrModel();
-  if (!mdl)
-    return;
-  for (int i = 0; i < NUM_ATTRIBS; i++)
-    mdl->setAttrib(i, Editor::instance()->attribValue(state.attribs[i]));
-}
-
-void propertiesDialog(){
-  if (beginDialog("Model attributes", 25, 22)){
-    if (!gfx()->getCurrModel())
-      ImGui::TextUnformatted("No model of the old scene selected");
-    if (ImGui::Button("Assign texture"))
-      open(Dialog::AssignTexture);
-    for (int i = 0; i < NUM_ATTRIBS; i++){
-      char label[32];
-      snprintf(label, sizeof(label), "Attribute %d", i);
-      ImGui::InputText(label, state.attribs[i], sizeof(state.attribs[i]));
-    }
-    if (ImGui::Button("Close", ImVec2(6*ImGui::GetFontSize(), 0))){
-      evaluateAttribs();
-      close();
-    }
-  }
-  ImGui::End();
-}
-
-void assignTextureDialog(){
-  if (beginDialog("Assign texture", 30, 30)){
-    const CGE::Scene& scene = gfx()->getScene();
-    vector<string> names;
-    for (const string& file : scene.getDeviceTextureNames())
-      names.push_back(file.substr(file.find_last_of('/')+1));
-    char stage[16];
-    snprintf(stage, sizeof(stage), "Stage %d", state.stage);
-    if (ImGui::BeginCombo("Texture stage", stage)){
-      for (int i = 0; i < NUM_STAGES; i++){
-        snprintf(stage, sizeof(stage), "Stage %d", i);
-        if (ImGui::Selectable(stage, state.stage == i))
-          state.stage = i;
-      }
-      ImGui::EndCombo();
-    }
-    selectionList("##textures", names);
-    if (ImGui::Button("OK", ImVec2(6*ImGui::GetFontSize(), 0))){
-      Model* mdl = gfx()->getCurrModel();
-      if (mdl && state.selected >= 0 && state.selected < (int)names.size())
-        mdl->assignDeviceTexture(scene.getDeviceTextureAt(state.selected), state.stage);
-      close();
-    }
-  }
-  ImGui::End();
-}
+// --- the arrow keys ---
 
 void openOptions(){
   state.plane = (int)Editor::instance()->getEditPlane();
@@ -549,22 +425,6 @@ void optionsDialog(){
     }
   }
   ImGui::End();
-}
-
-void tdmExport(){
-  TDMExport exp;
-  std::string file = gfx()->getFilename();
-  if (file.empty()){
-    gfx()->setMessage("Export TDM needs an old scene file (Old scene, Open or Save)");
-    return;
-  }
-  size_t idx = file.find_last_of('.');
-  if (idx != string::npos)
-    file.erase(idx+1);
-  else
-    file += ".";
-  file += "tdm";
-  exp.exportTDM(gfx()->getScene(), file);
 }
 
 // --- materials ---
@@ -1261,11 +1121,6 @@ void inspectorWindow(){
   }
   Level::NodeInfo* info = level().getInfo(node);
   if (!info){
-    //an old scene's model
-    ImGui::Text("%s (old scene)", nodeLabel(node).c_str());
-    transformEditor(node);
-    if (ImGui::Button("Attributes"))
-      openProperties();
     ImGui::End();
     return;
   }
@@ -1551,19 +1406,6 @@ void hierarchyWindow(){
   SceneNode* toDuplicate = nullptr;
   for (SceneNode* node : level().getChildren(nullptr))
     hierarchyNode(node, toDelete, toDuplicate);
-  vector<SceneNode*> others = gfx()->getOtherNodes();
-  if (!others.empty()){
-    ImGui::SeparatorText("Old scene");
-    for (SceneNode* node : others){
-      ImGui::PushID(node);
-      string label = nodeLabel(node);
-      if (label == "(no name)" && node->getType() == SceneNode::MESH && ((Model*)node)->getMesh())
-        label = ((Model*)node)->getMesh()->getName()+" #"+std::to_string(node->getID());
-      if (ImGui::Selectable(label.c_str(), gfx()->getCurrNode() == node))
-        gfx()->setCurrNode(node);
-      ImGui::PopID();
-    }
-  }
   //the rest of the window: dropped there, a node goes to the top
   ImVec2 rest = ImGui::GetContentRegionAvail();
   if (rest.y < ImGui::GetFrameHeight())
@@ -1947,14 +1789,7 @@ void view(){
       gfx()->setCurrNode(marker);
     else{
       CGE::Ray ray = gfx()->pickingRay(io.MousePos.x, io.MousePos.y);
-      SceneNode* picked = level().pick(ray);
-      //an old scene's models
-      if (!picked){
-        SceneNode* hit = gfx()->getScene().pickNode(ray);
-        if (hit && !level().isLevelNode(hit))
-          picked = hit;
-      }
-      gfx()->setCurrNode(picked);
+      gfx()->setCurrNode(level().pick(ray));
     }
   }
   //a model dragged from the assets, dropped onto the view: on the ground under the mouse
@@ -2090,31 +1925,14 @@ void mainMenu(){
         gfx()->setDefaultLights(lights);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Light from the camera while the level has no lights");
+      if (ImGui::MenuItem("Arrow keys..."))
+        openOptions();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The plane the arrow keys move the selection in, and their step");
       ImGui::Separator();
       if (ImGui::MenuItem("Reset the layout"))
         state.layoutDone = false;
       ImGui::MenuItem("ImGui demo", nullptr, &state.showDemo);
-      ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Old scene")){
-      ImGui::TextDisabled("Scene files of the old binary format (Torchdelve's levels)");
-      if (ImGui::MenuItem("Open scene..."))
-        openFile(FileAction::LoadScene);
-      if (ImGui::MenuItem("Save scene..."))
-        openFile(FileAction::SaveScene);
-      if (ImGui::MenuItem("Export TDM"))
-        tdmExport();
-      ImGui::Separator();
-      if (ImGui::MenuItem("Add mesh..."))
-        openFile(FileAction::AddMesh);
-      if (ImGui::MenuItem("Add model of a mesh...", nullptr, false, !gfx()->getScene().getMeshes().empty()))
-        open(Dialog::AddModel);
-      if (ImGui::MenuItem("Add texture..."))
-        openFile(FileAction::AddTexture);
-      if (ImGui::MenuItem("Model attributes...", nullptr, false, gfx()->getCurrModel() != nullptr))
-        openProperties();
-      if (ImGui::MenuItem("Arrow keys..."))
-        openOptions();
       ImGui::EndMenu();
     }
     //the gizmo and the snapping
@@ -2245,15 +2063,6 @@ void Menu::render(){
   switch (state.dialog){
     case Dialog::File:
       fileDialog();
-      break;
-    case Dialog::AddModel:
-      addModelDialog();
-      break;
-    case Dialog::Properties:
-      propertiesDialog();
-      break;
-    case Dialog::AssignTexture:
-      assignTextureDialog();
       break;
     case Dialog::Options:
       optionsDialog();

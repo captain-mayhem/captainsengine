@@ -1,7 +1,8 @@
 #ifndef EDITOR_H
 #define EDITOR_H
 
-#include <map>
+#include <string>
+#include <vector>
 #include "system/engine.h"
 #include "math/vector.h"
 
@@ -24,18 +25,6 @@ public:
     Rotate,
     Scale,
   };
-  //! the attributes of an old scene's models (Torchdelve's levels, see tdmExport)
-  enum Attribs{
-    GROUND = 1000,
-    WALL = 1001,
-    STARTPOS = 1002,
-    DOOR = 1003,
-    WALLPART = 1004,
-    MONSTER = 1005,
-    FURNITURE = 1006,
-    OVERLAY = 1007,
-    SCRIPT = 1008,
-  };
   ~Editor();
   static void init();
   inline static Editor* instance() {return edi_;}
@@ -45,15 +34,9 @@ public:
   /*! While the right button is held, W, A, S, D, Q and E fly. Only
       while the mouse isn't over one of ImGui's windows. */
   void update();
-  //! get grid offset (of an old scene's new models)
-  inline float getGridOffset() const {return gridOffset_;}
   //! set the edit plane of the arrow keys
   inline void setEditPlane(Plane p) {editPlane_ = p;}
   inline Plane getEditPlane() const {return editPlane_;}
-  //! get the string to an attribute
-  std::string attribString(int attrib);
-  //! get the attribute to a string
-  int attribValue(const std::string& attrib);
   //! the grid's step: the arrow keys' and the snapping's
   inline void setGridStep(float step) {gridStep_=step;}
   inline float getGridStep() const {return gridStep_;}
@@ -80,8 +63,6 @@ public:
   bool getShowGrid() const {return mShowGrid;}
   //! add model to load at startup
   inline void addStartupModel(std::string const& name){ mLoadModels.push_back(name); }
-  //! set an old scene to load at startup
-  inline void setStartupScene(std::string const& name) { mLoadScene = name; }
   //! set a level to open at startup
   inline void setStartupLevel(std::string const& name) { mLoadLevel = name; }
   //! startup after renderer is initialized
@@ -99,8 +80,6 @@ protected:
   CGE::Arcball* arcball_;
   //! the last position
   CGE::Vector2D lastPos_;
-  //! the grid offset
-  float gridOffset_;
   //! the grid step
   float gridStep_;
   //! the rotation step of the arrow keys
@@ -114,14 +93,8 @@ protected:
   bool mShowGrid;
   //! the editing plane
   Plane editPlane_;
-  //! convert value to attribute
-  std::map <int,std::string> vToa_;
-  //! convert attribute to value
-  std::map <std::string,int> aTov_;
   //! models to load at startup
   std::vector<std::string> mLoadModels;
-  //! scene to load at startup
-  std::string mLoadScene;
   //! level to open at startup
   std::string mLoadLevel;
   //! the right button turns the camera (started over the view)

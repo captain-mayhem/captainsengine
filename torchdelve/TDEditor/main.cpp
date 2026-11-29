@@ -18,7 +18,7 @@
 #include "system/file.h"
 #include "io/TraceManager.h"
 #include "math/vector.h"
-#include "../../editor/tdmExport.h"
+#include "tdmExport.h"
 
 #include "compiler.h"
 
@@ -264,21 +264,24 @@ void TDEditorApp::init(int argc, char** argv){
 
     in.close();
 
-    //write the compiled map
-    cmp.write(mapfile);
-
     //delete allocated memory
     for (int k = 0; k < height * 3 + 1; k++){
       delete [] map[k];
     }
     delete [] map;
 
+    //the level the client draws (.json), and the board the client and the
+    //server play on (.tdm); without the level, no board
+    if (!cmp.write(mapfile)){
+      TR_ERROR("%s: the level can't be written", mapfile.c_str());
+      continue;
+    }
     TDMExport exp;
     string filename = mapfile;
     int idx = filename.find_last_of(".");
     filename.erase(idx);
     filename += ".tdm";
-    exp.exportTDM(cmp.getScene(), filename);
+    exp.exportTDM(cmp.getLevel(), filename);
 
   }
 

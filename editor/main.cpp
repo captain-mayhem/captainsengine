@@ -64,7 +64,7 @@ void EditorApp::init(int argc, char** argv){
   //the layout is made at the start, not kept
   io.IniFilename = nullptr;
 
-  //-m model (more than one), -s old scene, -l level, or a level file
+  //-m model (more than one), -l level, or a level file
 
   //check command line
   int state = 0;
@@ -72,9 +72,6 @@ void EditorApp::init(int argc, char** argv){
     if (state == 0){
       if (strcmp(argv[i], "-m") == 0){
         state = 1;
-      }
-      else if (strcmp(argv[i], "-s") == 0){
-        state = 2;
       }
       else if (strcmp(argv[i], "-l") == 0){
         state = 3;
@@ -85,11 +82,6 @@ void EditorApp::init(int argc, char** argv){
     else if (state == 1){
       char* model = argv[i];
       Editor::instance()->addStartupModel(model);
-      state = 0;
-    }
-    else if (state == 2){
-      char* scene = argv[i];
-      Editor::instance()->setStartupScene(scene);
       state = 0;
     }
     else if (state == 3){

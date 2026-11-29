@@ -36,6 +36,20 @@ Material::Material(std::string const& name) : mName(name), mAlphaMode(AlphaMode:
 Material::~Material(){
 }
 
+namespace{
+
+//! the text from a place of a line on, without the spaces and line end after it (\r\n too: files from Windows)
+std::string restOfLine(const char* from){
+  while (*from == ' ' || *from == '\t')
+    ++from;
+  std::string text(from);
+  while (!text.empty() && isspace((unsigned char)text.back()))
+    text.pop_back();
+  return text;
+}
+
+}
+
 bool Material::loadFromMTL(std::string const& filename, std::vector<Material*>& materials){
   FILE* f = fopen(filename.c_str(), "r");
   if (!f)
@@ -57,18 +71,13 @@ bool Material::loadFromMTL(std::string const& filename, std::vector<Material*>& 
       break;
     case 'm':
       if (memcmp(line, "map_Kd", 6) == 0){
-        std::string texture(line + 7);
-        texture.resize(texture.size()-1);
+        std::string texture = restOfLine(line + 7);
         std::string path = Filesystem::getPathComponent(filename);
         texture = Filesystem::combinePath(path, texture);
         currMat->setDiffuseTexFile(texture);
       }
       else if (memcmp(line, "map_d", 5) == 0){
-        int count = 6;
-        while (isspace(line[count]))
-          ++count;
-        std::string texture(line + count);
-        texture.resize(texture.size()-1);
+        std::string texture = restOfLine(line + 6);
         std::string path = Filesystem::getPathComponent(filename);
         texture = Filesystem::combinePath(path, texture);
         currMat->setOpacityTexFile(texture);
@@ -76,8 +85,7 @@ bool Material::loadFromMTL(std::string const& filename, std::vector<Material*>& 
       break;
     case 'n':
       if (memcmp(line, "newmtl", 6) == 0){
-        std::string mtl(line + 7);
-        mtl.resize(mtl.size()-1);
+        std::string mtl = restOfLine(line + 7);
         if (currMat != NULL)
           materials.push_back(currMat);
         currMat = new Material(mtl);

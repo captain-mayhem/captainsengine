@@ -21,7 +21,6 @@ class Texture;
 namespace CGE{
 
 #define MAX_TEXTURES 8
-#define MAX_ATTRIBS 8
 
 class CGE_API Model : public CGE::SceneNode{
 public:
@@ -45,10 +44,6 @@ public:
   void assignDeviceTexture(Gfx::Texture* tex, int stage) {deviceTextures_[stage] = tex;}
   //! Get a texture on the render device
   Gfx::Texture* getDeviceTexture(int stage) const {return deviceTextures_[stage];}
-  //! Set an attribute
-  void setAttrib(int position, int value) {attribs_[position] = value;}
-  //! Get an attribute
-  int getAttrib(int position) {return attribs_[position];}
   //! skins the mesh with a skin and its joint nodes (one per joint of the skin, in its order)
   /*! The joints are nodes of the same hierarchy; they're kept as the ways
       from the model to them (NodePath), so a copy of a node above the
@@ -85,8 +80,6 @@ protected:
   CGE::BoundingObject* boundingObj_;
   //! Assigned textures on the render device
   Gfx::Texture* deviceTextures_[MAX_TEXTURES];
-  //! The model attributes
-  int attribs_[MAX_ATTRIBS];
   //! the skin and the ways to its joints
   const Skin* mSkin;
   std::vector<NodePath> mJoints;

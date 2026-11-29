@@ -1250,29 +1250,12 @@ void Message::process(){
 			  }
 			  Door* d = wrld.getDoor(p1, dir);
 			  d->setType(0);
-        //remove old door model
-        unsigned id = d->getModel()->getID();
-        //wrld.getScene().deleteModel(id);
-        //set new door model
-        CGE::Mesh* msh = nullptr;
-        std::vector<CGE::Mesh*> meshes = wrld.getScene().getMeshes();
-        for (unsigned  i = 0; i < meshes.size(); ++i){
-          if (meshes[i]->getName() == "models/world/door.obj"){
-            msh = meshes[i];
-            break;
-          }
+        //the found door looks like a door now, where the hidden one was
+        CGE::Model* mdl = wrld.addModel("models/world/door.obj");
+        if (mdl && d->getModel()){
+          mdl->setTrafo(d->getModel()->getTrafo());
+          d->setModel(mdl);
         }
-        assert(msh);
-        CGE::Gfx::Texture* tex = wrld.getScene().getDeviceTexture("textures/world/door.jpg");
-        assert(tex);
-        CGE::Model* mdl = new CGE::Model(msh);
-        mdl->setTrafo(wrld.getScene().getModel(id)->getTrafo());
-        mdl->assignDeviceTexture(tex, 0);
-        mdl->setAttrib(0, 1003);
-        mdl->setAttrib(1, 0);
-        d->setModel(mdl);
-        //mdl->setID(id);
-        //wrld.getScene().addModel(mdl);
 		  }
 	  }
 	  break;

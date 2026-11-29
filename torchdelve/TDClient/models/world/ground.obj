@@ -1,4 +1,5 @@
 #a simple ground tile
+mtllib ground.mtl
 g ground
 v 4 0 -4
 v -4 0 -4
@@ -12,5 +13,6 @@ vt 1 0
 
 vn 0 1 0
 
+usemtl skin
 f 1/1/1 2/2/1 3/3/1 4/4/1  
 

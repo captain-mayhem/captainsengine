@@ -95,4 +95,4 @@ The engine's own projects (Adventure, OSMRacer, Torchdelve, the editor) are swit
 Engine classes and functions that applications use must be marked `CGE_API` (from `<cge_export.h>`). On Linux the library is built with hidden visibility, so anything else isn't visible to applications.
 
 ## How to use the Engine
-Have a look at my [Wiki](http://wiki.captain-online.de).
+Have a look at my [Wiki](https://github.com/captain-mayhem/captainsengine/wiki/Captains-Game-Engine).

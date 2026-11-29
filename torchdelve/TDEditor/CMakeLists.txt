@@ -2,12 +2,12 @@ SET(TDEditor_SRCS
 	compiler.cpp
 	../TDClient/door.cpp
 	main.cpp
-	../../editor/tdmExport.cpp
-	../../editor/tdmExport.h
+	tdmExport.cpp
 )
 
 SET(TDEditor_HDRS
-	compiler.h)
+	compiler.h
+	tdmExport.h)
 
 if (OS STREQUAL "android")
 ADD_LIBRARY(TDEditor SHARED ${TDEditor_SRCS} ${TDEditor_HDRS})

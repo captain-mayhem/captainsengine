@@ -3,7 +3,6 @@ SET(editor_SRCS
 	camera.cpp
 	editor.cpp
 	graphics.cpp
-	tdmExport.cpp
 	main.cpp
 	menu.cpp)
 
@@ -11,7 +10,6 @@ SET(editor_HDRS
 	camera.h
 	editor.h
 	graphics.h
-	tdmExport.h
 	menu.h)
 
 if (OS STREQUAL "android")

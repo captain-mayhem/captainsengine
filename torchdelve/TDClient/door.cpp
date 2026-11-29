@@ -36,6 +36,7 @@ Door::Door(){
   script_ = NULL;
   closed_ = true;
   model_ = NULL;
+  modelId_ = 0;
 }
 
 //Copy Constructor
@@ -45,8 +46,10 @@ Door::Door(const Door& d){
   closed_ = d.closed_;
 
   pos2_ = d.pos2_;
-  memcpy(verts_, d.verts_, 8*sizeof(verts_[0]));  
+  memcpy(verts_, d.verts_, 8*sizeof(verts_[0]));
   script_ = d.script_;
+  model_ = d.model_;
+  modelId_ = d.modelId_;
 }
 
 //DESTRUCTOR
@@ -67,7 +70,8 @@ void Door::render() const{
   if (!closed_)
     return;
 
-  model_->render(*CGE::Engine::instance()->getDrawContext(), CGE::Mesh::DRAW_ALL);
+  if (model_)
+    model_->render(*CGE::Engine::instance()->getDrawContext(), CGE::Mesh::DRAW_ALL);
 #endif
   
 }
@@ -115,12 +119,8 @@ void Door::write(ofstream& out){
 }
 
 //read a door from a stream
-void Door::read(ifstream& in, CGE::Scene& scene){
-  unsigned modelid;
-  in.read((char*)&modelid, sizeof(modelid));
-#ifdef _CLIENT_
-  model_ = scene.getModel(modelid);
-#endif
+void Door::read(ifstream& in){
+  in.read((char*)&modelId_, sizeof(modelId_));
   in.read((char*)&type_, sizeof(type_));
   //in.read((char*)&active_, sizeof(active_));
   in.read((char*)&pos_, sizeof(pos_));

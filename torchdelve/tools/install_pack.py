@@ -15,7 +15,8 @@ content are left over, e.g. on Windows:
 Then (and without --pack, for the game's own content) the quests are compiled:
 for each level package in TDClient/levels/<package>/levels.dat, TDEditor
 compiles TDEditor/<package>/<quest>.map, and the results go where the client
-(.tdm, .lua, .hsf) and the server (.tdm, .lua) load them.
+(.tdm, .lua, and the level .json it draws) and the server (.tdm, .lua) load
+them.
 
 Data names a pack may use instead of the game's: data/heros.dat takes
 "model: <file>" after the weapon (models/heros/<file>.obj), data/monsters.dat
@@ -103,7 +104,7 @@ def compile_quests(install):
             if not os.path.exists(source + ".tdm"):
                 failed.append(f"{package}/{name}: not compiled")
                 continue
-            for ext, dirs in ((".tdm", (levels_root, server_dir)), (".lua", (levels_root, server_dir)), (".hsf", (levels_root,))):
+            for ext, dirs in ((".tdm", (levels_root, server_dir)), (".lua", (levels_root, server_dir)), (".json", (levels_root,))):
                 for d in dirs:
                     target = os.path.join(d, package) if d == levels_root else d
                     shutil.copy2(source + ext, target)

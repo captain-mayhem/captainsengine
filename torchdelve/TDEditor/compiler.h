@@ -15,7 +15,7 @@
 #include <vector>
 #include <string>
 #include "math/vector.h"
-#include "renderer/scene.h"
+#include "renderer/level.h"
 #include "../TDClient/field.h"
 #include "../TDClient/door.h"
 
@@ -23,7 +23,11 @@ using std::vector;
 using std::map;
 using std::string;
 
-//! Compiles the given data into the Torchdelve .tdm file format
+//! Compiles a .map into a level (the board's models, see data/objecttypes.json), which TDMExport turns into a .tdm
+/*! Each piece is a top level node of the level, a copy of its model file
+    as an object of a type (Floor, Wall, Door, Monster, ...) with the
+    type's properties. The order of the level's top nodes is the model ids
+    of the .tdm. */
 class Compiler {
 public:
   //! Constructor
@@ -54,8 +58,8 @@ public:
   void setDoor(const ::CGE::Vector2D& pos, Direction d, short idx);
   //! Add a hero starting position to the map
   void addStartPos(const ::CGE::Vector2D& pos);
-  //! Writes the compiled map to the file given by filename
-  void write(string filename);
+  //! Writes the level (a JSON level file) next to the map file given by filename; false if it can't
+  bool write(string filename);
 
 	//! Add a monster
 	/*! \param pos the position of the monster
@@ -84,12 +88,12 @@ public:
   //! Set the current (ascii) map
   void setMap(char** map) {map_ = map;}
 
-  CGE::Scene& getScene() { return scene_; }
+  CGE::Level& getLevel() { return level_; }
 private:
-  //! load or get a mesh
-  CGE::Mesh* getMesh(std::string tilename, std::string path);
-  //! load or get a texture
-  CGE::Gfx::Texture* getTexture(std::string texname);
+  //! adds a copy of a model file (an asset of the client's folder) as an object of a type; nullptr if it can't be loaded
+  CGE::SceneNode* addPiece(const std::string& model, const std::string& type, const CGE::Matrix& trafo);
+  //! the level's material of a room's floor: the ground's with the room's texture (textures/world/room<id>.jpg)
+  CGE::Material* roomMaterial(short id);
   /*! get the info which side has to be longer
     \result 0 nothing is longer
             1 left is longer
@@ -99,8 +103,8 @@ private:
   short getLengthInfo(const Vector2D& pos, Direction d, CGE::Matrix* mat = NULL);
   /* calculates transformation */
   CGE::Matrix calcTrafo(Vector2D pos, int width, int height, char* type);
-  //! the scene
-  CGE::Scene scene_;
+  //! the level
+  CGE::Level level_;
   //! the hero starting positions
   vector< ::CGE::Vector2D > starts_;
   //! the doors in the map
@@ -149,9 +153,6 @@ private:
 
   //! the height
   short height_;
-
-  //! light offset
-  int mLightOffset;
 };
 
 #endif

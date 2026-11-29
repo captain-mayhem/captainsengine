@@ -822,55 +822,42 @@ TEST_F(Drawing, LightPrepassDrawsSkinnedMeshesInTheirPose){
   scene.clear();
 }
 
-TEST_F(Drawing, ScenesLoadTheirTexturesOntoTheDevice){
-  //a scene file with the quad without material, image.png and one model with it
-  std::string obj = writeQuadObj("plain", 0, 0, 3, 2, 0, nullptr);
-  std::filesystem::path dir = std::filesystem::path(obj).parent_path();
-  {
-    std::ofstream out(dir/"test.hsf", std::ios::binary);
-    auto writeUnsigned = [&](unsigned value){out.write((const char*)&value, sizeof(value));};
-    auto writeString = [&](const std::string& text){writeUnsigned((unsigned)text.size()); out.write(text.c_str(), text.size());};
-    int version = 1;
-    out.write((const char*)&version, sizeof(version));
-    writeUnsigned(1);
-    writeString("plain.obj");
-    writeUnsigned(1);
-    writeString("image.png");
-    //no lights
-    writeUnsigned(0);
-    writeUnsigned(1);
-    //the model: id, mesh, textures, transformation, attributes
-    writeUnsigned(7);
-    writeUnsigned(0);
-    for (int i = 0; i < MAX_TEXTURES; ++i)
-      writeUnsigned(i == 0 ? 0 : UINT_MAX);
-    Matrix identity(Matrix::Identity);
-    out.write((const char*)identity.getData(), 16*sizeof(float));
-    for (int i = 0; i < MAX_ATTRIBS; ++i){
-      int attrib = 0;
-      out.write((const char*)&attrib, sizeof(attrib));
-    }
-  }
-  //the scene's files are relative to the working directory
-  std::filesystem::path cwd = std::filesystem::current_path();
-  std::filesystem::current_path(dir);
-  Scene scene;
-  scene.load("test.hsf", *device_);
-  std::filesystem::current_path(cwd);
-
-  Gfx::Texture* tex = scene.getDeviceTexture("image.png");
-  ASSERT_NE(tex, nullptr);
-  Model* model = scene.getModel(7);
-  ASSERT_NE(model, nullptr);
-  EXPECT_EQ(model->getDeviceTexture(0), tex);
+TEST_F(Drawing, ObjAndMtlFilesWithWindowsLineEndsFindTheirFiles){
+  //a model saved on Windows, read as it is (Linux keeps the \r of each line)
+  std::filesystem::path dir = std::filesystem::temp_directory_path()/"cge_test_drawing";
+  std::filesystem::create_directories(dir);
+  std::filesystem::copy_file(TestEnv::dataFile("image.png"), dir/"image.png", std::filesystem::copy_options::overwrite_existing);
+  writeFile(dir/"crlf.mtl", "newmtl skin\r\nKd 1 1 1\r\nmap_Kd image.png\r\n");
+  writeFile(dir/"crlf.obj",
+    "mtllib crlf.mtl\r\n"
+    "v 0 0 0\r\nv 3 0 0\r\nv 3 2 0\r\nv 0 2 0\r\n"
+    "vt 0 0\r\nvt 1 0\r\nvt 1 1\r\nvt 0 1\r\n"
+    "vn 0 0 1\r\n"
+    "usemtl skin\r\n"
+    "f 1/1/1 2/2/1 3/3/1 4/4/1\r\n");
+  Mesh mesh;
+  ASSERT_TRUE(mesh.loadFromFile((dir/"crlf.obj").string()));
+  //after the place of no material
+  ASSERT_EQ(mesh.getMaterials().size(), 2u);
+  EXPECT_EQ(mesh.getMaterials()[1]->getName(), "skin");
+  EXPECT_EQ(std::filesystem::path(mesh.getMaterials()[1]->getDiffuseTexFile()).filename().string(), "image.png");
+  ASSERT_TRUE(mesh.buildBuffers(*device_));
   auto rt = target(3, 2);
   begin(rt.get());
-  scene.render(*ctx_);
+  mesh.draw(*ctx_, Mesh::DRAW_ALL);
   end();
   expectPicture(read(rt.get()));
-  //what is on the device goes before it
-  scene.clear();
-  EXPECT_EQ(scene.getDeviceTexture("image.png"), nullptr);
+}
+
+TEST_F(Drawing, MeshesOfMissingFilesDrawNothing){
+  Mesh mesh;
+  EXPECT_FALSE(mesh.loadFromFile((std::filesystem::temp_directory_path()/"cge_test_drawing"/"missing.obj").string()));
+  EXPECT_FALSE(mesh.buildBuffers(*device_));
+  Model model(&mesh);
+  auto rt = target(3, 2);
+  begin(rt.get());
+  model.render(*ctx_, Mesh::DRAW_ALL);
+  end();
 }
 
 TEST_F(Drawing, ForwardAndLightPrepassLightTheSame){

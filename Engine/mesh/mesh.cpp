@@ -192,6 +192,16 @@ bool Mesh::loadFromFile(std::string filename){
 
 
 // load obj-files
+//! the text from a place of a line on, without the spaces and line end after it (\r\n too: files from Windows)
+static std::string restOfLine(const char* from){
+  while (*from == ' ' || *from == '\t')
+    ++from;
+  std::string text(from);
+  while (!text.empty() && isspace((unsigned char)text.back()))
+    text.pop_back();
+  return text;
+}
+
 bool Mesh::loadOBJ(std::string filename){
   TR_USE(CGE_Mesh);
   char tester;	
@@ -272,9 +282,7 @@ bool Mesh::loadOBJ(std::string filename){
       break;
     case 'm':
       if (memcmp(line, "mtllib", 6) == 0){
-        std::string mtlfile(line + 7);
-        if (*mtlfile.rbegin() == '\n')
-          mtlfile.resize(mtlfile.size()-1);
+        std::string mtlfile = restOfLine(line + 7);
         string path = Filesystem::getPathComponent(filename);
         mtlfile = Filesystem::combinePath(path, mtlfile);
         unsigned from = (unsigned)mMaterials.size();
@@ -289,8 +297,7 @@ bool Mesh::loadOBJ(std::string filename){
       break;
 	  case 'u':
 		  if (memcmp(line, "usemtl", 6) == 0){
-			  std::string mtl(line + 7);
-        mtl.resize(mtl.size()-1);
+			  std::string mtl = restOfLine(line + 7);
 			  addSubMesh(subMeshStart, (int)triangles_.size()-subMeshStart, materialIdx);
         subMeshStart = (int)triangles_.size();
         materialIdx = materialMap[mtl];
@@ -417,6 +424,10 @@ void Mesh::buildDrawData(std::vector<float>& vdata, std::vector<int>& idata){
   mDrawList.clear();
   std::map<Vec3i, int> distinctVertices;
   vdata.clear();
+  idata.clear();
+  //e.g. a file that couldn't be read: nothing to draw
+  if (mSubmeshes.empty())
+    return;
   bool colors = !mColors.empty();
   bool skinned = !mJoints.empty();
   vdata.reserve(numVertices_*(3 + 3 + 2 + (colors ? 4 : 0) + (skinned ? 8 : 0)));
@@ -482,6 +493,11 @@ void Mesh::buildDrawData(std::vector<float>& vdata, std::vector<int>& idata){
 }
 
 bool Mesh::buildBuffers(Gfx::RenderDevice& device){
+  //e.g. a file that couldn't be read: nothing to draw
+  if (mSubmeshes.empty()){
+    mDeviceTried = true;
+    return false;
+  }
   std::vector<float> vdata;
   std::vector<int> idata;
   buildDrawData(vdata, idata);

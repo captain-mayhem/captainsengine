@@ -9,7 +9,7 @@
 #include "math/matrix.h"
 
 namespace CGE{
-class Scene;
+class Level;
 };
 
 class TDField{
@@ -83,7 +83,9 @@ public:
   };
   TDMExport();
   ~TDMExport();
-  bool exportTDM(CGE::Scene& scn, const std::string& filename);
+  //! writes the board of a level that the Compiler made (see Compiler) as a .tdm file; false if it can't be written
+  /*! The level's top nodes are the pieces, their order the model ids. */
+  bool exportTDM(CGE::Level& level, const std::string& filename);
 private:
   //! Get the field position given a world position
   CGE::Vector2D convertToMap(const CGE::Vector3D& pos, float xoffset, float yoffset);

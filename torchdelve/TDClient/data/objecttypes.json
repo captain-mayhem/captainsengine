@@ -1,0 +1,79 @@
+{
+  "format": "CGE object types",
+  "version": 1,
+  "types": [
+    {
+      "name": "Floor",
+      "description": "A field of the board: a corridor or a room's",
+      "category": "Board",
+      "model": "models/world/ground.obj",
+      "properties": [
+        {"name": "room", "kind": "integer", "default": 0, "min": 0, "max": 100, "description": "The room the field is in (its floor texture textures/world/room<n>.jpg); 0: a corridor"}
+      ]
+    },
+    {
+      "name": "Wall",
+      "description": "A wall on one side of a field (the side its -z axis faces)",
+      "category": "Board",
+      "model": "models/world/wallstd.obj"
+    },
+    {
+      "name": "WallPart",
+      "description": "The wall around a door, on one side of a field",
+      "category": "Board",
+      "model": "models/world/doorstd.obj"
+    },
+    {
+      "name": "Door",
+      "description": "A door between two fields; it opens and closes",
+      "category": "Board",
+      "model": "models/world/door.obj",
+      "properties": [
+        {"name": "type", "kind": "integer", "default": 0, "min": 0, "max": 2, "description": "0: a door (D in the map), 1: a secret door (S), 2: H in the map"}
+      ]
+    },
+    {
+      "name": "Start",
+      "description": "A field a hero starts on",
+      "category": "Board",
+      "model": "models/world/startpos.obj"
+    },
+    {
+      "name": "Monster",
+      "description": "A monster, on the field it stands on",
+      "category": "Pieces",
+      "properties": [
+        {"name": "monster", "kind": "integer", "default": 2000, "description": "The monster's id in data/monsters.dat"}
+      ]
+    },
+    {
+      "name": "Furniture",
+      "description": "A piece of furniture over one or more fields, turned to the wall its back is at",
+      "category": "Pieces",
+      "properties": [
+        {"name": "furniture", "kind": "integer", "default": 3000, "description": "Its id in data/furniture.dat"},
+        {"name": "width", "kind": "integer", "default": 1, "min": 1, "max": 4, "description": "The fields it covers along its front"},
+        {"name": "height", "kind": "integer", "default": 1, "min": 1, "max": 4, "description": "The fields it covers from front to back"}
+      ]
+    },
+    {
+      "name": "Overlay",
+      "description": "Something on the floor: stairs or a trap",
+      "category": "Pieces",
+      "properties": [
+        {"name": "overlay", "kind": "integer", "default": 4000, "description": "Its id in data/overlays.dat"},
+        {"name": "width", "kind": "integer", "default": 1, "min": 1, "max": 4},
+        {"name": "height", "kind": "integer", "default": 1, "min": 1, "max": 4}
+      ]
+    },
+    {
+      "name": "Script",
+      "description": "A field where the quest's script letter does something (its .lua handles the letter)",
+      "category": "Pieces",
+      "model": "models/other/script.obj",
+      "properties": [
+        {"name": "letter", "kind": "text", "default": "a", "description": "The letter of the map"}
+      ]
+    }
+  ]
+}

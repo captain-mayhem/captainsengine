@@ -23,9 +23,7 @@ namespace CGE{
 
 //! the edited level, its view and its history
 /*! The level's scene is drawn into the whole window; ImGui's windows are
-    docked around it. The scene may also hold an old scene file's meshes
-    and models (loadScene), which the level leaves alone and the level file
-    doesn't keep. */
+    docked around it. */
 class Graphic{
 public:
   ~Graphic();
@@ -37,7 +35,7 @@ public:
 
   // --- the level ---
   CGE::Level& getLevel() {return mLevel;}
-  //! the level's scene, with an old scene file's models
+  //! the level's scene
   CGE::Scene& getScene() {return mLevel.getScene();}
   //! true for the files Level::addModel takes (.gltf, .glb, .obj)
   static bool isModelFile(const std::string& filename);
@@ -90,11 +88,9 @@ public:
   bool canRedo() const {return mHistoryPos+1 < (int)mHistory.size();}
 
   // --- the selection ---
-  //! the selected node (a level node, or an old scene's model); nullptr for none
+  //! the selected level node; nullptr for none
   void setCurrNode(CGE::SceneNode* node) {currNode_ = node;}
   CGE::SceneNode* getCurrNode() const {return currNode_;}
-  //! the selected node if it is an old scene's model (with attributes and textures), else nullptr
-  CGE::Model* getCurrModel() const;
   //! the glTF model a node of the level is a copy of; nullptr for other nodes
   CGE::ModelFile* getModelFileOf(CGE::SceneNode* node) const;
   //! the animation player of a copy of a model file (made when first asked for); nullptr for other nodes
@@ -129,24 +125,6 @@ public:
   const std::string& getMessage() const {return mMessage;}
   void setMessage(const std::string& message) {mMessage = message;}
 
-  // --- old scene files (Torchdelve's levels) ---
-  //! add a mesh to the scene's meshes
-  void addMesh(std::string filename);
-  //! add a model of a mesh of the scene, selected
-  void addModel(unsigned int idx);
-  //! add a texture to the scene's textures
-  void addTexture(const std::string& filename);
-  //! adds the meshes, textures, lights and models of an old scene file
-  void loadScene(const std::string& filename);
-  //! the old scene file's name
-  inline void setFilename(std::string filename) {filename_ = filename;}
-  inline std::string getFilename() {return filename_;}
-  //! the scene's nodes that aren't the level's (an old scene's models)
-  std::vector<CGE::SceneNode*> getOtherNodes() const;
-  //! takes a copy of an old scene's model, selected
-  void copyNode(CGE::SceneNode* node);
-  //! removes an old scene's model and deletes it
-  void deleteNode(CGE::SceneNode* node);
 protected:
   //! Constructor
   Graphic();
@@ -200,8 +178,6 @@ protected:
   bool mDefaultLights;
   //! for the user
   std::string mMessage;
-  //! the filename of the loaded old scene
-  std::string filename_;
   //! the rendering technique
   CGE::RenderTechnique* mTechnique;
 };

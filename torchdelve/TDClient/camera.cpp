@@ -206,6 +206,9 @@ void Camera::checkCameraCollision(const std::list<CGE::Model*>& models, const CG
   //}
   for (std::list<CGE::Model*>::const_iterator iter = models.begin(); iter != models.end(); ++iter){
     CGE::Model* mdl = *iter;
+    //a piece whose model couldn't be loaded
+    if (!mdl)
+      continue;
     CGE::Mesh* msh = mdl->getMesh();
     for (int i = 0; i < msh->getNumTriangles(); ++i){
       Vector3D triangle[3];

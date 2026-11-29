@@ -16,7 +16,8 @@
 #include <string>
 
 #include "math/vector.h"
-#include "renderer/scene.h"
+#include <set>
+#include "renderer/level.h"
 //#include "array.hh"
 #include "field.h"
 #include "hero.h"
@@ -260,10 +261,12 @@ public:
   //! place an inventory at a certain field
   void placeInventory(Inventory* items, Vector2D position);
 
-  //! get the scene
-  inline CGE::Scene& getScene() {return scene_;}
-	
+  //! a new model, a copy of a model file's (e.g. "models/world/door.obj"), that the world keeps until the next level; nullptr if it can't be loaded
+  CGE::Model* addModel(const std::string& file);
+
 private:
+  //! the model of a .tdm's model id (the level's top nodes in their order); nullptr if the piece has none
+  CGE::Model* getModel(unsigned id) const;
   //! tells if there is a door
   /*! the function works as isWall
    */
@@ -341,7 +344,14 @@ private:
   //! is there a difference between monsters and heros
   bool respectClasses_;
 
-  //! the scene
+  //! the level the board's models come from: the JSON level next to the .tdm (TDEditor writes both)
+  /*! It keeps the model files and the floors' materials; released with the render device. */
+  std::unique_ptr<CGE::Level> level_;
+  //! the models by the .tdm's model ids, at their places; nullptr where a piece has none
+  std::vector<CGE::Model*> models_;
+  //! the models the camera collides with: the walls and the walls around doors
+  std::set<const CGE::Model*> walls_;
+  //! owns the models drawn: the board's (copies of the level's, drawn field by field) and the heroes'
   CGE::Scene scene_;
 
   //! the ceiling over the whole map, one texture repeat per field
