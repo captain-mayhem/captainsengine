@@ -9,6 +9,7 @@
 #include "math/ray.h"
 #include "system/engine.h"
 #include "renderer/level.h"
+#include "renderer/objecttypes.h"
 #include "camera.h"
 
 namespace CGE{
@@ -44,6 +45,8 @@ public:
   static bool isImageFile(const std::string& filename);
   //! true for level files (.json)
   static bool isLevelFile(const std::string& filename);
+  //! true for a JSON file of object types (see ObjectTypes), read to see
+  static bool isTypesFile(const std::string& filename);
   //! an empty level, with no file
   void newLevel();
   //! opens a level file; false (and a message) if it can't
@@ -56,10 +59,23 @@ public:
   bool isModified() const {return mHistoryPos != mSavedPos;}
 
   //! adds a copy of a model file to the level, selected; at the point if given, else in front of the camera
-  CGE::SceneNode* addModelFile(const std::string& filename, const CGE::Vec3f* at = nullptr);
+  /*! keep: kept in the history as a change (else the caller does it). */
+  CGE::SceneNode* addModelFile(const std::string& filename, const CGE::Vec3f* at = nullptr, bool keep = true);
   //! adds a plain node, or a light, selected, in front of the camera (below the selection with child)
   CGE::SceneNode* addEmpty(bool child);
   CGE::SceneNode* addLight(CGE::Light::Type type);
+  //! adds a camera, selected, where the view is and looking as it does
+  CGE::SceneNode* addCamera();
+  //! adds an object of a game's type (getTypes), selected: a copy of the type's model, or a plain node
+  CGE::SceneNode* addObject(const std::string& type, const CGE::Vec3f* at = nullptr);
+
+  // --- the game's object types ---
+  //! the types of the level's types file (Level::getTypesFile)
+  const CGE::ObjectTypes& getTypes() const {return mTypes;}
+  //! the level's objects are of the types of this file (empty: none) from now on; false (and a message) if it can't be read
+  bool setTypesFile(const std::string& file);
+  //! reads the level's types file again; false (and a message) if it can't
+  bool reloadTypes();
   //! duplicates the selection, which the copy becomes
   void duplicateSelection();
   //! deletes the selection
@@ -85,6 +101,13 @@ public:
   CGE::AnimationPlayer* getPlayer(CGE::SceneNode* node);
   //! moves the camera so that the node is in view, and orbits around it then
   void frame(CGE::SceneNode* node);
+  //! the view as a camera node sees it (its place, turn and field of view); the view before is kept for restoreView
+  void lookThrough(CGE::SceneNode* camera);
+  //! a camera node takes the view's place, turn and field of view
+  void cameraFromView(CGE::SceneNode* camera);
+  //! back to the view before lookThrough
+  void restoreView();
+  bool hasSavedView() const {return mSavedView.saved;}
   //! the box around the meshes at and below a node, in the world; false if it has none
   bool getBounds(CGE::SceneNode* node, CGE::Vec3f& lower, CGE::Vec3f& upper) const;
 
@@ -142,6 +165,17 @@ protected:
   void restore(const Snapshot& snapshot);
   //! the place in front of the camera, on the grid
   CGE::Vec3f placeInFront() const;
+  //! reads the types of the level's types file if it isn't the one read; with a message if it can't
+  bool syncTypes();
+  //! the view before lookThrough
+  struct SavedView{
+    bool saved = false;
+    CGE::Matrix trafo;
+    float fov = 60;
+    float nearDist = 0.01f;
+    float farDist = 1000;
+    float orbitDistance = 10;
+  };
   //! the instance
   static Graphic* gra_;
   //! the camera
@@ -150,6 +184,10 @@ protected:
   CGE::Level mLevel;
   //! the level's file
   std::string mLevelFile;
+  //! the types of the level's types file, and the file they were read from
+  CGE::ObjectTypes mTypes;
+  std::string mTypesRead;
+  SavedView mSavedView;
   //! the animation players of the copies of model files, which they move
   std::map<CGE::SceneNode*, std::unique_ptr<CGE::AnimationPlayer>> mPlayers;
   //! the level after each change; mHistoryPos is the current one, mSavedPos the saved one (-1: none)

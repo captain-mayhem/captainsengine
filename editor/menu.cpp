@@ -21,6 +21,7 @@
 #include "mesh/modelfile.h"
 #include "renderer/level.h"
 #include "renderer/material.h"
+#include "renderer/objecttypes.h"
 #include "renderer/scenenode.h"
 #include "renderer/textureloader.h"
 #include "ui/imgui_impl_cge_render.h"
@@ -39,6 +40,8 @@ using CGE::Matrix;
 using CGE::Mesh;
 using CGE::Model;
 using CGE::ModelFile;
+using CGE::ObjectType;
+using CGE::ObjectTypes;
 using CGE::SceneNode;
 using CGE::Vec3f;
 using CGE::Vec4f;
@@ -62,6 +65,7 @@ const char* ASSETS = "Assets";
 const char* PAYLOAD_NODE = "CGE_LEVEL_NODE";
 const char* PAYLOAD_MODEL = "CGE_ASSET_MODEL";
 const char* PAYLOAD_IMAGE = "CGE_ASSET_IMAGE";
+const char* PAYLOAD_TYPES = "CGE_ASSET_TYPES";
 
 //! the dialogs; one is open at a time
 enum class Dialog{
@@ -132,6 +136,14 @@ struct State{
   vector<string> assetDirs;
   vector<string> assetFiles;
   bool assetsListed = false;
+  //the JSON files that are object types files, by path (read once)
+  std::map<string, bool> typesFiles;
+  //the object types file typed in the Level window
+  string typesFile;
+  bool typesFileShown = false;
+  //what the last check of the level found
+  vector<string> problems;
+  bool checked = false;
   float thumbSize = 4;
   //the rotation shown, which isn't read back from the matrix while it is edited
   SceneNode* eulerNode = nullptr;
@@ -814,14 +826,16 @@ void transformEditor(SceneNode* node){
   }
 }
 
-//! the game's data of a node: keys and values
-void propertiesEditor(Level::NodeInfo& info){
+//! the game's data of a node: keys and values (but those shown as the object type's, hidden)
+void propertiesEditor(Level::NodeInfo& info, const vector<string>& hidden){
   int remove = -1;
   if (ImGui::BeginTable("##properties", 3, ImGuiTableFlags_SizingStretchProp)){
     ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 1);
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.5f);
     ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
     for (size_t i = 0; i < info.properties.size(); ++i){
+      if (std::find(hidden.begin(), hidden.end(), info.properties[i].first) != hidden.end())
+        continue;
       ImGui::PushID((int)i);
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
@@ -914,6 +928,220 @@ void modelMaterials(SceneNode* node, ModelFile& file){
   }
 }
 
+//! a camera's projection, and the view through it
+void cameraEditor(SceneNode* node, Level::CameraInfo& camera){
+  if (ImGui::SliderFloat("Field of view", &camera.fov, 5, 150, "%.0f deg"))
+    changed();
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Vertical, in degrees");
+  if (ImGui::DragFloat("Near", &camera.nearDist, 0.01f, 0.001f, camera.farDist, "%.3f")){
+    camera.nearDist = (std::max)(camera.nearDist, 0.001f);
+    changed();
+  }
+  if (ImGui::DragFloat("Far", &camera.farDist, 1, camera.nearDist, 1e6f, "%.1f")){
+    camera.farDist = (std::max)(camera.farDist, camera.nearDist+0.001f);
+    changed();
+  }
+  bool start = level().getStartCamera() == node;
+  if (ImGui::Checkbox("The level's start camera", &start)){
+    level().setStartCamera(start ? node : nullptr);
+    changed();
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The camera a game starts with (Level::getStartCamera): the one marked, else the first");
+  if (ImGui::Button("Look through it"))
+    gfx()->lookThrough(node);
+  ImGui::SameLine();
+  if (ImGui::Button("Set it from the view")){
+    gfx()->cameraFromView(node);
+    changed();
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The camera goes where the view is, and looks as it does");
+  ImGui::BeginDisabled(!gfx()->hasSavedView());
+  if (ImGui::Button("Back to the editor's view"))
+    gfx()->restoreView();
+  ImGui::EndDisabled();
+  ImGui::TextDisabled("It looks along the node's -z axis");
+}
+
+//! "r g b [a]" as numbers; false if it isn't
+bool parseColor(const string& text, float rgba[4]){
+  float values[4] = {0, 0, 0, 1};
+  int count = 0;
+  const char* p = text.c_str();
+  while (*p && count < 4){
+    char* end = nullptr;
+    float value = strtof(p, &end);
+    if (end == p)
+      break;
+    values[count++] = value;
+    p = end;
+  }
+  if (count < 3)
+    return false;
+  memcpy(rgba, values, sizeof(values));
+  return true;
+}
+
+string formatNumber(double value){
+  char text[32];
+  snprintf(text, sizeof(text), "%g", value);
+  //the C locale's decimal separator may not be a point
+  for (char* c = text; *c; ++c){
+    if (*c == ',')
+      *c = '.';
+  }
+  return text;
+}
+
+//! a field for a property of an object type; true if the value changed
+bool typedProperty(SceneNode* node, const ObjectType::Property& property, string& value){
+  const char* label = property.name.c_str();
+  bool edited = false;
+  bool ranged = property.min < property.max;
+  switch (property.kind){
+    case ObjectType::Kind::Boolean:{
+      bool on = value == "true";
+      if (ImGui::Checkbox(label, &on)){
+        value = on ? "true" : "false";
+        edited = true;
+      }
+      break;
+    }
+    case ObjectType::Kind::Integer:{
+      int number = atoi(value.c_str());
+      if (ranged ? ImGui::SliderInt(label, &number, (int)property.min, (int)property.max) : ImGui::DragInt(label, &number)){
+        value = std::to_string(number);
+        edited = true;
+      }
+      break;
+    }
+    case ObjectType::Kind::Number:{
+      float number = (float)atof(value.c_str());
+      float speed = ranged ? (property.max-property.min)/200.0f : 0.05f;
+      if (ImGui::DragFloat(label, &number, speed, ranged ? property.min : 0, ranged ? property.max : 0, "%.3g")){
+        value = formatNumber(number);
+        edited = true;
+      }
+      break;
+    }
+    case ObjectType::Kind::Choice:
+      if (ImGui::BeginCombo(label, value.c_str())){
+        for (const string& choice : property.choices){
+          if (ImGui::Selectable(choice.c_str(), choice == value)){
+            value = choice;
+            edited = true;
+          }
+        }
+        ImGui::EndCombo();
+      }
+      break;
+    case ObjectType::Kind::Color:{
+      float rgba[4] = {1, 1, 1, 1};
+      int parts = 0;
+      for (const char* p = value.c_str(); *p; ++p){
+        if ((p == value.c_str() || *(p-1) == ' ') && *p != ' ')
+          ++parts;
+      }
+      parseColor(value, rgba);
+      bool alpha = parts == 4;
+      if (alpha ? ImGui::ColorEdit4(label, rgba) : ImGui::ColorEdit3(label, rgba)){
+        value = formatNumber(rgba[0])+" "+formatNumber(rgba[1])+" "+formatNumber(rgba[2]);
+        if (alpha)
+          value += " "+formatNumber(rgba[3]);
+        edited = true;
+      }
+      break;
+    }
+    case ObjectType::Kind::Node:
+      if (ImGui::BeginCombo(label, value.empty() ? "(none)" : value.c_str())){
+        if (ImGui::Selectable("(none)", value.empty())){
+          value.clear();
+          edited = true;
+        }
+        for (SceneNode* other : level().getNodes()){
+          if (other == node || other->getName().empty())
+            continue;
+          ImGui::PushID(other);
+          string name = other->getName();
+          string type = level().getObjectType(other);
+          if (ImGui::Selectable((type.empty() ? name : name+"  ("+type+")").c_str(), name == value)){
+            value = name;
+            edited = true;
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndCombo();
+      }
+      break;
+    default:
+      edited = inputString(label, value);
+      if (property.kind == ObjectType::Kind::Asset && ImGui::BeginDragDropTarget()){
+        //an asset dropped from the Assets
+        for (const char* type : {PAYLOAD_MODEL, PAYLOAD_IMAGE}){
+          if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(type)){
+            value = string((const char*)payload->Data, payload->DataSize);
+            edited = true;
+          }
+        }
+        ImGui::EndDragDropTarget();
+      }
+      break;
+  }
+  if (!property.description.empty() && ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", property.description.c_str());
+  string why;
+  if (!ObjectTypes::isValid(property, value, &why))
+    ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s", why.c_str());
+  else if (property.kind == ObjectType::Kind::Node && !value.empty() && !level().findNode(value))
+    ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "The level has no node %s", value.c_str());
+  return edited;
+}
+
+//! the node's object type and its properties
+void objectEditor(SceneNode* node, Level::NodeInfo& info){
+  const ObjectTypes& types = gfx()->getTypes();
+  const ObjectType* type = types.find(info.type);
+  string current = info.type.empty() ? "(none)" : info.type;
+  if (ImGui::BeginCombo("Object type", current.c_str())){
+    if (ImGui::Selectable("(none)", info.type.empty())){
+      types.apply(level(), node, "");
+      changed();
+    }
+    for (const ObjectType& t : types.getTypes()){
+      string label = t.category.empty() ? t.name : t.category+" / "+t.name;
+      if (ImGui::Selectable(label.c_str(), t.name == info.type)){
+        types.apply(level(), node, t.name);
+        changed();
+      }
+      if (!t.description.empty() && ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", t.description.c_str());
+    }
+    ImGui::EndCombo();
+  }
+  if (types.getTypes().empty() && ImGui::IsItemHovered())
+    ImGui::SetTooltip("The level has no object types: choose a types file in the Level window");
+  if (info.type.empty())
+    return;
+  if (!type){
+    ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s isn't one of the types of %s", info.type.c_str(),
+      level().getTypesFile().empty() ? "the level (it has no types file)" : level().getTypesFile().c_str());
+    return;
+  }
+  if (!type->description.empty())
+    ImGui::TextWrapped("%s", type->description.c_str());
+  for (const ObjectType::Property& property : types.getProperties(type->name)){
+    ImGui::PushID(property.name.c_str());
+    string value = level().getProperty(node, property.name, property.def);
+    if (typedProperty(node, property, value)){
+      level().setProperty(node, property.name, value);
+      changed();
+    }
+    ImGui::PopID();
+  }
+}
+
 void lightEditor(Light& light){
   const char* types[] = {"Directional", "Point", "Spot"};
   int type = (int)light.getType();
@@ -980,12 +1208,22 @@ void inspectorWindow(){
     node->setName(name);
     changed();
   }
-  const char* kinds[] = {"Plain node", "Model", "Light"};
+  const char* kinds[] = {"Plain node", "Model", "Light", "Camera"};
   ImGui::TextDisabled("%s%s%s", kinds[(int)info->kind], info->kind == Level::NodeKind::Model ? ": " : "", info->model.c_str());
   if (ImGui::CollapsingHeader("Transformation", ImGuiTreeNodeFlags_DefaultOpen))
     transformEditor(node);
   if (info->kind == Level::NodeKind::Light && info->light && ImGui::CollapsingHeader("Light", ImGuiTreeNodeFlags_DefaultOpen))
     lightEditor(*info->light);
+  if (info->kind == Level::NodeKind::Camera && ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
+    cameraEditor(node, info->camera);
+  if (ImGui::CollapsingHeader("Game object", ImGuiTreeNodeFlags_DefaultOpen))
+    objectEditor(node, *info);
+  //the type's properties are shown there, the others below
+  vector<string> typed;
+  if (gfx()->getTypes().find(info->type)){
+    for (const ObjectType::Property& property : gfx()->getTypes().getProperties(info->type))
+      typed.push_back(property.name);
+  }
   ModelFile* file = level().getModelFile(node);
   if (file){
     if (ImGui::CollapsingHeader("Materials", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1003,8 +1241,8 @@ void inspectorWindow(){
         ImGui::BulletText("%s", warning.c_str());
     }
   }
-  if (ImGui::CollapsingHeader("Properties", ImGuiTreeNodeFlags_DefaultOpen))
-    propertiesEditor(*info);
+  if (ImGui::CollapsingHeader(typed.empty() ? "Properties###properties" : "Other properties###properties", ImGuiTreeNodeFlags_DefaultOpen))
+    propertiesEditor(*info, typed);
   if (ImGui::CollapsingHeader("Script")){
     ImGui::TextDisabled("Kept with the node for the game to run (e.g. Lua)");
     if (inputString("##script", info->script, ImGuiInputTextFlags_AllowTabInput, true,
@@ -1051,6 +1289,94 @@ void levelWindow(){
       level().addMaterial("Material");
       changed();
     }
+  }
+  if (ImGui::CollapsingHeader("Game object types", ImGuiTreeNodeFlags_DefaultOpen)){
+    ImGui::TextDisabled("A JSON file of the game's types (the engine's ObjectTypes); drop one from the Assets here");
+    //the field shows the level's file until it is edited
+    if (!state.typesFileShown || (!ImGui::IsAnyItemActive() && state.typesFile != level().getTypesFile())){
+      state.typesFile = level().getTypesFile();
+      state.typesFileShown = true;
+    }
+    ImGui::SetNextItemWidth(-6*ImGui::GetFontSize());
+    bool enter = inputString("##typesfile", state.typesFile, ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::BeginDragDropTarget()){
+      if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(PAYLOAD_TYPES)){
+        state.typesFile = string((const char*)payload->Data, payload->DataSize);
+        enter = true;
+      }
+      ImGui::EndDragDropTarget();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(state.typesFile == level().getTypesFile() ? "Reload" : "Use") || enter){
+      if (state.typesFile == level().getTypesFile())
+        gfx()->reloadTypes();
+      else
+        gfx()->setTypesFile(state.typesFile);
+      state.checked = false;
+    }
+    const ObjectTypes& types = gfx()->getTypes();
+    if (!level().getTypesFile().empty()){
+      for (const string& category : types.getCategories()){
+        if (!category.empty())
+          ImGui::SeparatorText(category.c_str());
+        for (const ObjectType& type : types.getTypes()){
+          if (type.category != category)
+            continue;
+          ImGui::PushID(type.name.c_str());
+          ImGui::ColorButton("##colour", ImVec4(type.color.r, type.color.g, type.color.b, 1), ImGuiColorEditFlags_NoTooltip,
+            ImVec2(ImGui::GetTextLineHeight(), ImGui::GetTextLineHeight()));
+          ImGui::SameLine();
+          int count = (int)level().findObjects(type.name).size();
+          ImGui::Text("%s%s", type.name.c_str(), count > 0 ? ("  ("+std::to_string(count)+")").c_str() : "");
+          if (ImGui::IsItemHovered()){
+            string tip = type.description;
+            if (!type.extends.empty())
+              tip += (tip.empty() ? "" : "\n")+string("Extends ")+type.extends;
+            for (const ObjectType::Property& property : types.getProperties(type.name))
+              tip += "\n  "+property.name+" ("+ObjectTypes::kindName(property.kind)+(property.def.empty() ? "" : ", "+property.def)+")";
+            ImGui::SetTooltip("%s", tip.c_str());
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Add"))
+            gfx()->addObject(type.name);
+          ImGui::PopID();
+        }
+      }
+      if (types.getTypes().empty())
+        ImGui::TextDisabled("No types read from it");
+    }
+    if (ImGui::SmallButton("Check the level")){
+      state.problems = types.check(level());
+      state.checked = true;
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Objects of unknown types, values not of their kind, nodes named that aren't there");
+    if (state.checked){
+      if (state.problems.empty())
+        ImGui::TextDisabled("Nothing found");
+      for (const string& problem : state.problems)
+        ImGui::BulletText("%s", problem.c_str());
+    }
+  }
+  if (ImGui::CollapsingHeader("Cameras")){
+    vector<SceneNode*> cameras = level().getCameras();
+    SceneNode* start = level().getStartCamera();
+    for (SceneNode* camera : cameras){
+      ImGui::PushID(camera);
+      if (ImGui::Selectable((nodeLabel(camera)+(camera == start ? "  (start)" : "")).c_str(), gfx()->getCurrNode() == camera))
+        gfx()->setCurrNode(camera);
+      if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        gfx()->lookThrough(camera);
+      ImGui::PopID();
+    }
+    if (cameras.empty())
+      ImGui::TextDisabled("None (Add, Camera)");
+    else
+      ImGui::TextDisabled("Double-click: look through it");
+    ImGui::BeginDisabled(!gfx()->hasSavedView());
+    if (ImGui::SmallButton("Back to the editor's view"))
+      gfx()->restoreView();
+    ImGui::EndDisabled();
   }
   if (ImGui::CollapsingHeader("Script")){
     ImGui::TextDisabled("Kept with the level for the game to run (e.g. Lua)");
@@ -1102,14 +1428,18 @@ void hierarchyNode(SceneNode* node, SceneNode*& toDelete, SceneNode*& toDuplicat
     flags |= ImGuiTreeNodeFlags_Leaf;
   if (gfx()->getCurrNode() == node)
     flags |= ImGuiTreeNodeFlags_Selected;
-  const char* icon = info->kind == Level::NodeKind::Light ? "* " : info->kind == Level::NodeKind::Model ? "" : "+ ";
+  const char* icon = info->kind == Level::NodeKind::Light ? "* " : info->kind == Level::NodeKind::Camera ? "> " :
+    info->kind == Level::NodeKind::Model ? "" : "+ ";
+  string label = nodeLabel(node);
+  if (!info->type.empty())
+    label += "  ["+info->type+"]";
   //the selection's parents open
   SceneNode* selected = gfx()->getCurrNode();
   for (SceneNode* p = selected ? selected->getParent() : nullptr; p; p = p->getParent()){
     if (p == node)
       ImGui::SetNextItemOpen(true);
   }
-  bool open = ImGui::TreeNodeEx(node, flags, "%s%s", icon, nodeLabel(node).c_str());
+  bool open = ImGui::TreeNodeEx(node, flags, "%s%s", icon, label.c_str());
   if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
     gfx()->setCurrNode(node);
   if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -1198,6 +1528,12 @@ void listAssets(){
   for (const string& file : Filesystem::getFiles(dir)){
     if (Graphic::isModelFile(file) || Graphic::isImageFile(file) || Graphic::isLevelFile(file))
       state.assetFiles.push_back(file);
+    //a JSON file is a level or the game's object types
+    if (Graphic::isLevelFile(file)){
+      string path = state.assetPath.empty() ? file : state.assetPath+"/"+file;
+      if (state.typesFiles.find(path) == state.typesFiles.end())
+        state.typesFiles[path] = Graphic::isTypesFile(path);
+    }
   }
   std::sort(state.assetDirs.begin(), state.assetDirs.end());
   std::sort(state.assetFiles.begin(), state.assetFiles.end());
@@ -1244,6 +1580,7 @@ void assetsWindow(){
   ImGui::SameLine();
   if (ImGui::SmallButton("Refresh")){
     thumbnails.clear();
+    state.typesFiles.clear();
     listAssets();
   }
   ImGui::SameLine();
@@ -1284,6 +1621,7 @@ void assetsWindow(){
       ImGui::BeginGroup();
       bool image = Graphic::isImageFile(file);
       bool model = Graphic::isModelFile(file);
+      bool types = state.typesFiles[path];
       if (image){
         CGE::Gfx::Texture* texture = thumbnail(path);
         if (texture)
@@ -1292,13 +1630,13 @@ void assetsWindow(){
           ImGui::Button("[image]", ImVec2(cell, cell));
       }
       else
-        ImGui::Button(model ? "[model]" : "[level]", ImVec2(cell, cell));
+        ImGui::Button(model ? "[model]" : types ? "[types]" : "[level]", ImVec2(cell, cell));
       bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s\n%s", path.c_str(), model ? "Double-click: add; drag into the view or onto a node" :
-          image ? "Drag onto a material's texture" : "Double-click: open");
-      if ((model || image) && ImGui::BeginDragDropSource()){
-        ImGui::SetDragDropPayload(model ? PAYLOAD_MODEL : PAYLOAD_IMAGE, path.data(), path.size());
+          image ? "Drag onto a material's texture" : types ? "Object types; double-click: the level's types" : "Double-click: open");
+      if ((model || image || types) && ImGui::BeginDragDropSource()){
+        ImGui::SetDragDropPayload(model ? PAYLOAD_MODEL : image ? PAYLOAD_IMAGE : PAYLOAD_TYPES, path.data(), path.size());
         ImGui::Text("%s", file.c_str());
         if (model)
           state.draggedModel = path;
@@ -1307,6 +1645,8 @@ void assetsWindow(){
       if (doubleClicked){
         if (model)
           gfx()->addModelFile(path);
+        else if (types)
+          gfx()->setTypesFile(path);
         else if (!image)
           ask(Pending::Open, path);
       }
@@ -1342,19 +1682,105 @@ void drawBox(ImDrawList* draw, const Vec3f& lo, const Vec3f& hi, ImU32 color){
   }
 }
 
-//! the lights and plain nodes, which have nothing to click on, as marks; returns the one under the mouse
+//! a line in the world, where it is in front of the camera
+void drawLine(ImDrawList* draw, const Vec3f& a, const Vec3f& b, ImU32 color, float thickness = 1.5f){
+  float x0, y0, x1, y1;
+  if (gfx()->toScreen(a, x0, y0) && gfx()->toScreen(b, x1, y1))
+    draw->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), color, thickness);
+}
+
+Vec3f transformPoint(const Matrix& m, const Vec3f& p){
+  Vec4f v = m*Vec4f(p.x, p.y, p.z, 1);
+  return Vec3f(v.x, v.y, v.z);
+}
+
+ImU32 toImColor(const CGE::Color& c, int alpha = 255){
+  auto byte = [](float v){return (int)((std::min)((std::max)(v, 0.0f), 1.0f)*255);};
+  return IM_COL32(byte(c.r), byte(c.g), byte(c.b), alpha);
+}
+
+//! a camera node as the pyramid of its view (a unit deep), with a mark on its top side
+void drawCamera(ImDrawList* draw, const Matrix& world, const Level::CameraInfo& camera, ImU32 color){
+  ImGuiIO& io = ImGui::GetIO();
+  float aspect = io.DisplaySize.y > 0 ? io.DisplaySize.x/io.DisplaySize.y : 1;
+  float h = tanf(camera.fov*0.5f*3.14159265f/180.0f);
+  float w = h*aspect;
+  Vec3f apex = transformPoint(world, Vec3f(0, 0, 0));
+  Vec3f corners[4] = {
+    transformPoint(world, Vec3f(-w, -h, -1)), transformPoint(world, Vec3f(w, -h, -1)),
+    transformPoint(world, Vec3f(w, h, -1)), transformPoint(world, Vec3f(-w, h, -1)),
+  };
+  for (int i = 0; i < 4; ++i){
+    drawLine(draw, apex, corners[i], color);
+    drawLine(draw, corners[i], corners[(i+1)%4], color);
+  }
+  //up
+  Vec3f top = transformPoint(world, Vec3f(0, h*1.5f, -1));
+  drawLine(draw, corners[2], top, color);
+  drawLine(draw, top, corners[3], color);
+}
+
+//! an object type's shape around a node
+void drawShape(ImDrawList* draw, const Matrix& world, const ObjectType& type, ImU32 color){
+  if (type.shape == ObjectType::Shape::Box){
+    Vec3f half = type.size*0.5f;
+    Vec3f corners[8];
+    for (int i = 0; i < 8; ++i)
+      corners[i] = transformPoint(world, Vec3f(i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z));
+    const int edges[12][2] = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+    for (const auto& edge : edges)
+      drawLine(draw, corners[edge[0]], corners[edge[1]], color);
+  }
+  else if (type.shape == ObjectType::Shape::Sphere){
+    //three rings
+    const int segments = 32;
+    float r = type.size.x;
+    for (int axis = 0; axis < 3; ++axis){
+      Vec3f last;
+      for (int i = 0; i <= segments; ++i){
+        float a = i*2*3.14159265f/segments;
+        float c = cosf(a)*r, d = sinf(a)*r;
+        Vec3f p = axis == 0 ? Vec3f(0, c, d) : axis == 1 ? Vec3f(c, 0, d) : Vec3f(c, d, 0);
+        p = transformPoint(world, p);
+        if (i > 0)
+          drawLine(draw, last, p, color);
+        last = p;
+      }
+    }
+  }
+}
+
+//! the lights, cameras and plain nodes, which have nothing to click on, as marks; returns the one under the mouse
+/*! Objects of a game's type are drawn in the type's colour, with its shape. */
 SceneNode* drawMarkers(ImDrawList* draw, const vector<SceneNode*>& nodes, SceneNode* hovered, float& hoveredDistance){
   ImVec2 mouse = ImGui::GetIO().MousePos;
   for (SceneNode* node : nodes){
     const Level::NodeInfo* info = level().getInfo(node);
+    const ObjectType* type = gfx()->getTypes().find(info->type);
+    bool selected = gfx()->getCurrNode() == node;
+    Matrix world = node->getWorldTrafo();
+    if (type && info->kind == Level::NodeKind::Model){
+      //a model of a type: its name and type
+      float x, y;
+      if (gfx()->toScreen(world.getTranslation(), x, y))
+        draw->AddText(ImVec2(x+10, y-7), selected ? IM_COL32(255, 160, 0, 255) : toImColor(type->color, 220),
+          (nodeLabel(node) == type->name ? type->name : nodeLabel(node)+" ("+type->name+")").c_str());
+    }
     if (info->kind != Level::NodeKind::Model){
-      Matrix world = node->getWorldTrafo();
       Vec3f at = world.getTranslation();
       float x, y;
+      ImU32 color = selected ? IM_COL32(255, 160, 0, 255) : type ? toImColor(type->color, 230) : IM_COL32(255, 255, 255, 220);
+      if (type)
+        drawShape(draw, world, *type, color);
+      if (info->kind == Level::NodeKind::Camera)
+        drawCamera(draw, world, info->camera, color);
       if (gfx()->toScreen(at, x, y)){
-        bool selected = gfx()->getCurrNode() == node;
-        ImU32 color = selected ? IM_COL32(255, 160, 0, 255) : IM_COL32(255, 255, 255, 220);
-        if (info->kind == Level::NodeKind::Light){
+        if (info->kind == Level::NodeKind::Camera){
+          draw->AddCircleFilled(ImVec2(x, y), 4, color);
+          if (level().getStartCamera() == node)
+            draw->AddCircle(ImVec2(x, y), 8, color, 0, 2);
+        }
+        else if (info->kind == Level::NodeKind::Light){
           const CGE::Color& c = info->light->getColor();
           draw->AddCircleFilled(ImVec2(x, y), 7, IM_COL32((int)(c.r*255), (int)(c.g*255), (int)(c.b*255), 255));
           draw->AddCircle(ImVec2(x, y), 8, color, 0, 2);
@@ -1365,10 +1791,20 @@ SceneNode* drawMarkers(ImDrawList* draw, const vector<SceneNode*>& nodes, SceneN
               draw->AddLine(ImVec2(x, y), ImVec2(x1, y1), color, 2);
           }
         }
+        else if (type && type->shape == ObjectType::Shape::Point){
+          draw->AddQuadFilled(ImVec2(x, y-7), ImVec2(x+7, y), ImVec2(x, y+7), ImVec2(x-7, y), toImColor(type->color));
+          draw->AddQuad(ImVec2(x, y-7), ImVec2(x+7, y), ImVec2(x, y+7), ImVec2(x-7, y), color, 2);
+          //the way it faces
+          Vec4f dir = world*Vec4f(0, 0, -1, 0);
+          drawLine(draw, at, at+Vec3f(dir.x, dir.y, dir.z).normalized()*0.75f, color, 2);
+        }
         else{
           draw->AddQuad(ImVec2(x, y-6), ImVec2(x+6, y), ImVec2(x, y+6), ImVec2(x-6, y), color, 2);
         }
-        draw->AddText(ImVec2(x+10, y-7), color, nodeLabel(node).c_str());
+        string label = nodeLabel(node);
+        if (type && label != type->name)
+          label += " ("+type->name+")";
+        draw->AddText(ImVec2(x+10, y-7), color, label.c_str());
         float distance = sqrtf((mouse.x-x)*(mouse.x-x)+(mouse.y-y)*(mouse.y-y));
         if (distance < 10 && distance < hoveredDistance){
           hovered = node;
@@ -1529,6 +1965,33 @@ void mainMenu(){
         gfx()->addLight(Light::Spot);
       if (ImGui::MenuItem("Directional light"))
         gfx()->addLight(Light::Directional);
+      ImGui::Separator();
+      if (ImGui::MenuItem("Camera"))
+        gfx()->addCamera();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Where the view is, looking as it does");
+      const ObjectTypes& types = gfx()->getTypes();
+      if (ImGui::BeginMenu("Game object", !types.getTypes().empty())){
+        for (const string& category : types.getCategories()){
+          //the types without a category at the top
+          bool sub = !category.empty() && ImGui::BeginMenu(category.c_str());
+          if (!category.empty() && !sub)
+            continue;
+          for (const ObjectType& type : types.getTypes()){
+            if (type.category != category)
+              continue;
+            if (ImGui::MenuItem(type.name.c_str()))
+              gfx()->addObject(type.name);
+            if (!type.description.empty() && ImGui::IsItemHovered())
+              ImGui::SetTooltip("%s", type.description.c_str());
+          }
+          if (sub)
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+      }
+      if (types.getTypes().empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("The level has no object types: choose a types file in the Level window");
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")){

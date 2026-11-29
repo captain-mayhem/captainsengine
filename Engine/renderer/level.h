@@ -14,6 +14,7 @@
 
 namespace CGE{
 
+class Camera;
 class JsonValue;
 class Material;
 class MaterialTexture;
@@ -46,7 +47,18 @@ class SceneNode;
     metallicRoughness, normal, occlusion, emissive).
 
     The scene may hold other nodes too (e.g. an old scene file's models);
-    the level leaves them alone. */
+    the level leaves them alone.
+
+    Cameras are level nodes too (NodeKind::Camera): the node's place and
+    turn (looking along its -z axis, up along its y axis) with a field of
+    view and the near and far planes; applyCamera sets a Camera from one,
+    and getStartCamera is the one a game starts with.
+
+    Game objects: a level node (a plain node or a copy of a model) may be an
+    object of a type the game defines (setObjectType, ObjectTypes), e.g. a
+    player's start, a trigger or a door, with the type's properties among
+    its properties. The level keeps the type's name; the types themselves
+    are in a file the level names (getTypesFile), which the editor reads. */
 class CGE_API Level{
 public:
   enum class NodeKind{
@@ -56,6 +68,17 @@ public:
     Model,
     //! a light, at the node's place, shining along the node's -z axis
     Light,
+    //! a camera, at the node's place, looking along the node's -z axis
+    Camera,
+  };
+  //! a camera node's projection
+  struct CameraInfo{
+    //! the vertical field of view in degrees
+    float fov = 60;
+    float nearDist = 0.1f;
+    float farDist = 1000;
+    //! the camera a game starts with (getStartCamera)
+    bool start = false;
   };
   //! what the level keeps of one of its nodes
   struct NodeInfo{
@@ -64,6 +87,10 @@ public:
     std::string model;
     //! Light: the light, one of the scene's lights
     CGE::Light* light = nullptr;
+    //! Camera: its projection
+    CameraInfo camera;
+    //! the game object type (see ObjectTypes); empty for none
+    std::string type;
     //! Model: the level's materials it draws in place of the file's, by material slot (getMaterialSlots)
     std::map<int, Material*> materials;
     //! the game's data, in their order
@@ -72,7 +99,7 @@ public:
     std::string script;
   };
   //! the version save writes; load reads it and the ones before
-  static const int FILE_VERSION = 1;
+  static const int FILE_VERSION = 2;
 
   Level();
   ~Level();
@@ -108,6 +135,8 @@ public:
   SceneNode* addEmpty(const std::string& name, SceneNode* parent = nullptr);
   //! adds a light (white; a point light reaching about 20 units, a spot light of 30 degrees)
   SceneNode* addLight(Light::Type type, SceneNode* parent = nullptr);
+  //! adds a camera (60 degrees, from 0.1 to 1000 units); the level's first one is its start camera
+  SceneNode* addCamera(SceneNode* parent = nullptr);
   //! a copy of a level node with its level nodes below it, next to it (with the same parent)
   SceneNode* duplicate(SceneNode* node);
   //! removes a level node with the nodes below it, and deletes them
@@ -133,6 +162,29 @@ public:
   void setProperty(SceneNode* node, const std::string& key, const std::string& value);
   //! the level node of that name (the first one, depth first); nullptr if none
   SceneNode* findNode(const std::string& name) const;
+  //! all level nodes, depth first, in their order
+  std::vector<SceneNode*> getNodes() const;
+
+  // --- cameras ---
+  //! the camera nodes, depth first
+  std::vector<SceneNode*> getCameras() const;
+  //! the camera a game starts with: the one marked so, else the first; nullptr if there's none
+  SceneNode* getStartCamera() const;
+  //! marks a camera node as the start camera (and no other); nullptr: none is marked
+  void setStartCamera(SceneNode* node);
+  //! sets a camera to a camera node's place, turn and projection (for a view of width/height aspect); false if it isn't a camera node
+  bool applyCamera(const SceneNode* node, Camera& camera, float aspect) const;
+
+  // --- game objects ---
+  //! makes a level node an object of a game's type (empty: of none); see ObjectTypes::apply for the defaults
+  void setObjectType(SceneNode* node, const std::string& type);
+  //! a level node's object type; empty for none
+  std::string getObjectType(const SceneNode* node) const;
+  //! the level nodes of an object type, depth first
+  std::vector<SceneNode*> findObjects(const std::string& type) const;
+  //! the object types file (an asset, see ObjectTypes::load) that the level's objects are of; empty for none
+  const std::string& getTypesFile() const {return mTypesFile;}
+  void setTypesFile(const std::string& file) {mTypesFile = file;}
 
   //! loads a model file once (an asset); nullptr if it can't
   ModelFile* loadModelFile(const std::string& file, std::string* error = nullptr);
@@ -190,6 +242,7 @@ private:
   std::vector<std::pair<std::string, std::shared_ptr<MaterialTexture>>> mTextures;
   std::vector<std::string> mWarnings;
   std::string mScript;
+  std::string mTypesFile;
 };
 
 }
