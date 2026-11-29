@@ -1,0 +1,933 @@
+#include "level.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+
+#include "material.h"
+#include "../io/json.h"
+#include "../image/image.h"
+#include "../image/loader.h"
+#include "../math/ray.h"
+#include "../mesh/animation.h"
+#include "../mesh/model.h"
+#include "../mesh/modelfile.h"
+#include "../platform/assets.h"
+#include "../renderer/scenenode.h"
+
+using namespace CGE;
+
+namespace{
+
+const char* FORMAT = "CGE level";
+
+const char* TEXTURE_KINDS[] = {"baseColor", "metallicRoughness", "normal", "occlusion", "emissive"};
+const int NUM_TEXTURE_KINDS = 5;
+
+std::shared_ptr<MaterialTexture> getTexture(const Material& material, int kind){
+  switch (kind){
+    case 0: return material.getDiffuseTexture();
+    case 1: return material.getMetallicRoughnessTexture();
+    case 2: return material.getNormalTexture();
+    case 3: return material.getOcclusionTexture();
+    default: return material.getEmissiveTexture();
+  }
+}
+
+void setTexture(Material& material, int kind, const std::shared_ptr<MaterialTexture>& texture){
+  switch (kind){
+    case 0: material.setDiffuseTexture(texture); break;
+    case 1: material.setMetallicRoughnessTexture(texture); break;
+    case 2: material.setNormalTexture(texture); break;
+    case 3: material.setOcclusionTexture(texture); break;
+    default: material.setEmissiveTexture(texture); break;
+  }
+}
+
+std::string slashes(std::string path){
+  std::replace(path.begin(), path.end(), '\\', '/');
+  return path;
+}
+
+//! a transformation's number to 6 digits, so that reading and writing a file again keeps it as it is
+/*! (A pose made from a matrix differs from the one the matrix was made of
+    in the last bits.) */
+float tidy(float value){
+  if (std::fabs(value) < 1e-6f)
+    return 0;
+  char text[32];
+  snprintf(text, sizeof(text), "%.6g", value);
+  //the C locale's decimal separator may not be a point
+  JsonValue number;
+  for (char* c = text; *c; ++c){
+    if (*c == ',')
+      *c = '.';
+  }
+  JsonValue::parse(text, number);
+  return number.getFloat(value);
+}
+
+JsonValue vec3(const Vec3f& v){
+  JsonValue json = JsonValue::array();
+  json.append(tidy(v.x));
+  json.append(tidy(v.y));
+  json.append(tidy(v.z));
+  return json;
+}
+
+JsonValue color(const Color& c, bool alpha){
+  JsonValue json = JsonValue::array();
+  json.append(c.r);
+  json.append(c.g);
+  json.append(c.b);
+  if (alpha)
+    json.append(c.a);
+  return json;
+}
+
+Vec3f readVec3(const JsonValue& json, const Vec3f& def){
+  if (!json.isArray() || json.size() < 3)
+    return def;
+  return Vec3f(json[0].getFloat(def.x), json[1].getFloat(def.y), json[2].getFloat(def.z));
+}
+
+Color readColor(const JsonValue& json, const Color& def){
+  if (!json.isArray() || json.size() < 3)
+    return def;
+  return Color(json[0].getFloat(def.r), json[1].getFloat(def.g), json[2].getFloat(def.b), json[3].getFloat(def.a));
+}
+
+const char* lightType(Light::Type type){
+  switch (type){
+    case Light::Directional: return "directional";
+    case Light::Spot: return "spot";
+    default: return "point";
+  }
+}
+
+Light::Type readLightType(const std::string& name){
+  if (name == "directional")
+    return Light::Directional;
+  if (name == "spot")
+    return Light::Spot;
+  return Light::Point;
+}
+
+const char* alphaMode(Material::AlphaMode mode){
+  switch (mode){
+    case Material::AlphaMode::Opaque: return "opaque";
+    case Material::AlphaMode::Mask: return "mask";
+    case Material::AlphaMode::Blend: return "blend";
+    default: return "default";
+  }
+}
+
+Material::AlphaMode readAlphaMode(const std::string& name, Material::AlphaMode def){
+  if (name == "opaque")
+    return Material::AlphaMode::Opaque;
+  if (name == "mask")
+    return Material::AlphaMode::Mask;
+  if (name == "blend")
+    return Material::AlphaMode::Blend;
+  if (name == "default")
+    return Material::AlphaMode::Default;
+  return def;
+}
+
+//! the Model nodes at and below a node that aren't level nodes of their own (a model's nodes)
+template<typename F>
+void forModels(const Level& level, SceneNode* node, bool top, F f){
+  if (!top && level.isLevelNode(node))
+    return;
+  if (node->getType() == SceneNode::MESH)
+    f((Model*)node);
+  for (SceneNode* child : node->getChildren())
+    forModels(level, child, false, f);
+}
+
+}
+
+Level::Level(){
+}
+
+Level::~Level(){
+  clear();
+  //the scene's nodes refer to the model files' meshes: they go first
+  mScene.clear();
+}
+
+// --- the file ---
+
+bool Level::load(const std::string& path, std::string* error){
+  std::string text;
+  if (!Assets::loadText(path, text)){
+    if (error)
+      *error = "cannot read "+path;
+    return false;
+  }
+  JsonValue json;
+  std::string parseError;
+  if (!JsonValue::parse(text, json, &parseError)){
+    if (error)
+      *error = path+": "+parseError;
+    return false;
+  }
+  return fromJson(json, error);
+}
+
+bool Level::save(const std::string& path, std::string* error) const{
+  std::ofstream out(path.c_str(), std::ios::binary);
+  if (!out){
+    if (error)
+      *error = "cannot write "+path;
+    return false;
+  }
+  out << toJson().write(2);
+  out.close();
+  if (!out){
+    if (error)
+      *error = "cannot write "+path;
+    return false;
+  }
+  return true;
+}
+
+JsonValue Level::toJson() const{
+  JsonValue json = JsonValue::object();
+  json.set("format", FORMAT);
+  json.set("version", FILE_VERSION);
+  if (!mScript.empty())
+    json.set("script", mScript);
+  JsonValue& materials = json.set("materials", JsonValue::array());
+  for (const std::unique_ptr<Material>& material : mMaterials)
+    materials.append(materialToJson(*material, nullptr));
+  //the models' materials that the level changed
+  JsonValue& models = json.set("models", JsonValue::array());
+  for (const auto& entry : mModelFiles){
+    JsonValue changed = JsonValue::array();
+    std::vector<Material*> slots = getMaterialSlots(*entry.second);
+    for (size_t i = 0; i < slots.size(); ++i){
+      const Material* original = getOriginal(slots[i]);
+      if (!original)
+        continue;
+      JsonValue now = materialToJson(*slots[i], original);
+      if (now.write(0) == materialToJson(*original, original).write(0))
+        continue;
+      JsonValue slot = JsonValue::object();
+      slot.set("slot", (int)i);
+      for (const auto& member : now.getMembers())
+        slot.set(member.first, member.second);
+      changed.append(slot);
+    }
+    if (changed.size() == 0)
+      continue;
+    JsonValue model = JsonValue::object();
+    model.set("file", entry.first);
+    model.set("materials", changed);
+    models.append(model);
+  }
+  JsonValue& nodes = json.set("nodes", JsonValue::array());
+  for (SceneNode* node : getChildren(nullptr))
+    nodes.append(nodeToJson(node));
+  return json;
+}
+
+bool Level::fromJson(const JsonValue& json, std::string* error){
+  if (!json.isObject() || json["format"].getString() != FORMAT){
+    if (error)
+      *error = "not a level file";
+    return false;
+  }
+  if (json["version"].getInt() > FILE_VERSION){
+    if (error)
+      *error = "a level file of a newer version ("+std::to_string(json["version"].getInt())+")";
+    return false;
+  }
+  clear();
+  mWarnings.clear();
+  mScript = json["script"].getString();
+  //the level's materials first, so that the nodes find them; their names are unique
+  for (const JsonValue& entry : json["materials"].getElements()){
+    Material* material = addMaterial(entry["name"].getString());
+    std::string name = material->getName();
+    materialFromJson(*material, entry);
+    //the name stays the one addMaterial made unique
+    renameMaterial(material, name);
+  }
+  for (const JsonValue& entry : json["models"].getElements()){
+    std::string file = entry["file"].getString();
+    std::string loadError;
+    ModelFile* model = loadModelFile(file, &loadError);
+    if (!model){
+      mWarnings.push_back(loadError);
+      continue;
+    }
+    std::vector<Material*> slots = getMaterialSlots(*model);
+    for (const JsonValue& slot : entry["materials"].getElements()){
+      int index = slot["slot"].getInt(-1);
+      if (index < 0 || index >= (int)slots.size()){
+        mWarnings.push_back(file+" has no material "+std::to_string(index));
+        continue;
+      }
+      materialFromJson(*slots[index], slot);
+    }
+  }
+  for (const JsonValue& entry : json["nodes"].getElements())
+    nodeFromJson(entry, nullptr);
+  updateLights();
+  return true;
+}
+
+void Level::clear(){
+  for (SceneNode* node : getChildren(nullptr)){
+    forget(node);
+    mScene.removeNode(node);
+    delete node;
+  }
+  mInfos.clear();
+  mMaterials.clear();
+  mScript.clear();
+  //the models' materials as in their files
+  for (const auto& entry : mModelFiles){
+    for (Material* material : getMaterialSlots(*entry.second)){
+      const Material* original = getOriginal(material);
+      if (original)
+        *material = *original;
+    }
+  }
+}
+
+JsonValue Level::nodeToJson(const SceneNode* node) const{
+  const NodeInfo* info = getInfo(node);
+  JsonValue json = JsonValue::object();
+  json.set("name", node->getName());
+  switch (info->kind){
+    case NodeKind::Empty: json.set("type", "empty"); break;
+    case NodeKind::Model: json.set("type", "model"); json.set("model", info->model); break;
+    case NodeKind::Light: json.set("type", "light"); break;
+  }
+  NodePose pose = NodePose::fromMatrix(node->getTrafo());
+  json.set("translation", vec3(pose.translation));
+  //q and -q are the same rotation: the one with a positive w
+  Quaternion q = pose.rotation;
+  if (q.w < 0)
+    q = Quaternion(-q.x, -q.y, -q.z, -q.w);
+  JsonValue& rotation = json.set("rotation", JsonValue::array());
+  rotation.append(tidy(q.x));
+  rotation.append(tidy(q.y));
+  rotation.append(tidy(q.z));
+  rotation.append(tidy(q.w));
+  json.set("scale", vec3(pose.scale));
+  if (info->kind == NodeKind::Light && info->light){
+    const Light& light = *info->light;
+    JsonValue& desc = json.set("light", JsonValue::object());
+    desc.set("type", lightType(light.getType()));
+    desc.set("color", color(light.getColor(), false));
+    if (light.getType() != Light::Directional)
+      desc.set("attenuation", light.getAttenuation());
+    if (light.getType() == Light::Spot)
+      desc.set("cutoff", light.getCutoff());
+  }
+  if (!info->materials.empty()){
+    JsonValue& materials = json.set("materials", JsonValue::array());
+    for (const auto& entry : info->materials){
+      JsonValue slot = JsonValue::object();
+      slot.set("slot", entry.first);
+      slot.set("material", entry.second->getName());
+      materials.append(slot);
+    }
+  }
+  if (!info->properties.empty()){
+    JsonValue& properties = json.set("properties", JsonValue::object());
+    for (const auto& property : info->properties)
+      properties.set(property.first, property.second);
+  }
+  if (!info->script.empty())
+    json.set("script", info->script);
+  std::vector<SceneNode*> children = getChildren(node);
+  if (!children.empty()){
+    JsonValue& list = json.set("children", JsonValue::array());
+    for (SceneNode* child : children)
+      list.append(nodeToJson(child));
+  }
+  return json;
+}
+
+SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
+  std::string type = json["type"].getString();
+  std::string name = json["name"].getString();
+  SceneNode* node = nullptr;
+  if (type == "model"){
+    std::string error;
+    node = addModel(json["model"].getString(), parent, &error);
+    if (!node){
+      mWarnings.push_back(error);
+      //its children stay, below a plain node in its place
+      node = addEmpty(name, parent);
+    }
+  }
+  else if (type == "light"){
+    const JsonValue& desc = json["light"];
+    node = addLight(readLightType(desc["type"].getString()), parent);
+    Light* light = getInfo(node)->light;
+    light->setColor(readColor(desc["color"], light->getColor()));
+    light->setAttenuation(desc["attenuation"].getFloat(light->getAttenuation()));
+    light->setCutoff(desc["cutoff"].getFloat(light->getCutoff()));
+  }
+  else
+    node = addEmpty(name, parent);
+  node->setName(name);
+  NodePose pose;
+  pose.translation = readVec3(json["translation"], pose.translation);
+  const JsonValue& rotation = json["rotation"];
+  if (rotation.isArray() && rotation.size() == 4)
+    pose.rotation = Quaternion(rotation[0].getFloat(), rotation[1].getFloat(), rotation[2].getFloat(), rotation[3].getFloat()).normalized();
+  pose.scale = readVec3(json["scale"], pose.scale);
+  node->setTrafo(pose.toMatrix());
+  for (const JsonValue& slot : json["materials"].getElements()){
+    Material* material = findMaterial(slot["material"].getString());
+    if (!material){
+      mWarnings.push_back(name+": the level has no material "+slot["material"].getString());
+      continue;
+    }
+    assignMaterial(node, slot["slot"].getInt(-1), material);
+  }
+  for (const auto& property : json["properties"].getMembers()){
+    //numbers and the like as their text
+    std::string value = property.second.isString() ? property.second.getString() : property.second.write(0);
+    setProperty(node, property.first, value);
+  }
+  getInfo(node)->script = json["script"].getString();
+  for (const JsonValue& child : json["children"].getElements())
+    nodeFromJson(child, node);
+  return node;
+}
+
+// --- nodes ---
+
+void Level::addInfo(SceneNode* node, const NodeInfo& info){
+  mInfos[node] = info;
+}
+
+SceneNode* Level::addModel(const std::string& file, SceneNode* parent, std::string* error){
+  if (parent && !isLevelNode(parent))
+    parent = nullptr;
+  ModelFile* model = loadModelFile(file, error);
+  if (!model)
+    return nullptr;
+  SceneNode* node = model->getRoot()->clone();
+  std::string name = slashes(file);
+  name = name.substr(name.find_last_of('/')+1);
+  name = name.substr(0, name.find_last_of('.'));
+  node->setName(name);
+  NodeInfo info;
+  info.kind = NodeKind::Model;
+  info.model = slashes(file);
+  addInfo(node, info);
+  if (parent)
+    parent->addChild(node);
+  else
+    mScene.addNode(node);
+  return node;
+}
+
+SceneNode* Level::addEmpty(const std::string& name, SceneNode* parent){
+  if (parent && !isLevelNode(parent))
+    parent = nullptr;
+  SceneNode* node = new SceneNode(SceneNode::GROUP);
+  node->setName(name);
+  addInfo(node, NodeInfo());
+  if (parent)
+    parent->addChild(node);
+  else
+    mScene.addNode(node);
+  return node;
+}
+
+SceneNode* Level::addLight(Light::Type type, SceneNode* parent){
+  SceneNode* node = addEmpty(type == Light::Directional ? "Sun" : type == Light::Spot ? "Spot light" : "Light", parent);
+  NodeInfo& info = mInfos[node];
+  info.kind = NodeKind::Light;
+  info.light = new Light(type, Vec3f());
+  //a point light reaches about 20 units (a 1/(1+a*d*d) falloff to a twentieth)
+  info.light->setAttenuation(type == Light::Directional ? 0.0f : 0.05f);
+  info.light->setCutoff(30);
+  mScene.addLight(info.light);
+  updateLights();
+  return node;
+}
+
+void Level::copyInfos(const SceneNode* original, SceneNode* copy){
+  const NodeInfo* info = getInfo(original);
+  if (!info)
+    return;
+  NodeInfo copied = *info;
+  if (info->light){
+    copied.light = new Light(*info->light);
+    mScene.addLight(copied.light);
+  }
+  addInfo(copy, copied);
+  //the children were copied in their order
+  const std::vector<SceneNode*>& from = original->getChildren();
+  const std::vector<SceneNode*>& to = copy->getChildren();
+  for (size_t i = 0; i < from.size() && i < to.size(); ++i)
+    copyInfos(from[i], to[i]);
+}
+
+SceneNode* Level::duplicate(SceneNode* node){
+  if (!isLevelNode(node))
+    return nullptr;
+  SceneNode* copy = node->clone();
+  copy->setName(node->getName());
+  copyInfos(node, copy);
+  //right after the original
+  SceneNode* parent = node->getParent();
+  SceneNode* next = nullptr;
+  std::vector<SceneNode*> siblings = getChildren(parent);
+  auto found = std::find(siblings.begin(), siblings.end(), node);
+  if (found != siblings.end() && found+1 != siblings.end())
+    next = *(found+1);
+  if (parent)
+    parent->insertChild(copy, next);
+  else
+    mScene.insertNode(copy, next);
+  updateLights();
+  return copy;
+}
+
+void Level::forget(SceneNode* node){
+  auto found = mInfos.find(node);
+  if (found == mInfos.end())
+    return;
+  if (found->second.light){
+    std::vector<Light*>& lights = mScene.getLights();
+    lights.erase(std::remove(lights.begin(), lights.end(), found->second.light), lights.end());
+    delete found->second.light;
+  }
+  mInfos.erase(found);
+  for (SceneNode* child : node->getChildren())
+    forget(child);
+}
+
+void Level::remove(SceneNode* node){
+  if (!isLevelNode(node))
+    return;
+  forget(node);
+  if (node->getParent())
+    node->getParent()->removeChild(node);
+  else
+    mScene.removeNode(node);
+  delete node;
+}
+
+bool Level::setParent(SceneNode* node, SceneNode* parent){
+  if (!isLevelNode(node) || (parent && !isLevelNode(parent)))
+    return false;
+  for (SceneNode* p = parent; p; p = p->getParent()){
+    if (p == node)
+      return false;
+  }
+  if (node->getParent() == parent)
+    return true;
+  //it stays where it is
+  Matrix world = node->getWorldTrafo();
+  Matrix parentWorld = parent ? parent->getWorldTrafo() : Matrix(Matrix::Identity);
+  if (node->getParent())
+    node->getParent()->removeChild(node);
+  else
+    mScene.removeNode(node);
+  if (parent)
+    parent->addChild(node);
+  else
+    mScene.addNode(node);
+  node->setTrafo(parentWorld.inverse()*world);
+  return true;
+}
+
+bool Level::moveBefore(SceneNode* node, SceneNode* sibling){
+  if (!isLevelNode(node) || node == sibling)
+    return false;
+  if (sibling && sibling->getParent() != node->getParent())
+    return false;
+  SceneNode* parent = node->getParent();
+  if (parent){
+    parent->removeChild(node);
+    parent->insertChild(node, sibling);
+  }
+  else{
+    mScene.removeNode(node);
+    mScene.insertNode(node, sibling);
+  }
+  return true;
+}
+
+Level::NodeInfo* Level::getInfo(const SceneNode* node){
+  auto found = mInfos.find(node);
+  return found == mInfos.end() ? nullptr : &found->second;
+}
+
+const Level::NodeInfo* Level::getInfo(const SceneNode* node) const{
+  auto found = mInfos.find(node);
+  return found == mInfos.end() ? nullptr : &found->second;
+}
+
+std::vector<SceneNode*> Level::getChildren(const SceneNode* node) const{
+  std::vector<SceneNode*> children;
+  if (node){
+    for (SceneNode* child : node->getChildren()){
+      if (isLevelNode(child))
+        children.push_back(child);
+    }
+  }
+  else{
+    for (SceneNode* child : mScene.getNodes()){
+      if (isLevelNode(child))
+        children.push_back(child);
+    }
+  }
+  return children;
+}
+
+SceneNode* Level::pick(const Ray& ray) const{
+  SceneNode* node = mScene.pickNodeModel(ray);
+  while (node && !isLevelNode(node))
+    node = node->getParent();
+  return node;
+}
+
+void Level::updateLights(){
+  for (const auto& entry : mInfos){
+    Light* light = entry.second.light;
+    if (!light)
+      continue;
+    Matrix world = entry.first->getWorldTrafo();
+    Vec3f position = world.getTranslation();
+    Vec4f back = world*Vec4f(0, 0, 1, 0);
+    Vec3f toLight = Vec3f(back.x, back.y, back.z);
+    if (toLight.length() > 0)
+      toLight = toLight.normalized();
+    else
+      toLight = Vec3f(0, 0, 1);
+    if (light->getType() == Light::Directional)
+      light->setPosition(Vec4f(toLight.x, toLight.y, toLight.z, 0));
+    else
+      light->setPosition(Vec4f(position.x, position.y, position.z, 1));
+    light->setDirection(toLight*-1);
+  }
+}
+
+std::string Level::getProperty(const SceneNode* node, const std::string& key, const std::string& def) const{
+  const NodeInfo* info = getInfo(node);
+  if (info){
+    for (const auto& property : info->properties){
+      if (property.first == key)
+        return property.second;
+    }
+  }
+  return def;
+}
+
+void Level::setProperty(SceneNode* node, const std::string& key, const std::string& value){
+  NodeInfo* info = getInfo(node);
+  if (!info)
+    return;
+  for (auto& property : info->properties){
+    if (property.first == key){
+      property.second = value;
+      return;
+    }
+  }
+  info->properties.emplace_back(key, value);
+}
+
+SceneNode* Level::findNode(const std::string& name) const{
+  std::vector<SceneNode*> open = getChildren(nullptr);
+  //depth first, in their order
+  std::reverse(open.begin(), open.end());
+  while (!open.empty()){
+    SceneNode* node = open.back();
+    open.pop_back();
+    if (node->getName() == name)
+      return node;
+    std::vector<SceneNode*> children = getChildren(node);
+    open.insert(open.end(), children.rbegin(), children.rend());
+  }
+  return nullptr;
+}
+
+// --- models ---
+
+ModelFile* Level::loadModelFile(const std::string& file, std::string* error){
+  std::string name = slashes(file);
+  auto found = mModelFiles.find(name);
+  if (found != mModelFiles.end())
+    return found->second.get();
+  std::string loadError;
+  std::unique_ptr<ModelFile> model = ModelFile::load(name, &loadError);
+  if (!model){
+    if (error)
+      *error = "cannot load "+name+": "+loadError;
+    return nullptr;
+  }
+  //the materials as in the file, and their textures under their names
+  std::vector<Material*> slots = getMaterialSlots(*model);
+  for (size_t i = 0; i < slots.size(); ++i){
+    mOriginals[slots[i]].reset(new Material(*slots[i]));
+    for (int kind = 0; kind < NUM_TEXTURE_KINDS; ++kind){
+      std::shared_ptr<MaterialTexture> texture = getTexture(*slots[i], kind);
+      if (texture && getTextureName(texture.get()).empty())
+        mTextures.emplace_back(name+"#"+std::to_string(i)+"."+TEXTURE_KINDS[kind], texture);
+    }
+  }
+  ModelFile* result = model.get();
+  mModelFiles[name] = std::move(model);
+  return result;
+}
+
+ModelFile* Level::getModelFile(const SceneNode* node) const{
+  const NodeInfo* info = getInfo(node);
+  if (!info || info->kind != NodeKind::Model)
+    return nullptr;
+  auto found = mModelFiles.find(info->model);
+  return found == mModelFiles.end() ? nullptr : found->second.get();
+}
+
+std::vector<Material*> Level::getMaterialSlots(const ModelFile& file){
+  std::vector<Material*> slots;
+  for (const std::unique_ptr<Mesh>& mesh : file.getMeshes()){
+    for (Material* material : mesh->getMaterials()){
+      if (material && std::find(slots.begin(), slots.end(), material) == slots.end())
+        slots.push_back(material);
+    }
+  }
+  return slots;
+}
+
+const Material* Level::getOriginal(const Material* material) const{
+  auto found = mOriginals.find(material);
+  return found == mOriginals.end() ? nullptr : found->second.get();
+}
+
+// --- materials ---
+
+Material* Level::addMaterial(const std::string& name, const Material* copyOf){
+  Material* material = copyOf ? new Material(*copyOf) : new Material(name);
+  if (!copyOf)
+    material->setShading(Material::Shading::MetallicRoughness);
+  mMaterials.emplace_back(material);
+  renameMaterial(material, name);
+  return material;
+}
+
+std::string Level::renameMaterial(Material* material, const std::string& name){
+  std::string base = name.empty() ? "Material" : name;
+  std::string unique = base;
+  for (int n = 2; ; ++n){
+    Material* other = findMaterial(unique);
+    if (!other || other == material)
+      break;
+    unique = base+" "+std::to_string(n);
+  }
+  material->setName(unique);
+  return unique;
+}
+
+void Level::removeMaterial(Material* material){
+  for (auto& entry : mInfos){
+    NodeInfo& info = entry.second;
+    for (auto it = info.materials.begin(); it != info.materials.end();){
+      if (it->second == material){
+        int slot = it->first;
+        ++it;
+        assignMaterial(const_cast<SceneNode*>(entry.first), slot, nullptr);
+      }
+      else
+        ++it;
+    }
+  }
+  mMaterials.erase(std::remove_if(mMaterials.begin(), mMaterials.end(),
+    [material](const std::unique_ptr<Material>& m){return m.get() == material;}), mMaterials.end());
+}
+
+Material* Level::findMaterial(const std::string& name) const{
+  for (const std::unique_ptr<Material>& material : mMaterials){
+    if (material->getName() == name)
+      return material.get();
+  }
+  return nullptr;
+}
+
+void Level::applyMaterials(SceneNode* node, const NodeInfo& info){
+  ModelFile* file = getModelFile(node);
+  if (!file)
+    return;
+  std::vector<Material*> slots = getMaterialSlots(*file);
+  forModels(*this, node, true, [&](Model* model){
+    if (!model->getMesh())
+      return;
+    const std::vector<Material*>& own = model->getMesh()->getMaterials();
+    for (size_t i = 0; i < own.size(); ++i){
+      Material* replacement = nullptr;
+      auto slot = std::find(slots.begin(), slots.end(), own[i]);
+      if (slot != slots.end()){
+        auto assigned = info.materials.find((int)(slot-slots.begin()));
+        if (assigned != info.materials.end())
+          replacement = assigned->second;
+      }
+      model->setMaterial((int)i, replacement);
+    }
+  });
+}
+
+void Level::assignMaterial(SceneNode* node, int slot, Material* material){
+  NodeInfo* info = getInfo(node);
+  ModelFile* file = getModelFile(node);
+  if (!info || !file || slot < 0 || slot >= (int)getMaterialSlots(*file).size())
+    return;
+  if (material)
+    info->materials[slot] = material;
+  else
+    info->materials.erase(slot);
+  applyMaterials(node, *info);
+}
+
+Material* Level::getMaterial(const SceneNode* node, int slot) const{
+  const NodeInfo* info = getInfo(node);
+  ModelFile* file = getModelFile(node);
+  if (!info || !file)
+    return nullptr;
+  std::vector<Material*> slots = getMaterialSlots(*file);
+  if (slot < 0 || slot >= (int)slots.size())
+    return nullptr;
+  auto assigned = info->materials.find(slot);
+  return assigned != info->materials.end() ? assigned->second : slots[slot];
+}
+
+// --- textures ---
+
+std::shared_ptr<MaterialTexture> Level::loadTexture(const std::string& file, std::string* error){
+  std::string name = slashes(file);
+  for (const auto& entry : mTextures){
+    if (entry.first == name)
+      return entry.second;
+  }
+  //a model's texture: loading the model registers it
+  size_t hash = name.find('#');
+  if (hash != std::string::npos){
+    if (!loadModelFile(name.substr(0, hash), error))
+      return nullptr;
+    for (const auto& entry : mTextures){
+      if (entry.first == name)
+        return entry.second;
+    }
+    if (error)
+      *error = name.substr(0, hash)+" has no texture "+name.substr(hash+1);
+    return nullptr;
+  }
+  std::unique_ptr<Image> image(ImageLoader::load(name.c_str()));
+  if (!image){
+    if (error)
+      *error = "cannot load the image "+name;
+    return nullptr;
+  }
+  std::shared_ptr<MaterialTexture> texture = std::make_shared<MaterialTexture>(std::move(image), name);
+  mTextures.emplace_back(name, texture);
+  return texture;
+}
+
+std::string Level::getTextureName(const MaterialTexture* texture) const{
+  for (const auto& entry : mTextures){
+    if (entry.second.get() == texture)
+      return entry.first;
+  }
+  return "";
+}
+
+JsonValue Level::materialToJson(const Material& material, const Material* base) const{
+  JsonValue json = JsonValue::object();
+  json.set("name", material.getName());
+  bool pbr = material.isMetallicRoughness();
+  json.set("shading", pbr ? "metallicRoughness" : "phong");
+  Color diffuse = material.getDiffuse();
+  diffuse.a = material.getOpacity();
+  json.set(pbr ? "baseColor" : "diffuse", color(diffuse, true));
+  if (pbr){
+    json.set("metallic", material.getMetallic());
+    json.set("roughness", material.getRoughness());
+    json.set("emissive", color(material.getEmissive(), false));
+    json.set("emissiveStrength", material.getEmissiveStrength());
+    json.set("normalScale", material.getNormalScale());
+    json.set("occlusionStrength", material.getOcclusionStrength());
+  }
+  else{
+    json.set("ambient", color(material.getAmbient(), false));
+    json.set("specular", color(material.getSpecular(), false));
+    json.set("shininess", material.getPower());
+  }
+  json.set("alphaMode", alphaMode(material.getAlphaMode()));
+  if (material.getAlphaMode() == Material::AlphaMode::Mask)
+    json.set("alphaCutoff", material.getAlphaCutoff());
+  json.set("doubleSided", material.isDoubleSided());
+  JsonValue textures = JsonValue::object();
+  for (int kind = 0; kind < NUM_TEXTURE_KINDS; ++kind){
+    std::shared_ptr<MaterialTexture> texture = getTexture(material, kind);
+    if (base && texture == getTexture(*base, kind))
+      continue;
+    if (!texture){
+      //taken away: none
+      if (base)
+        textures.set(TEXTURE_KINDS[kind], "");
+      continue;
+    }
+    std::string name = getTextureName(texture.get());
+    if (!name.empty())
+      textures.set(TEXTURE_KINDS[kind], name);
+  }
+  if (textures.size() > 0)
+    json.set("textures", textures);
+  return json;
+}
+
+void Level::materialFromJson(Material& material, const JsonValue& json){
+  if (json.has("shading"))
+    material.setShading(json["shading"].getString() == "phong" ? Material::Shading::Phong : Material::Shading::MetallicRoughness);
+  const JsonValue& diffuse = json.has("baseColor") ? json["baseColor"] : json["diffuse"];
+  if (diffuse.isArray()){
+    Color c = material.getDiffuse();
+    c.a = material.getOpacity();
+    c = readColor(diffuse, c);
+    material.setOpacity(c.a);
+    c.a = 1;
+    material.setDiffuse(c);
+  }
+  material.setMetallic(json["metallic"].getFloat(material.getMetallic()));
+  material.setRoughness(json["roughness"].getFloat(material.getRoughness()));
+  material.setEmissive(readColor(json["emissive"], material.getEmissive()));
+  material.setEmissiveStrength(json["emissiveStrength"].getFloat(material.getEmissiveStrength()));
+  material.setNormalScale(json["normalScale"].getFloat(material.getNormalScale()));
+  material.setOcclusionStrength(json["occlusionStrength"].getFloat(material.getOcclusionStrength()));
+  material.setAmbient(readColor(json["ambient"], material.getAmbient()));
+  material.setSpecular(readColor(json["specular"], material.getSpecular()));
+  material.setPower(json["shininess"].getFloat(material.getPower()));
+  if (json.has("alphaMode"))
+    material.setAlphaMode(readAlphaMode(json["alphaMode"].getString(), material.getAlphaMode()));
+  material.setAlphaCutoff(json["alphaCutoff"].getFloat(material.getAlphaCutoff()));
+  material.setDoubleSided(json["doubleSided"].getBool(material.isDoubleSided()));
+  const JsonValue& textures = json["textures"];
+  for (int kind = 0; kind < NUM_TEXTURE_KINDS; ++kind){
+    if (!textures.has(TEXTURE_KINDS[kind]))
+      continue;
+    std::string name = textures[TEXTURE_KINDS[kind]].getString();
+    if (name.empty()){
+      setTexture(material, kind, nullptr);
+      continue;
+    }
+    std::string error;
+    std::shared_ptr<MaterialTexture> texture = loadTexture(name, &error);
+    if (!texture)
+      mWarnings.push_back(material.getName()+": "+error);
+    else
+      setTexture(material, kind, texture);
+  }
+}

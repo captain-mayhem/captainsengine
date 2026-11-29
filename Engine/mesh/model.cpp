@@ -39,7 +39,7 @@ Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr){
 }
 
 //! Copy constructor
-Model::Model(const Model& m) : SceneNode(m), mSkin(m.mSkin), mJoints(m.mJoints){
+Model::Model(const Model& m) : SceneNode(m), mSkin(m.mSkin), mJoints(m.mJoints), mMaterials(m.mMaterials){
   //trafo_ = m.trafo_;
   mesh_ = m.mesh_;
   boundingObj_ = m.boundingObj_ ? m.boundingObj_->copy() : nullptr;
@@ -126,15 +126,38 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   bool skinned = computeJointMatrices(joints);
   if (skinned)
     ctx.setJointMatrices(joints.data(), (int)joints.size());
+  const std::vector<Material*>* materials = mMaterials.empty() ? nullptr : &mMaterials;
   if (deviceTextures_[0]){
     Gfx::Texture* texture = ctx.getTexture();
     Gfx::Sampler* sampler = ctx.getSampler();
     ctx.setTexture(deviceTextures_[0]);
-    mesh_->draw(ctx, part);
+    mesh_->draw(ctx, part, materials);
     ctx.setTexture(texture, sampler);
   }
   else
-    mesh_->draw(ctx, part);
+    mesh_->draw(ctx, part, materials);
   if (skinned)
     ctx.setJointMatrices(nullptr, 0);
+}
+
+void Model::setMaterial(int index, Material* material){
+  if (index < 0)
+    return;
+  if (index >= (int)mMaterials.size()){
+    if (!material)
+      return;
+    mMaterials.resize(index+1, nullptr);
+  }
+  mMaterials[index] = material;
+  //none left: the mesh's materials, as without
+  while (!mMaterials.empty() && !mMaterials.back())
+    mMaterials.pop_back();
+}
+
+Material* Model::getMaterial(int index) const{
+  if (index >= 0 && index < (int)mMaterials.size() && mMaterials[index])
+    return mMaterials[index];
+  if (!mesh_ || index < 0 || index >= (int)mesh_->getMaterials().size())
+    return nullptr;
+  return mesh_->getMaterials()[index];
 }

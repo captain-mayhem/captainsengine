@@ -22,6 +22,7 @@
 #include "../math/ray.h"
 #include "../system/file.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <iostream>
@@ -112,8 +113,10 @@ void Mesh::addSkinWeights(const float joints[4], const float weights[4]){
   mWeights.push_back(Vec4f(weights[0], weights[1], weights[2], weights[3]));
 }
 
-int Mesh::addMaterial(Material* material){
+int Mesh::addMaterial(Material* material, bool owned){
   mMaterials.push_back(material);
+  if (!owned)
+    mSharedMaterials.push_back(material);
   return (int)mMaterials.size()-1;
 }
 
@@ -525,19 +528,19 @@ bool Mesh::createDeviceResources(Gfx::RenderDevice& device, const std::vector<fl
   mLayout = meshLayout(numTexCoords_ > 0, !mColors.empty(), !mJoints.empty());
   //the materials' textures, each file once
   mMaterialTextures.assign(mMaterials.size(), nullptr);
-  mPbrTextures.assign(mMaterials.size(), {nullptr, nullptr, nullptr, nullptr});
   mDeviceTextures.clear();
   std::map<std::string, Gfx::Texture*> loaded;
   for (unsigned i = 0; i < mMaterials.size(); ++i){
     Material* mat = mMaterials[i];
     if (!mat)
       continue;
+    //the textures in memory are made now, not at the first draw
     if (mat->isMetallicRoughness()){
       const std::shared_ptr<MaterialTexture>* textures[4] = {&mat->getMetallicRoughnessTexture(), &mat->getNormalTexture(),
         &mat->getOcclusionTexture(), &mat->getEmissiveTexture()};
       for (int t = 0; t < 4; ++t){
         if (*textures[t])
-          mPbrTextures[i][t] = (*textures[t])->getTexture(device);
+          (*textures[t])->getTexture(device);
       }
     }
     //an image in memory, shared with other meshes
@@ -562,7 +565,7 @@ bool Mesh::createDeviceResources(Gfx::RenderDevice& device, const std::vector<fl
   return mVertices && mIndices;
 }
 
-void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part){
+void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part, const std::vector<Material*>* materials){
   //a mesh that isn't built gets its buffers when it's first drawn
   if (!mDeviceTried && !mSubmeshes.empty())
     buildBuffers(ctx.getDevice());
@@ -574,8 +577,17 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part){
   Gfx::CullMode cull = ctx.getCull();
   //without joint matrices, a skinned mesh is drawn in its bind pose
   bool skinned = !mJoints.empty() && ctx.getNumJoints() > 0;
+  Gfx::RenderDevice& device = ctx.getDevice();
+  //a material's texture: its image in memory (looked up each time, so a changed texture shows),
+  //else the texture file the mesh loaded for its own material
+  auto textureOf = [&](const std::shared_ptr<MaterialTexture>& image, Gfx::Texture* loaded){
+    return image ? image->getTexture(device) : loaded;
+  };
   for (const SubMesh& msh : mDrawList){
-    Material* mat = mMaterials[msh.material];
+    Material* own = mMaterials[msh.material];
+    Material* mat = own;
+    if (materials && msh.material < (int)materials->size() && (*materials)[msh.material])
+      mat = (*materials)[msh.material];
     //no material is assumed opaque
     bool transparent = mat && mat->isTransparent();
     if ((transparent && part == DRAW_OPAQUE) || (!transparent && part == DRAW_TRANSPARENT))
@@ -583,10 +595,12 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part){
     bool pbr = mat && mat->isMetallicRoughness();
     if (mat){
       ctx.setMaterial(*mat);
-      ctx.setTexture(msh.material < (int)mMaterialTextures.size() ? mMaterialTextures[msh.material] : nullptr);
-      if (pbr && msh.material < (int)mPbrTextures.size()){
-        const std::array<Gfx::Texture*, 4>& t = mPbrTextures[msh.material];
-        ctx.setMaterialTextures(t[0], t[1], t[2], t[3]);
+      //the texture files are loaded for the mesh's own materials only
+      bool loaded = mat == own && msh.material < (int)mMaterialTextures.size();
+      ctx.setTexture(textureOf(mat->getDiffuseTexture(), loaded ? mMaterialTextures[msh.material] : nullptr));
+      if (pbr){
+        ctx.setMaterialTextures(textureOf(mat->getMetallicRoughnessTexture(), nullptr), textureOf(mat->getNormalTexture(), nullptr),
+          textureOf(mat->getOcclusionTexture(), nullptr), textureOf(mat->getEmissiveTexture(), nullptr));
       }
       else
         ctx.setMaterialTextures(nullptr, nullptr, nullptr, nullptr);
@@ -712,7 +726,6 @@ void Mesh::clear(){
   mIndices.reset();
   mLayout = Gfx::VertexLayout();
   mMaterialTextures.clear();
-  mPbrTextures.clear();
   mDeviceTextures.clear();
   mDeviceTried = false;
   min_ = Vector3D(FLT_MAX,FLT_MAX,FLT_MAX);
@@ -720,9 +733,11 @@ void Mesh::clear(){
   center_ = Vector3D();
   mComputeEdges = true;
   for (unsigned i = 0; i < mMaterials.size(); ++i){
-    delete mMaterials[i];
+    if (std::find(mSharedMaterials.begin(), mSharedMaterials.end(), mMaterials[i]) == mSharedMaterials.end())
+      delete mMaterials[i];
   }
   mMaterials.clear();
+  mSharedMaterials.clear();
   mSubmeshes.clear();
   mDrawList.clear();
 }

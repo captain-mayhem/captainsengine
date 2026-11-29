@@ -1,0 +1,285 @@
+// Level: levels of model copies, lights and plain nodes, kept as JSON (the editor's files)
+
+#include <cstdio>
+#include <fstream>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include <io/json.h>
+#include <math/ray.h>
+#include <mesh/animation.h>
+#include <mesh/model.h>
+#include <mesh/modelfile.h>
+#include <renderer/level.h>
+#include <renderer/material.h>
+#include <renderer/scenenode.h>
+
+#include "testenv.h"
+
+using namespace CGE;
+
+namespace{
+
+//! the Model nodes at and below a node
+void collectModels(SceneNode* node, std::vector<Model*>& models){
+  if (node->getType() == SceneNode::MESH)
+    models.push_back((Model*)node);
+  for (SceneNode* child : node->getChildren())
+    collectModels(child, models);
+}
+
+void expectNear(const Vec3f& a, const Vec3f& b){
+  EXPECT_NEAR(a.x, b.x, 1e-4f);
+  EXPECT_NEAR(a.y, b.y, 1e-4f);
+  EXPECT_NEAR(a.z, b.z, 1e-4f);
+}
+
+std::string tempFile(const std::string& name){
+  return testing::TempDir()+name;
+}
+
+}
+
+TEST(Level, KeepsItsNodesThroughAFile){
+  Level level;
+  SceneNode* group = level.addEmpty("Room");
+  group->setTrafo(Matrix(Matrix::Translation, Vec3f(10, 0, 0)));
+  std::string error;
+  SceneNode* model = level.addModel("gltf/parts.gltf", group, &error);
+  ASSERT_TRUE(model) << error;
+  EXPECT_EQ(model->getName(), "parts");
+  NodePose pose;
+  pose.translation = Vec3f(1, 2, 3);
+  pose.rotation = Quaternion::fromAxisAngle(0, 1, 0, 0.5f);
+  pose.scale = Vec3f(2, 2, 2);
+  model->setTrafo(pose.toMatrix());
+  level.setProperty(model, "kind", "door");
+  level.setProperty(model, "locked", "yes");
+  level.getInfo(model)->script = "function onUse(node)\n  open(node)\nend\n";
+  level.setScript("print(\"level loaded\")");
+  SceneNode* lamp = level.addLight(Light::Point);
+  level.getInfo(lamp)->light->setColor(Color(1, 0.5f, 0, 1));
+  lamp->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 4, 0)));
+  SceneNode* sun = level.addLight(Light::Directional);
+  //turned to shine straight down
+  sun->setTrafo(Matrix(Quaternion::fromAxisAngle(1, 0, 0, -1.5707963f)));
+  level.updateLights();
+  ASSERT_EQ(level.getScene().getLights().size(), 2u);
+  //a light at its node; a directional one towards the light, shining along -z
+  Vec4f lampPos = level.getInfo(lamp)->light->getPosition();
+  expectNear(Vec3f(lampPos.x, lampPos.y, lampPos.z), Vec3f(0, 4, 0));
+  EXPECT_EQ(lampPos.w, 1);
+  Vec4f sunPos = level.getInfo(sun)->light->getPosition();
+  expectNear(Vec3f(sunPos.x, sunPos.y, sunPos.z), Vec3f(0, 1, 0));
+  EXPECT_EQ(sunPos.w, 0);
+
+  std::string file = tempFile("level_nodes.json");
+  ASSERT_TRUE(level.save(file, &error)) << error;
+  std::string written = level.toJson().write(2);
+
+  Level loaded;
+  //an asset path: the file is outside the assets, so it's read as an absolute path
+  ASSERT_TRUE(loaded.load(file, &error)) << error;
+  EXPECT_TRUE(loaded.getWarnings().empty());
+  EXPECT_EQ(loaded.toJson().write(2), written);
+  std::vector<SceneNode*> top = loaded.getChildren(nullptr);
+  ASSERT_EQ(top.size(), 3u);
+  EXPECT_EQ(top[0]->getName(), "Room");
+  EXPECT_EQ(loaded.getInfo(top[0])->kind, Level::NodeKind::Empty);
+  std::vector<SceneNode*> inRoom = loaded.getChildren(top[0]);
+  ASSERT_EQ(inRoom.size(), 1u);
+  SceneNode* copy = inRoom[0];
+  EXPECT_EQ(loaded.getInfo(copy)->kind, Level::NodeKind::Model);
+  EXPECT_EQ(loaded.getInfo(copy)->model, "gltf/parts.gltf");
+  //the model's own nodes came along, and aren't level nodes
+  EXPECT_TRUE(copy->findNode("socket_left"));
+  EXPECT_FALSE(loaded.isLevelNode(copy->findNode("socket_left")));
+  EXPECT_EQ(loaded.getChildren(copy).size(), 0u);
+  NodePose back = NodePose::fromMatrix(copy->getTrafo());
+  expectNear(back.translation, pose.translation);
+  expectNear(back.scale, pose.scale);
+  EXPECT_NEAR(back.rotation.dot(pose.rotation), 1, 1e-5f);
+  EXPECT_EQ(loaded.getProperty(copy, "kind"), "door");
+  EXPECT_EQ(loaded.getProperty(copy, "missing", "-"), "-");
+  EXPECT_EQ(loaded.getInfo(copy)->properties[1].first, "locked");
+  EXPECT_EQ(loaded.findNode("parts"), copy);
+  EXPECT_EQ(loaded.getInfo(copy)->script, "function onUse(node)\n  open(node)\nend\n");
+  EXPECT_EQ(loaded.getScript(), "print(\"level loaded\")");
+  const Light* light = loaded.getInfo(top[1])->light;
+  ASSERT_TRUE(light);
+  EXPECT_EQ(light->getType(), Light::Point);
+  EXPECT_FLOAT_EQ(light->getColor().g, 0.5f);
+  EXPECT_EQ(loaded.getInfo(top[2])->light->getType(), Light::Directional);
+  Vec4f loadedSun = loaded.getInfo(top[2])->light->getPosition();
+  expectNear(Vec3f(loadedSun.x, loadedSun.y, loadedSun.z), Vec3f(0, 1, 0));
+  std::remove(file.c_str());
+}
+
+TEST(Level, MovesDuplicatesAndRemovesNodes){
+  Level level;
+  SceneNode* a = level.addEmpty("a");
+  SceneNode* b = level.addEmpty("b");
+  a->setTrafo(Matrix(Matrix::Translation, Vec3f(5, 0, 0)));
+  b->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 1, 0)));
+  //it stays where it is in the world
+  ASSERT_TRUE(level.setParent(b, a));
+  expectNear(b->getWorldTrafo().getTranslation(), Vec3f(0, 1, 0));
+  expectNear(b->getTrafo().getTranslation(), Vec3f(-5, 1, 0));
+  //not below itself
+  EXPECT_FALSE(level.setParent(a, b));
+  SceneNode* lamp = level.addLight(Light::Spot, b);
+  ASSERT_EQ(level.getScene().getLights().size(), 1u);
+  //a copy with its level nodes and its own light, right after it
+  SceneNode* c = level.addEmpty("c");
+  SceneNode* copy = level.duplicate(a);
+  ASSERT_TRUE(copy);
+  std::vector<SceneNode*> top = level.getChildren(nullptr);
+  ASSERT_EQ(top.size(), 3u);
+  EXPECT_EQ(top[1], copy);
+  EXPECT_EQ(top[2], c);
+  ASSERT_EQ(level.getChildren(copy).size(), 1u);
+  SceneNode* copiedB = level.getChildren(copy)[0];
+  ASSERT_EQ(level.getChildren(copiedB).size(), 1u);
+  SceneNode* copiedLamp = level.getChildren(copiedB)[0];
+  EXPECT_NE(level.getInfo(copiedLamp)->light, level.getInfo(lamp)->light);
+  EXPECT_EQ(level.getScene().getLights().size(), 2u);
+  EXPECT_TRUE(level.moveBefore(c, a));
+  EXPECT_EQ(level.getChildren(nullptr)[0], c);
+  //removing takes the light along
+  level.remove(copy);
+  EXPECT_EQ(level.getChildren(nullptr).size(), 2u);
+  EXPECT_EQ(level.getScene().getLights().size(), 1u);
+  EXPECT_FALSE(level.isLevelNode(copiedLamp));
+  level.clear();
+  EXPECT_TRUE(level.getChildren(nullptr).empty());
+  EXPECT_TRUE(level.getScene().getLights().empty());
+  EXPECT_TRUE(level.getScene().getNodes().empty());
+}
+
+TEST(Level, MaterialsOfTheLevelAndOfTheModels){
+  Level level;
+  std::string error;
+  SceneNode* first = level.addModel("gltf/parts.gltf", nullptr, &error);
+  ASSERT_TRUE(first) << error;
+  SceneNode* second = level.addModel("gltf/parts.gltf");
+  ModelFile* file = level.getModelFile(first);
+  ASSERT_TRUE(file);
+  std::vector<Material*> slots = Level::getMaterialSlots(*file);
+  //the two meshes without a material share glTF's default one
+  ASSERT_EQ(slots.size(), 3u);
+  EXPECT_EQ(slots[0]->getName(), "picture");
+  EXPECT_EQ(slots[1]->getName(), "metal");
+  EXPECT_EQ(slots[2]->getName(), "default");
+  EXPECT_EQ(file->getMaterials().size(), 3u);
+  //the model's texture has a name
+  ASSERT_TRUE(slots[0]->getDiffuseTexture());
+  EXPECT_EQ(level.getTextureName(slots[0]->getDiffuseTexture().get()), "gltf/parts.gltf#0.baseColor");
+
+  //a material of the level on one copy only
+  Material* red = level.addMaterial("Red metal", slots[1]);
+  EXPECT_EQ(red->getName(), "Red metal");
+  EXPECT_EQ(level.addMaterial("Red metal")->getName(), "Red metal 2");
+  red->setDiffuse(Color(1, 0, 0, 1));
+  red->setRoughness(0.2f);
+  std::shared_ptr<MaterialTexture> image = level.loadTexture("image.png", &error);
+  ASSERT_TRUE(image) << error;
+  EXPECT_EQ(level.loadTexture("image.png"), image);
+  red->setDiffuseTexture(image);
+  //a texture of the model on another material
+  red->setNormalTexture(level.loadTexture("gltf/parts.gltf#0.baseColor"));
+  EXPECT_TRUE(red->getNormalTexture());
+  EXPECT_FALSE(level.loadTexture("gltf/parts.gltf#5.normal"));
+  level.assignMaterial(first, 1, red);
+  EXPECT_EQ(level.getMaterial(first, 1), red);
+  EXPECT_EQ(level.getMaterial(second, 1), slots[1]);
+  std::vector<Model*> models;
+  collectModels(first, models);
+  bool drawsRed = false;
+  for (Model* model : models){
+    const std::vector<Material*>& own = model->getMesh()->getMaterials();
+    for (size_t i = 0; i < own.size(); ++i){
+      if (own[i] == slots[1]){
+        EXPECT_EQ(model->getMaterial((int)i), red);
+        drawsRed = true;
+      }
+      else
+        EXPECT_EQ(model->getMaterial((int)i), own[i]);
+    }
+  }
+  EXPECT_TRUE(drawsRed);
+  models.clear();
+  collectModels(second, models);
+  for (Model* model : models)
+    EXPECT_TRUE(model->getOwnMaterials().empty());
+
+  //a change of the model's material, for all copies
+  slots[0]->setMetallic(0.75f);
+  slots[0]->setDiffuseTexture(nullptr);
+  JsonValue json = level.toJson();
+  EXPECT_EQ(json["models"].size(), 1u);
+  EXPECT_EQ(json["models"][0]["materials"].size(), 1u);
+  EXPECT_EQ(json["models"][0]["materials"][0]["slot"].getInt(), 0);
+  EXPECT_EQ(json["models"][0]["materials"][0]["textures"]["baseColor"].getString(), "");
+  EXPECT_EQ(json["materials"][0]["textures"]["baseColor"].getString(), "image.png");
+
+  //clear undoes the models' changes; fromJson does them again
+  std::string written = json.write(2);
+  level.clear();
+  EXPECT_FLOAT_EQ(slots[0]->getMetallic(), 0);
+  EXPECT_TRUE(slots[0]->getDiffuseTexture());
+  ASSERT_TRUE(level.fromJson(json, &error)) << error;
+  EXPECT_TRUE(level.getWarnings().empty());
+  EXPECT_FLOAT_EQ(slots[0]->getMetallic(), 0.75f);
+  EXPECT_FALSE(slots[0]->getDiffuseTexture());
+  EXPECT_EQ(level.toJson().write(2), written);
+  Material* loadedRed = level.findMaterial("Red metal");
+  ASSERT_TRUE(loadedRed);
+  EXPECT_FLOAT_EQ(loadedRed->getRoughness(), 0.2f);
+  EXPECT_EQ(loadedRed->getDiffuseTexture(), image);
+  SceneNode* loadedFirst = level.getChildren(nullptr)[0];
+  EXPECT_EQ(level.getMaterial(loadedFirst, 1), loadedRed);
+  //a removed material is drawn as the model's again
+  level.removeMaterial(loadedRed);
+  EXPECT_EQ(level.getMaterial(loadedFirst, 1), slots[1]);
+  EXPECT_TRUE(level.getInfo(loadedFirst)->materials.empty());
+}
+
+TEST(Level, LeavesOutWhatItCannotLoad){
+  Level level;
+  std::string error;
+  EXPECT_FALSE(level.load("no such level.json", &error));
+  EXPECT_FALSE(error.empty());
+  JsonValue other = JsonValue::object();
+  other.set("format", "something else");
+  EXPECT_FALSE(level.fromJson(other, &error));
+  JsonValue json;
+  ASSERT_TRUE(JsonValue::parse(R"({"format": "CGE level", "version": 1,
+    "nodes": [{"name": "lost", "type": "model", "model": "gltf/missing.gltf",
+      "children": [{"name": "kept", "type": "empty", "translation": [1, 2, 3]}]},
+      {"name": "odd", "type": "model", "model": "gltf/quad_dielectric.gltf", "materials": [{"slot": 0, "material": "nothing"}]}]})", json));
+  ASSERT_TRUE(level.fromJson(json, &error)) << error;
+  EXPECT_EQ(level.getWarnings().size(), 2u);
+  //the node of the missing model is a plain node, with its children
+  SceneNode* lost = level.findNode("lost");
+  ASSERT_TRUE(lost);
+  EXPECT_EQ(level.getInfo(lost)->kind, Level::NodeKind::Empty);
+  ASSERT_TRUE(level.findNode("kept"));
+  expectNear(level.findNode("kept")->getTrafo().getTranslation(), Vec3f(1, 2, 3));
+  JsonValue newer;
+  ASSERT_TRUE(JsonValue::parse(R"({"format": "CGE level", "version": 99})", newer));
+  EXPECT_FALSE(level.fromJson(newer, &error));
+}
+
+TEST(Level, PicksTheLevelNodeOfTheModelHit){
+  Level level;
+  SceneNode* group = level.addEmpty("group");
+  group->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 0, -5)));
+  //a quad from (1, 0) to (2, 1) at z = 0
+  SceneNode* quad = level.addModel("gltf/quad_dielectric.gltf", group);
+  ASSERT_TRUE(quad);
+  EXPECT_EQ(level.pick(Ray(Vec3f(1.5f, 0.5f, 10), Vec3f(0, 0, -1))), quad);
+  EXPECT_EQ(level.pick(Ray(Vec3f(5, 0.5f, 10), Vec3f(0, 0, -1))), nullptr);
+  //the scene's other nodes aren't the level's
+  EXPECT_FALSE(level.isLevelNode(quad->getChildren()[0]));
+}

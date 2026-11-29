@@ -56,6 +56,8 @@ public:
   const std::string& getName() const { return mName; }
   //! adds a child at the end and takes it over; it leaves its former parent
   void addChild(SceneNode* child);
+  //! adds a child before another of its children (nullptr or not a child: at the end) and takes it over
+  void insertChild(SceneNode* child, SceneNode* before);
   //! removes a child without deleting it; the caller owns it then
   /*! Returns false if it isn't a child of this node. */
   bool removeChild(SceneNode* child);

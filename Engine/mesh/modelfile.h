@@ -14,6 +14,7 @@
 
 namespace CGE{
 
+class Material;
 class SceneNode;
 namespace Gfx{
 class DrawContext;
@@ -57,7 +58,8 @@ class RenderDevice;
     glTF's coordinate system (y up, front faces counter-clockwise) and
     column-major matrices are the engine's.
 
-    The meshes and skins belong to the model file. The nodes refer to them,
+    A glTF material is one Material for all meshes using it.
+    The meshes, materials and skins belong to the model file. The nodes refer to them,
     so copies of the nodes (SceneNode::clone) must not outlive it. */
 class CGE_API ModelFile{
 public:
@@ -72,6 +74,8 @@ public:
   SceneNode* findNode(const std::string& name) const;
   //! the meshes, in the file's order
   const std::vector<std::unique_ptr<Mesh>>& getMeshes() const {return mMeshes;}
+  //! the materials, each once, in the order the meshes use them; the meshes share them
+  const std::vector<std::unique_ptr<Material>>& getMaterials() const {return mMaterials;}
   //! the skins, used by the skinned models (Model::getSkin) of the hierarchy and its copies
   const std::vector<std::unique_ptr<Skin>>& getSkins() const {return mSkins;}
   //! the animations, in the file's order, to be played on the root or a copy of it
@@ -91,6 +95,7 @@ private:
   friend class GltfReader;
   std::unique_ptr<SceneNode> mRoot;
   std::vector<std::unique_ptr<Mesh>> mMeshes;
+  std::vector<std::unique_ptr<Material>> mMaterials;
   std::vector<std::unique_ptr<Skin>> mSkins;
   std::vector<AnimationClip> mAnimations;
   std::vector<std::string> mWarnings;

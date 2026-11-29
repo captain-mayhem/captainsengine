@@ -22,6 +22,10 @@ void EditCam::moveForward(float units){
     mOrbitDistance = 0.01f;
 }
 
+void EditCam::pan(const CGE::Vec3f& offset){
+  setCamTrafo(camTrafo_*CGE::Matrix(CGE::Matrix::Translation, offset*-1));
+}
+
 void EditCam::lookAtFrom(const CGE::Vec3f& center, float distance){
   CGE::Vec3f eye = center - mForward*distance;
   setCamTrafo(CGE::Matrix(mSide, mUp, mForward*-1, CGE::Vec3f())*CGE::Matrix(CGE::Matrix::Translation, eye*-1));

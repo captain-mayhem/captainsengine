@@ -12,6 +12,9 @@
 #include "input/mouse.h"
 #include "io/TraceManager.h"
 
+#include <imgui.h>
+#include <cstring>
+
 #include "graphics.h"
 #include "editor.h"
 
@@ -26,14 +29,18 @@ public:
   void shutdown() override {Graphic::release();}
   void onResize(int width, int height) override {Graphic::resize(width, height);}
   void onKeyDown(int key) override {Editor::keypress(key);}
-  void onMouseDown(int x, int y, int button) override {Editor::mouseDown(x, y, button);}
-  void onMouseUp(int x, int y, int button) override {Editor::mouseUp(x, y, button);}
 };
 
 void EditorApp::init(int argc, char** argv){
   CGE::LogOutputter* putty = new CGE::LogOutputter("editor.log");
   CGE::TraceManager::instance()->setTraceOutputter(putty);
   Editor::init();
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  //the layout is made at the start, not kept
+  io.IniFilename = nullptr;
+
+  //-m model (more than one), -s old scene, -l level, or a level file
 
   //check command line
   int state = 0;
@@ -45,6 +52,11 @@ void EditorApp::init(int argc, char** argv){
       else if (strcmp(argv[i], "-s") == 0){
         state = 2;
       }
+      else if (strcmp(argv[i], "-l") == 0){
+        state = 3;
+      }
+      else if (Graphic::isLevelFile(argv[i]))
+        Editor::instance()->setStartupLevel(argv[i]);
     }
     else if (state == 1){
       char* model = argv[i];
@@ -54,6 +66,10 @@ void EditorApp::init(int argc, char** argv){
     else if (state == 2){
       char* scene = argv[i];
       Editor::instance()->setStartupScene(scene);
+      state = 0;
+    }
+    else if (state == 3){
+      Editor::instance()->setStartupLevel(argv[i]);
       state = 0;
     }
   }

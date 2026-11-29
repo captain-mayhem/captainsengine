@@ -95,8 +95,8 @@ public:
       Model does for a model with a Skin); vertices without them follow
       no joint. */
   void addSkinWeights(const float joints[4], const float weights[4]);
-  //! add a material; the mesh owns it. Returns its index for addSubMesh
-  int addMaterial(Material* material);
+  //! add a material; the mesh owns it unless owned is false (e.g. shared with other meshes). Returns its index for addSubMesh
+  int addMaterial(Material* material, bool owned = true);
   //! add edge
   Edge* addEdge(int v0, int v1);
   //! add triangle
@@ -116,8 +116,14 @@ public:
       matrices).
       Sets the context's material and textures per submesh. Submeshes
       without a material are drawn white with the texture the context had,
-      and that texture is the context's again afterwards. */
-  void draw(Gfx::DrawContext& ctx, DrawPart part);
+      and that texture is the context's again afterwards.
+      materials: replacements of the mesh's materials by index (nullptr
+      entries and indices beyond it keep the mesh's), e.g. a model's own
+      materials (Model::setMaterial); their textures are their images in
+      memory (Material::setDiffuseTexture and the others), not texture
+      files. A material's images are looked up at each draw, so changing
+      them shows at once. */
+  void draw(Gfx::DrawContext& ctx, DrawPart part, const std::vector<Material*>* materials = nullptr);
   //! get the name of the mesh
   std::string getName() const {return name_;}
   //! set the name of the mesh
@@ -260,6 +266,8 @@ protected:
 
   //! the materials
   std::vector<Material*> mMaterials;
+  //! the materials the mesh doesn't own (addMaterial)
+  std::vector<Material*> mSharedMaterials;
 
   //! the sub meshes
   std::vector<SubMesh> mSubmeshes;
@@ -274,8 +282,6 @@ protected:
   Gfx::VertexLayout mLayout;
   //! the materials' textures on the render device, by material index (nullptr: untextured)
   std::vector<Gfx::Texture*> mMaterialTextures;
-  //! the metallic-roughness materials' other textures (DrawContext::setMaterialTextures), by material index
-  std::vector<std::array<Gfx::Texture*, 4>> mPbrTextures;
   std::vector<std::unique_ptr<Gfx::Texture>> mDeviceTextures;
   //! the device resources were created (or failed)
   bool mDeviceTried;

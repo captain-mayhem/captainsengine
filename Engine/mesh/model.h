@@ -64,6 +64,15 @@ public:
   bool computeJointMatrices(std::vector<Matrix>& joints) const;
   //! the box around the mesh in the model's space: skinned in the current pose, if it is skinned
   BBox getExtents() const;
+  //! draws the model with another material in place of the mesh's material at index (Mesh::getMaterials)
+  /*! E.g. a level's material for one copy of a model, while the other
+      copies keep the mesh's. nullptr: the mesh's again. The material isn't
+      owned; copies of the model share it. See Mesh::draw for its textures. */
+  void setMaterial(int index, Material* material);
+  //! the material the model draws at index: its own, or else the mesh's
+  Material* getMaterial(int index) const;
+  //! the model's own materials by index; nullptr where it draws the mesh's
+  const std::vector<Material*>& getOwnMaterials() const {return mMaterials;}
 protected:
   //! draws the mesh
   /*! The mesh's materials decide the textures. Submeshes without a
@@ -81,6 +90,8 @@ protected:
   //! the skin and the ways to its joints
   const Skin* mSkin;
   std::vector<NodePath> mJoints;
+  //! the materials in place of the mesh's, by index, not owned
+  std::vector<Material*> mMaterials;
 };
 
 };

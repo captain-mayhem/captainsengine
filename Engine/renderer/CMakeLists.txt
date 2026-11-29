@@ -5,6 +5,7 @@ SET(Engine_renderer_SRCS
 	${PRE}/drawcontext.cpp
 	${PRE}/font.cpp
 	${PRE}/forms.cpp
+	${PRE}/level.cpp
 	${PRE}/light.cpp
 	${PRE}/material.cpp
 	${PRE}/nulldevice.cpp
@@ -27,6 +28,7 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/font.h
 	${PRE}/forms.h
 	${PRE}/gfxtypes.h
+	${PRE}/level.h
 	${PRE}/light.h
 	${PRE}/material.h
 	${PRE}/nulldevice.h

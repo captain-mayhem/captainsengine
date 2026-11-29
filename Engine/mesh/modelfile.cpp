@@ -578,7 +578,13 @@ private:
       auto found = materials.find(prim.material);
       int materialIndex;
       if (found == materials.end()){
-        materialIndex = mesh->addMaterial(readMaterial(prim.material));
+        //one material for all meshes, owned by the model file, so a change shows on all of them
+        auto shared = mMaterials.find(prim.material);
+        if (shared == mMaterials.end()){
+          mModel.mMaterials.emplace_back(readMaterial(prim.material));
+          shared = mMaterials.emplace(prim.material, mModel.mMaterials.back().get()).first;
+        }
+        materialIndex = mesh->addMaterial(shared->second, false);
         materials[prim.material] = materialIndex;
       }
       else
@@ -723,6 +729,8 @@ private:
   cgltf_options mOptions;
   cgltf_data* mData;
   std::map<size_t, std::shared_ptr<MaterialTexture>> mImages;
+  //! the materials made, shared by the meshes (nullptr: glTF's default material)
+  std::map<const cgltf_material*, Material*> mMaterials;
   //! the scene's nodes made from the file's (a node in two scenes would be read twice; the last is kept)
   std::map<const cgltf_node*, SceneNode*> mNodes;
   //! the highest joint index of a skinned mesh's vertices (-1: none)
@@ -734,9 +742,10 @@ ModelFile::ModelFile(){
 }
 
 ModelFile::~ModelFile(){
-  //the nodes refer to the meshes
+  //the nodes refer to the meshes, the meshes to the materials
   mRoot.reset();
   mMeshes.clear();
+  mMaterials.clear();
 }
 
 std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::string* error){

@@ -11,7 +11,13 @@ public:
   //! set transformation of the camera
   void multCamTrafo(const CGE::Matrix& mat) { camTrafo_ = mat * camTrafo_; updatePosition(); }
   //! get view matrix
-  CGE::Matrix getViewMat() { return camTrafo_; }
+  CGE::Matrix getViewMat() const { return camTrafo_; }
+  //! the direction the camera looks, its right and up
+  const CGE::Vec3f& getForward() const { return mForward; }
+  const CGE::Vec3f& getSide() const { return mSide; }
+  const CGE::Vec3f& getUp() const { return mUp; }
+  //! moves the camera, and the point it orbits with it (offset in the world)
+  void pan(const CGE::Vec3f& offset);
   //! turns the camera around the point it orbits (rot: a rotation in view space)
   void orbit(const CGE::Matrix& rot);
   //! moves the camera forward (backward for negative units), towards the point it orbits
