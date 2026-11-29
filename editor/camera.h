@@ -26,6 +26,7 @@ public:
   void lookAtFrom(const CGE::Vec3f& center, float distance);
   //! the distance in front of the camera of the point it orbits
   float getOrbitDistance() const { return mOrbitDistance; }
+  void setOrbitDistance(float distance) { mOrbitDistance = distance > 0.01f ? distance : 0.01f; }
 private:
   void updatePosition();
   //! the camera transformation

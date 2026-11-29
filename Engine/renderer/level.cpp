@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 
+#include "camera.h"
 #include "material.h"
 #include "../io/json.h"
 #include "../image/image.h"
@@ -199,6 +200,8 @@ JsonValue Level::toJson() const{
   json.set("version", FILE_VERSION);
   if (!mScript.empty())
     json.set("script", mScript);
+  if (!mTypesFile.empty())
+    json.set("objectTypes", mTypesFile);
   JsonValue& materials = json.set("materials", JsonValue::array());
   for (const std::unique_ptr<Material>& material : mMaterials)
     materials.append(materialToJson(*material, nullptr));
@@ -247,6 +250,7 @@ bool Level::fromJson(const JsonValue& json, std::string* error){
   clear();
   mWarnings.clear();
   mScript = json["script"].getString();
+  mTypesFile = json["objectTypes"].getString();
   //the level's materials first, so that the nodes find them; their names are unique
   for (const JsonValue& entry : json["materials"].getElements()){
     Material* material = addMaterial(entry["name"].getString());
@@ -288,6 +292,7 @@ void Level::clear(){
   mInfos.clear();
   mMaterials.clear();
   mScript.clear();
+  mTypesFile.clear();
   //the models' materials as in their files
   for (const auto& entry : mModelFiles){
     for (Material* material : getMaterialSlots(*entry.second)){
@@ -306,7 +311,10 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
     case NodeKind::Empty: json.set("type", "empty"); break;
     case NodeKind::Model: json.set("type", "model"); json.set("model", info->model); break;
     case NodeKind::Light: json.set("type", "light"); break;
+    case NodeKind::Camera: json.set("type", "camera"); break;
   }
+  if (!info->type.empty())
+    json.set("objectType", info->type);
   NodePose pose = NodePose::fromMatrix(node->getTrafo());
   json.set("translation", vec3(pose.translation));
   //q and -q are the same rotation: the one with a positive w
@@ -328,6 +336,14 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
       desc.set("attenuation", light.getAttenuation());
     if (light.getType() == Light::Spot)
       desc.set("cutoff", light.getCutoff());
+  }
+  if (info->kind == NodeKind::Camera){
+    JsonValue& desc = json.set("camera", JsonValue::object());
+    desc.set("fov", tidy(info->camera.fov));
+    desc.set("near", tidy(info->camera.nearDist));
+    desc.set("far", tidy(info->camera.farDist));
+    if (info->camera.start)
+      desc.set("start", true);
   }
   if (!info->materials.empty()){
     JsonValue& materials = json.set("materials", JsonValue::array());
@@ -375,9 +391,19 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     light->setAttenuation(desc["attenuation"].getFloat(light->getAttenuation()));
     light->setCutoff(desc["cutoff"].getFloat(light->getCutoff()));
   }
+  else if (type == "camera"){
+    const JsonValue& desc = json["camera"];
+    node = addCamera(parent);
+    CameraInfo& camera = getInfo(node)->camera;
+    camera.fov = desc["fov"].getFloat(camera.fov);
+    camera.nearDist = desc["near"].getFloat(camera.nearDist);
+    camera.farDist = desc["far"].getFloat(camera.farDist);
+    camera.start = desc["start"].getBool(false);
+  }
   else
     node = addEmpty(name, parent);
   node->setName(name);
+  getInfo(node)->type = json["objectType"].getString();
   NodePose pose;
   pose.translation = readVec3(json["translation"], pose.translation);
   const JsonValue& rotation = json["rotation"];
@@ -458,11 +484,19 @@ SceneNode* Level::addLight(Light::Type type, SceneNode* parent){
   return node;
 }
 
+SceneNode* Level::addCamera(SceneNode* parent){
+  SceneNode* node = addEmpty("Camera", parent);
+  mInfos[node].kind = NodeKind::Camera;
+  return node;
+}
+
 void Level::copyInfos(const SceneNode* original, SceneNode* copy){
   const NodeInfo* info = getInfo(original);
   if (!info)
     return;
   NodeInfo copied = *info;
+  //the level keeps one start camera
+  copied.camera.start = false;
   if (info->light){
     copied.light = new Light(*info->light);
     mScene.addLight(copied.light);
@@ -654,6 +688,90 @@ SceneNode* Level::findNode(const std::string& name) const{
     open.insert(open.end(), children.rbegin(), children.rend());
   }
   return nullptr;
+}
+
+std::vector<SceneNode*> Level::getNodes() const{
+  std::vector<SceneNode*> nodes;
+  std::vector<SceneNode*> open = getChildren(nullptr);
+  //depth first, in their order
+  std::reverse(open.begin(), open.end());
+  while (!open.empty()){
+    SceneNode* node = open.back();
+    open.pop_back();
+    nodes.push_back(node);
+    std::vector<SceneNode*> children = getChildren(node);
+    open.insert(open.end(), children.rbegin(), children.rend());
+  }
+  return nodes;
+}
+
+// --- cameras ---
+
+std::vector<SceneNode*> Level::getCameras() const{
+  std::vector<SceneNode*> cameras;
+  for (SceneNode* node : getNodes()){
+    if (getInfo(node)->kind == NodeKind::Camera)
+      cameras.push_back(node);
+  }
+  return cameras;
+}
+
+SceneNode* Level::getStartCamera() const{
+  std::vector<SceneNode*> cameras = getCameras();
+  for (SceneNode* node : cameras){
+    if (getInfo(node)->camera.start)
+      return node;
+  }
+  return cameras.empty() ? nullptr : cameras.front();
+}
+
+void Level::setStartCamera(SceneNode* node){
+  for (auto& entry : mInfos)
+    entry.second.camera.start = entry.first == node && entry.second.kind == NodeKind::Camera;
+}
+
+bool Level::applyCamera(const SceneNode* node, Camera& camera, float aspect) const{
+  const NodeInfo* info = getInfo(node);
+  if (!info || info->kind != NodeKind::Camera)
+    return false;
+  Matrix world = node->getWorldTrafo();
+  Vec3f eye = world.getTranslation();
+  Vec4f forward = world*Vec4f(0, 0, -1, 0);
+  Vec4f up = world*Vec4f(0, 1, 0, 0);
+  Vec3f look(forward.x, forward.y, forward.z);
+  Vec3f upDir(up.x, up.y, up.z);
+  //a node scaled to nothing still looks somewhere
+  if (look.length() < 1e-6f)
+    look = Vec3f(0, 0, -1);
+  if (upDir.length() < 1e-6f)
+    upDir = Vec3f(0, 1, 0);
+  camera.project(info->camera.fov, aspect > 0 ? aspect : 1, info->camera.nearDist, info->camera.farDist);
+  camera.lookAt(eye, eye+look.normalized(), upDir.normalized());
+  return true;
+}
+
+// --- game objects ---
+
+void Level::setObjectType(SceneNode* node, const std::string& type){
+  NodeInfo* info = getInfo(node);
+  if (info)
+    info->type = type;
+}
+
+std::string Level::getObjectType(const SceneNode* node) const{
+  const NodeInfo* info = getInfo(node);
+  return info ? info->type : std::string();
+}
+
+std::vector<SceneNode*> Level::findObjects(const std::string& type) const{
+  std::vector<SceneNode*> objects;
+  if (type.empty())
+    return objects;
+  for (SceneNode* node : getNodes()){
+    if (getInfo(node)->type == type)
+      objects.push_back(node);
+  }
+  return objects;
 }
 
 // --- models ---

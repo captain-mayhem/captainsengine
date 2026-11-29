@@ -11,7 +11,9 @@
 #include <mesh/animation.h>
 #include <mesh/model.h>
 #include <mesh/modelfile.h>
+#include <renderer/camera.h>
 #include <renderer/level.h>
+#include <renderer/objecttypes.h>
 #include <renderer/material.h>
 #include <renderer/scenenode.h>
 
@@ -282,4 +284,201 @@ TEST(Level, PicksTheLevelNodeOfTheModelHit){
   EXPECT_EQ(level.pick(Ray(Vec3f(5, 0.5f, 10), Vec3f(0, 0, -1))), nullptr);
   //the scene's other nodes aren't the level's
   EXPECT_FALSE(level.isLevelNode(quad->getChildren()[0]));
+}
+
+TEST(Level, KeepsItsCamerasThroughAFile){
+  Level level;
+  EXPECT_EQ(level.getStartCamera(), nullptr);
+  SceneNode* rig = level.addEmpty("rig");
+  rig->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 2, 0)));
+  SceneNode* first = level.addCamera(rig);
+  //turned a quarter to the left: it looks along -x
+  NodePose pose;
+  pose.translation = Vec3f(0, 0, 5);
+  pose.rotation = Quaternion::fromAxisAngle(0, 1, 0, 1.5707963f);
+  first->setTrafo(pose.toMatrix());
+  SceneNode* second = level.addCamera();
+  second->setName("Overview");
+  Level::CameraInfo& info = level.getInfo(second)->camera;
+  info.fov = 45;
+  info.nearDist = 0.5f;
+  info.farDist = 200;
+  //the first one, until another is marked
+  EXPECT_EQ(level.getStartCamera(), first);
+  level.setStartCamera(second);
+  EXPECT_EQ(level.getStartCamera(), second);
+  EXPECT_FALSE(level.getInfo(first)->camera.start);
+  //a copy isn't a start camera too
+  SceneNode* copy = level.duplicate(second);
+  ASSERT_TRUE(copy);
+  EXPECT_FALSE(level.getInfo(copy)->camera.start);
+  EXPECT_FLOAT_EQ(level.getInfo(copy)->camera.fov, 45);
+  ASSERT_EQ(level.getCameras().size(), 3u);
+  EXPECT_EQ(level.getCameras()[0], first);
+  level.remove(copy);
+
+  Camera camera;
+  EXPECT_FALSE(level.applyCamera(rig, camera, 1.5f));
+  ASSERT_TRUE(level.applyCamera(first, camera, 1.5f));
+  expectNear(camera.getPosition(), Vec3f(0, 2, 5));
+  //the view takes the point one ahead to the centre, in front of the camera
+  Vec4f ahead = camera.getViewMatrix()*Vec4f(-1, 2, 5, 1);
+  expectNear(Vec3f(ahead.x, ahead.y, ahead.z), Vec3f(0, 0, -1));
+  EXPECT_FLOAT_EQ(camera.getFrustum().getAngle(), 60);
+  EXPECT_FLOAT_EQ(camera.getFrustum().getRatio(), 1.5f);
+
+  std::string error;
+  std::string file = tempFile("level_cameras.json");
+  ASSERT_TRUE(level.save(file, &error)) << error;
+  std::string written = level.toJson().write(2);
+  EXPECT_NE(written.find("\"type\": \"camera\""), std::string::npos);
+  Level loaded;
+  ASSERT_TRUE(loaded.load(file, &error)) << error;
+  EXPECT_EQ(loaded.toJson().write(2), written);
+  ASSERT_EQ(loaded.getCameras().size(), 2u);
+  SceneNode* overview = loaded.findNode("Overview");
+  ASSERT_TRUE(overview);
+  EXPECT_EQ(loaded.getInfo(overview)->kind, Level::NodeKind::Camera);
+  EXPECT_EQ(loaded.getStartCamera(), overview);
+  EXPECT_FLOAT_EQ(loaded.getInfo(overview)->camera.fov, 45);
+  EXPECT_FLOAT_EQ(loaded.getInfo(overview)->camera.nearDist, 0.5f);
+  EXPECT_FLOAT_EQ(loaded.getInfo(overview)->camera.farDist, 200);
+  ASSERT_TRUE(loaded.applyCamera(loaded.getCameras()[0], camera, 1));
+  expectNear(camera.getPosition(), Vec3f(0, 2, 5));
+  std::remove(file.c_str());
+}
+
+namespace{
+
+const char* TYPES = R"({"format": "CGE object types", "version": 1, "types": [
+  {"name": "Usable", "category": "World", "properties": [
+    {"name": "prompt", "kind": "text", "default": "Use"},
+    {"name": "sound", "kind": "asset"}]},
+  {"name": "Door", "category": "World", "extends": "Usable", "model": "gltf/parts.gltf", "shape": "box", "size": [1, 2, 0.2],
+    "color": [0.6, 0.4, 0.2], "properties": [
+    {"name": "prompt", "kind": "text", "default": "Open"},
+    {"name": "locked", "kind": "bool", "default": false},
+    {"name": "opens", "kind": "choice", "choices": ["inwards", "outwards"]}]},
+  {"name": "Trigger", "category": "Logic", "shape": "box", "size": 2, "properties": [
+    {"name": "target", "kind": "node"},
+    {"name": "delay", "kind": "number", "default": 0.5, "min": 0, "max": 10},
+    {"name": "times", "kind": "integer", "default": 1},
+    {"name": "tint", "kind": "color", "default": "1 0 0"},
+    {"name": "odd", "kind": "vector"}]}
+]})";
+
+}
+
+TEST(ObjectTypes, ReadsAndWritesTypesFiles){
+  JsonValue json;
+  ASSERT_TRUE(JsonValue::parse(TYPES, json));
+  ObjectTypes types;
+  std::string error;
+  ASSERT_TRUE(types.fromJson(json, &error)) << error;
+  //the unknown kind
+  ASSERT_EQ(types.getWarnings().size(), 1u);
+  EXPECT_NE(types.getWarnings()[0].find("vector"), std::string::npos);
+  ASSERT_EQ(types.getTypes().size(), 3u);
+  const ObjectType* door = types.find("Door");
+  ASSERT_TRUE(door);
+  EXPECT_EQ(door->shape, ObjectType::Shape::Box);
+  expectNear(door->size, Vec3f(1, 2, 0.2f));
+  EXPECT_FLOAT_EQ(door->color.g, 0.4f);
+  EXPECT_EQ(door->model, "gltf/parts.gltf");
+  expectNear(types.find("Trigger")->size, Vec3f(2, 2, 2));
+  //the ones it extends first; its own prompt replaces Usable's
+  std::vector<ObjectType::Property> properties = types.getProperties("Door");
+  ASSERT_EQ(properties.size(), 4u);
+  EXPECT_EQ(properties[0].name, "prompt");
+  EXPECT_EQ(properties[0].def, "Open");
+  EXPECT_EQ(properties[1].name, "sound");
+  EXPECT_EQ(properties[1].kind, ObjectType::Kind::Asset);
+  EXPECT_EQ(properties[2].def, "false");
+  //a choice's default is its first
+  EXPECT_EQ(properties[3].def, "inwards");
+  EXPECT_TRUE(types.isA("Door", "Usable"));
+  EXPECT_FALSE(types.isA("Usable", "Door"));
+  EXPECT_EQ(types.findProperty("Door", "sound")->kind, ObjectType::Kind::Asset);
+  EXPECT_EQ(types.findProperty("Door", "nothing"), nullptr);
+  std::vector<std::string> categories = types.getCategories();
+  ASSERT_EQ(categories.size(), 2u);
+  EXPECT_EQ(categories[1], "Logic");
+  //what it writes reads back the same
+  ObjectTypes again;
+  ASSERT_TRUE(again.fromJson(types.toJson(), &error)) << error;
+  EXPECT_EQ(again.toJson().write(2), types.toJson().write(2));
+  EXPECT_EQ(again.find("Trigger")->properties[1].def, "0.5");
+  EXPECT_FLOAT_EQ(again.find("Trigger")->properties[1].max, 10);
+  //a level isn't a types file
+  JsonValue levelJson;
+  ASSERT_TRUE(JsonValue::parse(R"({"format": "CGE level", "version": 2})", levelJson));
+  EXPECT_FALSE(ObjectTypes::isTypesJson(levelJson));
+  EXPECT_FALSE(types.fromJson(levelJson, &error));
+  //the editor's example
+  ObjectTypes example;
+  ASSERT_TRUE(example.load(std::string(CGE_TEST_ENGINE_DIR)+"/../editor/objecttypes.json", &error)) << error;
+  EXPECT_TRUE(example.getWarnings().empty()) << example.getWarnings()[0];
+  EXPECT_TRUE(example.find("PlayerStart"));
+  EXPECT_TRUE(example.isA("Door", "Usable"));
+}
+
+TEST(ObjectTypes, MakesObjectsOfALevelAndChecksThem){
+  JsonValue json;
+  ASSERT_TRUE(JsonValue::parse(TYPES, json));
+  ObjectTypes types;
+  ASSERT_TRUE(types.fromJson(json));
+  Level level;
+  level.setTypesFile("levels/types.json");
+  SceneNode* door = level.addModel(types.find("Door")->model);
+  ASSERT_TRUE(door);
+  door->setName("front door");
+  level.setProperty(door, "locked", "true");
+  ASSERT_TRUE(types.apply(level, door, "Door"));
+  EXPECT_EQ(level.getObjectType(door), "Door");
+  //the defaults of the properties it hadn't, in the type's order
+  const Level::NodeInfo* info = level.getInfo(door);
+  ASSERT_EQ(info->properties.size(), 4u);
+  EXPECT_EQ(info->properties[0].first, "locked");
+  EXPECT_EQ(info->properties[0].second, "true");
+  EXPECT_EQ(info->properties[1].first, "prompt");
+  EXPECT_EQ(info->properties[1].second, "Open");
+  SceneNode* trigger = level.addEmpty("Trigger");
+  ASSERT_TRUE(types.apply(level, trigger, "Trigger"));
+  EXPECT_FALSE(types.apply(level, trigger, "Nothing"));
+  EXPECT_EQ(level.getObjectType(trigger), "Trigger");
+  level.setProperty(trigger, "target", "front door");
+  EXPECT_TRUE(types.check(level).empty()) << types.check(level)[0];
+  ASSERT_EQ(level.findObjects("Door").size(), 1u);
+  EXPECT_EQ(level.findObjects("Door")[0], door);
+  EXPECT_TRUE(level.findObjects("").empty());
+
+  //through the file
+  std::string text = level.toJson().write(2);
+  JsonValue written;
+  ASSERT_TRUE(JsonValue::parse(text, written));
+  Level loaded;
+  std::string error;
+  ASSERT_TRUE(loaded.fromJson(written, &error)) << error;
+  EXPECT_EQ(loaded.getTypesFile(), "levels/types.json");
+  EXPECT_EQ(loaded.getObjectType(loaded.findNode("Trigger")), "Trigger");
+  EXPECT_EQ(loaded.getProperty(loaded.findNode("Trigger"), "delay"), "0.5");
+  EXPECT_EQ(loaded.toJson().write(2), text);
+
+  //what doesn't fit
+  level.setProperty(trigger, "target", "back door");
+  level.setProperty(trigger, "delay", "11");
+  level.setProperty(trigger, "times", "1.5");
+  level.setProperty(trigger, "tint", "red");
+  level.setProperty(door, "locked", "yes");
+  level.setProperty(door, "opens", "up");
+  SceneNode* unknown = level.addEmpty("thing");
+  level.setObjectType(unknown, "Lamp");
+  std::vector<std::string> problems = types.check(level);
+  ASSERT_EQ(problems.size(), 7u);
+  EXPECT_NE(problems[0].find("front door.locked"), std::string::npos);
+  EXPECT_NE(problems.back().find("no object type Lamp"), std::string::npos);
+  //no type again; the properties stay
+  ASSERT_TRUE(types.apply(level, door, ""));
+  EXPECT_EQ(level.getObjectType(door), "");
+  EXPECT_EQ(level.getProperty(door, "prompt"), "Open");
 }

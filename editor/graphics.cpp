@@ -10,6 +10,7 @@
 #include "mesh/model.h"
 #include "mesh/modelfile.h"
 #include "renderer/light.h"
+#include "platform/assets.h"
 #include "renderer/drawcontext.h"
 #include "renderer/renderdevice.h"
 #include "renderer/textureloader.h"
@@ -241,14 +242,26 @@ bool Graphic::isLevelFile(const std::string& filename){
   return extensionOf(filename) == "json";
 }
 
+bool Graphic::isTypesFile(const std::string& filename){
+  if (!isLevelFile(filename))
+    return false;
+  std::string text;
+  JsonValue json;
+  return Assets::loadText(filename, text) && JsonValue::parse(text, json) && ObjectTypes::isTypesJson(json);
+}
+
 void Graphic::newLevel(){
   mPlayers.clear();
   if (currNode_ && mLevel.isLevelNode(currNode_))
     currNode_ = nullptr;
+  //the next level of the game has the same object types
+  std::string types = mLevel.getTypesFile();
   mLevel.clear();
+  mLevel.setTypesFile(types);
   mLevelFile.clear();
   mHistory.clear();
   mHistoryPos = -1;
+  syncTypes();
   commit();
   mSavedPos = mHistoryPos;
 }
@@ -265,6 +278,7 @@ bool Graphic::openLevel(const std::string& filename){
     mLevelFile.clear();
     mHistory.clear();
     mHistoryPos = -1;
+    syncTypes();
     commit();
     mSavedPos = mHistoryPos;
     return false;
@@ -276,6 +290,7 @@ bool Graphic::openLevel(const std::string& filename){
       mMessage += "\n"+warning;
   }
   mLevelFile = filename;
+  syncTypes();
   mHistory.clear();
   mHistoryPos = -1;
   commit();
@@ -314,7 +329,7 @@ Vec3f Graphic::placeInFront() const{
   return Editor::instance()->snapPoint(point);
 }
 
-CGE::SceneNode* Graphic::addModelFile(const std::string& filename, const Vec3f* at){
+CGE::SceneNode* Graphic::addModelFile(const std::string& filename, const Vec3f* at, bool keep){
   TR_USE(CGE_Editor);
   std::string error;
   SceneNode* node = mLevel.addModel(filename, nullptr, &error);
@@ -335,7 +350,8 @@ CGE::SceneNode* Graphic::addModelFile(const std::string& filename, const Vec3f* 
   Vec3f lower, upper;
   if (getBounds(node, lower, upper) && (upper-lower).length() > mCam.getOrbitDistance())
     frame(node);
-  commit();
+  if (keep)
+    commit();
   return node;
 }
 
@@ -372,6 +388,74 @@ CGE::SceneNode* Graphic::addLight(CGE::Light::Type type){
   mLevel.updateLights();
   commit();
   return node;
+}
+
+CGE::SceneNode* Graphic::addCamera(){
+  SceneNode* node = mLevel.addCamera();
+  cameraFromView(node);
+  currNode_ = node;
+  commit();
+  return node;
+}
+
+CGE::SceneNode* Graphic::addObject(const std::string& typeName, const Vec3f* at){
+  const ObjectType* type = mTypes.find(typeName);
+  if (!type)
+    return nullptr;
+  SceneNode* node = nullptr;
+  if (!type->model.empty()){
+    node = addModelFile(type->model, at, false);
+    if (!node)
+      return nullptr;
+  }
+  else{
+    node = mLevel.addEmpty(type->name);
+    node->setTrafo(Matrix(Matrix::Translation, at ? *at : placeInFront()));
+  }
+  //named after the type, as the plain node is
+  node->setName(type->name);
+  mTypes.apply(mLevel, node, type->name);
+  currNode_ = node;
+  commit();
+  return node;
+}
+
+// --- object types ---
+
+bool Graphic::setTypesFile(const std::string& file){
+  mLevel.setTypesFile(file);
+  bool read = reloadTypes();
+  commit();
+  return read;
+}
+
+bool Graphic::reloadTypes(){
+  mTypesRead.clear();
+  mTypesRead.push_back('\0');
+  return syncTypes();
+}
+
+bool Graphic::syncTypes(){
+  const std::string& file = mLevel.getTypesFile();
+  if (file == mTypesRead)
+    return true;
+  mTypesRead = file;
+  mTypes.clear();
+  if (file.empty())
+    return true;
+  std::string error;
+  //after what the level's opening said
+  std::string said = mMessage.empty() ? "" : mMessage+"\n";
+  if (!mTypes.load(file, &error)){
+    mMessage = said+"Cannot read the object types: "+error;
+    return false;
+  }
+  if (!mTypes.getWarnings().empty()){
+    mMessage = said+std::to_string(mTypes.getWarnings().size())+" warnings for "+file+":";
+    for (const std::string& warning : mTypes.getWarnings())
+      mMessage += "\n"+warning;
+  }
+  return true;
 }
 
 void Graphic::duplicateSelection(){
@@ -443,6 +527,7 @@ void Graphic::restore(const Snapshot& snap){
     currNode_ = node;
   }
   mLevel.updateLights();
+  syncTypes();
 }
 
 void Graphic::commit(){
@@ -534,6 +619,45 @@ void Graphic::frame(CGE::SceneNode* node){
   if (frustum.getRatio() < 1.0f)
     half = atanf(tanf(half)*frustum.getRatio());
   mCam.lookAtFrom(center, radius/sinf(half)*1.1f);
+}
+
+void Graphic::lookThrough(CGE::SceneNode* node){
+  Camera camera;
+  const Frustum& frustum = mCam.getFrustum();
+  if (!mLevel.applyCamera(node, camera, frustum.getRatio()))
+    return;
+  if (!mSavedView.saved){
+    mSavedView.saved = true;
+    mSavedView.trafo = mCam.getViewMat();
+    mSavedView.fov = frustum.getAngle();
+    mSavedView.nearDist = frustum.getNearDist();
+    mSavedView.farDist = frustum.getFarDist();
+    mSavedView.orbitDistance = mCam.getOrbitDistance();
+  }
+  const Frustum& seen = camera.getFrustum();
+  mCam.project(seen.getAngle(), frustum.getRatio(), seen.getNearDist(), seen.getFarDist());
+  mCam.setCamTrafo(camera.getViewMatrix());
+}
+
+void Graphic::cameraFromView(CGE::SceneNode* node){
+  Level::NodeInfo* info = mLevel.getInfo(node);
+  if (!info || info->kind != Level::NodeKind::Camera)
+    return;
+  //the view's place and turn, without a scale
+  Matrix world = mCam.getViewMat().inverse();
+  SceneNode* parent = node->getParent();
+  Matrix parentWorld = parent ? parent->getWorldTrafo() : Matrix(Matrix::Identity);
+  node->setTrafo(parentWorld.inverse()*world);
+  info->camera.fov = mCam.getFrustum().getAngle();
+}
+
+void Graphic::restoreView(){
+  if (!mSavedView.saved)
+    return;
+  mSavedView.saved = false;
+  mCam.project(mSavedView.fov, mCam.getFrustum().getRatio(), mSavedView.nearDist, mSavedView.farDist);
+  mCam.setCamTrafo(mSavedView.trafo);
+  mCam.setOrbitDistance(mSavedView.orbitDistance);
 }
 
 // --- the view ---
