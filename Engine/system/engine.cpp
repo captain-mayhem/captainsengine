@@ -180,7 +180,14 @@ void Engine::startup(int argc, char** argv){
     //1 ms sleep resolution for the frame limiter
     timeBeginPeriod(1);
 #endif
-    win_->init("Captains Game Engine");
+    //the window's title: engine.ini's windowTitle, else the engine's name
+    std::string title = Script::instance()->getStringSetting("windowTitle", false);
+    win_->init(title.empty() ? WINDOW_NAME : title);
+#ifdef __EMSCRIPTEN__
+    //the page keeps its own title unless engine.ini names one
+    if (!title.empty())
+      win_->setTitle(title);
+#endif
 #ifdef LINUX
     XSynchronize(static_cast<X11Window*>(win_.get())->getDisplay(), true);
 #endif
