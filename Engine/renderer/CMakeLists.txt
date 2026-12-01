@@ -4,7 +4,9 @@ SET(Engine_renderer_SRCS
 	${PRE}/camera.cpp
 	${PRE}/drawcontext.cpp
 	${PRE}/font.cpp
+	${PRE}/flyups.cpp
 	${PRE}/forms.cpp
+	${PRE}/glow.cpp
 	${PRE}/level.cpp
 	${PRE}/light.cpp
 	${PRE}/material.cpp
@@ -15,6 +17,7 @@ SET(Engine_renderer_SRCS
 	${PRE}/scene.cpp
 	${PRE}/scenenode.cpp
 	${PRE}/screentext.cpp
+	${PRE}/screenshake.cpp
 	${PRE}/screentransition.cpp
 	${PRE}/shaderlibrary.cpp
 	${PRE}/spritebatch.cpp
@@ -27,7 +30,9 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/camera.h
 	${PRE}/drawcontext.h
 	${PRE}/font.h
+	${PRE}/flyups.h
 	${PRE}/forms.h
+	${PRE}/glow.h
 	${PRE}/gfxtypes.h
 	${PRE}/level.h
 	${PRE}/light.h
@@ -40,6 +45,7 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/scene.h
 	${PRE}/scenenode.h
 	${PRE}/screentext.h
+	${PRE}/screenshake.h
 	${PRE}/screentransition.h
 	${PRE}/shaderlibrary.h
 	${PRE}/spritebatch.h
