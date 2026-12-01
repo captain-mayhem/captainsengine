@@ -223,11 +223,11 @@ TEST_F(GlowPixels, BrightPartsShineAround){
   EXPECT_EQ(at(p, W/2, H/2).r, 255);
   EXPECT_EQ(at(p, 0, 0).b, at(p, 0, 0).r);
   //around it the glow, less with the distance
-  const int near = at(p, W/2 + 6, H/2).r;
+  const int nearby = at(p, W/2 + 6, H/2).r;
   const int farther = at(p, W/2 + 14, H/2).r;
-  EXPECT_GT(near, 20);
-  EXPECT_GT(near, farther);
-  EXPECT_LT(at(p, 0, 0).r, near);
+  EXPECT_GT(nearby, 20);
+  EXPECT_GT(nearby, farther);
+  EXPECT_LT(at(p, 0, 0).r, nearby);
 }
 
 TEST_F(GlowPixels, DarkPartsDontGlow){
