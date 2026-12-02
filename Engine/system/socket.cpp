@@ -175,6 +175,13 @@ int Socket::poll(std::string& s) const{
 #endif
 }
 
+void Socket::shutdown(){
+  if (!is_valid())
+    return;
+  //SD_BOTH and SHUT_RDWR (winsock.h has no SD_BOTH)
+  ::shutdown(sock_, 2);
+}
+
 //connect to a socket
 bool Socket::connect(const std::string& host, const int port){
   if (!is_valid()) 

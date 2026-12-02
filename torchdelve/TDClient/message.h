@@ -11,6 +11,7 @@
 #ifndef MESSAGE_HH
 #define MESSAGE_HH
 
+#include <atomic>
 #include <string>
 #include <map>
 #include <vector>
@@ -61,6 +62,11 @@ public:
   inline static void special(const std::string& message, int mode, void* additional) {msg.special_(message, mode, additional); }
   //! quits the application with notifying the server
   void quit();
+  //! closes the connection to the server
+  /*! The receiving thread ends first: when the application shuts down, it
+   *  must not trace into the engine's TraceManager, which goes with it.
+   */
+  void disconnect();
   //! returns true if the client is connected to the server
   inline bool isConnected() {return ss_ != nullptr;}
   //! sends a message directly to the server without preprocessing
@@ -86,6 +92,8 @@ private:
   ClientSocket* ss_;
   //! the receiving thread
   CGE::Thread tid_;
+  //! while disconnect() ends the receiving thread, whose read then fails
+  std::atomic<bool> disconnecting_{false};
   //! initialization settings
   std::vector<std::string> settings_;
   //! if there is something to defend

@@ -37,7 +37,8 @@ class TDClientApp : public CGE::IApplication{
 public:
   void init(int argc, char** argv) override;
   void render() override {TDRenderer::paint();}
-  void shutdown() override {TDRenderer::releaseResources();}
+  //the receiving thread ends before the engine shuts down
+  void shutdown() override {msg.disconnect(); TDRenderer::releaseResources();}
   void onResize(int width, int height) override {TDRenderer::resize(width, height);}
   void onKeyDown(int key) override {TDRenderer::special(key);}
   void onKeyUp(int key) override {TDRenderer::keyUp(key);}

@@ -28,6 +28,8 @@ class ClientSocket : private CGE::Socket
   ClientSocket(std::string host, int port);
   //! Destructor
   virtual ~ClientSocket();
+  //! ends sending and receiving: a blocked read returns
+  using CGE::Socket::shutdown;
   //! write string to socket
   const ClientSocket& operator << ( const string& ) const;
   //! read string from socket

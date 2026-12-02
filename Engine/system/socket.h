@@ -70,6 +70,11 @@ public:
    *  connection is closed or failed (recv gives 0 for all of these)
    */
   int poll(std::string& s) const;
+  //! ends sending and receiving, without closing the socket
+  /*! A recv blocked in another thread returns (closing the socket doesn't
+   *  wake it everywhere), so that thread can end before the socket is deleted.
+   */
+  void shutdown();
   //! set the socket to non-blocking system calls
   void set_non_blocking(const bool b);
   //! returns if the socket is valid

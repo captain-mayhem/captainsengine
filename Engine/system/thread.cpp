@@ -80,7 +80,7 @@ void Thread::createSelf(){
 void Thread::destroy(){
   TR_USE(CGE_Thread);
 #ifdef WIN32
-  TerminateThread(&thread_, 0);
+  TerminateThread(thread_, 0);
 #endif
 #ifdef UNIX 
 #ifndef NO_PTHREAD_CANCEL

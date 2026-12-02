@@ -9,7 +9,7 @@ On top level is the code of the engine and its main projects. In this Readme, th
   * Designer: the mighty adventure editor, the StoryDesigner (C++ on the engine's ImGui; Windows and Linux)
 * editor: A very basic 3D scene editor for the core engine; it also loads and shows glTF models (`.gltf`, `.glb`), with a panel for their nodes, animations and materials
 * OSMRacer: A car racing game based on OpenStreetMap data
-* torchdelve: Torchdelve, a turn-based multiplayer dungeon crawler in 3D (client, server and the level compiler; Windows and Linux). `torchdelve/README.txt` is its manual; after installing, `python torchdelve/tools/install_pack.py build/install/<preset>` compiles its quests into the install folder
+* torchdelve: Torchdelve, a turn-based multiplayer dungeon crawler in 3D (client, server and the level compiler; Windows and Linux). `torchdelve/README.txt` is its manual; after installing, `python torchdelve/tools/install_pack.py build/install/<preset>` compiles its quests into the install folder. The build also lays the game out as installed, with the quests compiled, in `torchdelve/run/` of the build folder (`run/<config>/` with Visual Studio, whose debugger starts the programs there), so TDClient runs from the build without installing; `TORCHDELVE_CONTENT_PACK=<folder>` lays a content pack over it (as `install_pack.py --pack` does over an install)
 * extern: The 3rd-party libraries used by the engine or its projects (libjpeg, Lua, etc.), as sources integrated into the CMake build
 
 ## How to build

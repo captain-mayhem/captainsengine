@@ -119,12 +119,27 @@ Message::~Message(){
 //quit game
 void Message::quit(){
 	if (ss_ != nullptr){
-		*ss_ << std::to_string(QUIT);
-		//SDL_KillThread(tid_);
-    tid_.destroy();
-		delete ss_;
+    try{
+      *ss_ << std::to_string(QUIT);
+    }
+    catch (SocketException&){
+      //the server is gone already
+    }
 	}
+  disconnect();
   CGE::Engine::instance()->requestShutdown();
+}
+
+void Message::disconnect(){
+  if (ss_ == nullptr)
+    return;
+  //the blocked read returns, and the receiving thread ends
+  disconnecting_ = true;
+  ss_->shutdown();
+  tid_.join();
+  delete ss_;
+  ss_ = nullptr;
+  disconnecting_ = false;
 }
 
 //process the line that the user typed in
@@ -1550,8 +1565,13 @@ void Message::receiver(void* v){
       pending.erase(0, pos);
     }
     catch (SocketException& e){
-      TR_USE(TD_Client_Message);
-      TR_ERROR("Error: %s", e.description().c_str());
+      //the connection is closed or lost: nothing more arrives (reading again
+      //fails at once, endlessly)
+      if (!msg.disconnecting_){
+        TR_USE(TD_Client_Message);
+        TR_ERROR("Error: %s", e.description().c_str());
+      }
+      return;
     }
   }
 }
