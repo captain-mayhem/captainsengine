@@ -36,6 +36,9 @@ ServerSocket::ServerSocket(){
   Socket::create();
 }
 
+ServerSocket::ServerSocket(Unconnected){
+}
+
 ServerSocket::~ServerSocket(){
 }
 

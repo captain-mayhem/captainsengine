@@ -7,6 +7,7 @@ SET(TDServer_SRCS
 	message.cpp
 	player.cpp
 	serversocket.cpp
+	umbrathai.cpp
 	${CLIENT}/bitset.cpp
 	${CLIENT}/creature.cpp
 	${CLIENT}/door.cpp

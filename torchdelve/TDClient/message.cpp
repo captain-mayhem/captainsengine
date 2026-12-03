@@ -418,7 +418,9 @@ void Message::process_(const char* cmd){
 			string name = argv[0];
 			//playing the evil umbrath
 			if (toLower(name) == "umbrath"){
-				*ss_ << std::to_string(PLAY)+ " umbrath";
+				//"play umbrath ai": the computer plays him
+				bool byAI = argv.size() > 1 && toLower(argv[1]) == "ai";
+				*ss_ << std::to_string(PLAY)+ " umbrath" + (byAI ? " ai" : "");
 			}
 			//or a hero
 			else{
@@ -907,17 +909,17 @@ void Message::process(){
           widgets.clear(false);
 			  }
 
-        Button* but = new Button();
-        but->setPosition(Layout::panelButton(90)); but->setSpan(Layout::panelButtonSpan());
-        but->setText("Play Umbrath");
-        but->setCbFunc(Menu::umbrath);
-        widgets.add(but, false);
+        Menu::addUmbrathButtons(false);
     
-        but = new Button();
+        Button* but = new Button();
         but->setPosition(Layout::panelButton(50)); but->setSpan(Layout::panelButtonSpan());
         but->setText("Create hero");
         but->setCbFunc(Menu::createHero);
         widgets.add(but, false);
+
+        //against the computer: it plays Umbrath as soon as the quest is there
+        if (game.isSinglePlayer() && plyr.getStatus() == 2)
+          *ss_ << std::to_string(PLAY)+" umbrath ai";
         
         scr.intro();
 			  break;
@@ -929,6 +931,9 @@ void Message::process(){
 			  break;
   		    
 		  if (argv[0] == "umbrath"){
+        game.setUmbrathTaken(true);
+        widgets.remove("PlayUmbrath");
+        widgets.remove("UmbrathAI");
 			  //you sended the command
 			  if (argv.size() == 1){
 				  //set umbrath to the first monster
@@ -988,11 +993,7 @@ void Message::process(){
           but->setCbFunc(Menu::shop);
           widgets.add(but);
 
-          but = new Button();
-          but->setPosition(Layout::panelButton(90)); but->setSpan(Layout::panelButtonSpan());
-          but->setText("Play Umbrath");
-          but->setCbFunc(Menu::umbrath);
-          widgets.add(but);
+          Menu::addUmbrathButtons(true);
 
           but = new Button();
           but->setPosition(Layout::panelButton(50)); but->setSpan(Layout::panelButtonSpan());

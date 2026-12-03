@@ -57,6 +57,14 @@ public:
   void choosePackage(Gui::DropDownButton* pack, Gui::DropDownButton* level);
   //! add a random number to repository
   void addRandom(int number);
+  //! a game of one player against the computer's Umbrath (the start screen's "Single player")
+  inline void setSinglePlayer(bool single) {singlePlayer_ = single;}
+  //! if one player plays against the computer's Umbrath
+  inline bool isSinglePlayer() const {return singlePlayer_;}
+  //! someone (a player or the computer) plays Umbrath in this quest
+  inline void setUmbrathTaken(bool taken) {umbrathTaken_ = taken;}
+  //! if someone plays Umbrath in this quest
+  inline bool isUmbrathTaken() const {return umbrathTaken_;}
   //! get a cached random number
   inline int getRandomNumber() {int res = randoms_.front(); randoms_.pop(); return res;}
 private:
@@ -66,6 +74,10 @@ private:
   short moves_;
   //! if damage is pending
   short pending_damage_;
+  //! one player against the computer's Umbrath
+  bool singlePlayer_;
+  //! someone plays Umbrath
+  bool umbrathTaken_;
   //! the cached random numbers
   std::queue<int> randoms_;
 };

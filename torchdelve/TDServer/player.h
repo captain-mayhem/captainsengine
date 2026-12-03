@@ -60,6 +60,10 @@ public:
   inline void setLastCreature(Creature* c) {lastCreat_ = c;}
   //! get the last creature
   inline Creature* getLastCreature() {return lastCreat_;}
+  //! the server plays this player itself (the computer's Umbrath)
+  inline void setAI(bool ai) {ai_ = ai;}
+  //! if the server plays this player itself
+  inline bool isAI() const {return ai_;}
 private:
   //! player name
   string name;
@@ -71,6 +75,8 @@ private:
   int status;
   //! the last controlled creature
   Creature* lastCreat_;
+  //! the server plays this player itself
+  bool ai_;
 };
 
 inline bool operator<(Player a, Player b){

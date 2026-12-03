@@ -10,6 +10,7 @@
 #include "layout.h"
 #include "templates.h"
 #include "trade.h"
+#include "gamestate.h"
 #include "menu.h"
 
 using std::string;
@@ -102,6 +103,7 @@ void Menu::mainMenu(GuiElement*){
 
 
 void Menu::connect(GuiElement*){
+  game.setSinglePlayer(false);
   list<GuiElement*>::iterator iter;
   string send = "connect";
   for (iter = widgets.getElements().begin(); iter != widgets.getElements().end(); iter++){
@@ -139,7 +141,9 @@ void Menu::setupLogin(){
   }
 }
 
-void Menu::playLocal(Gui::GuiElement* elem){
+namespace{
+//! starts a server here and connects to it, on the port in the port field
+void startLocal(){
   list<GuiElement*>::iterator iter;
   string send = "startserver";
   int count = 0;
@@ -152,6 +156,17 @@ void Menu::playLocal(Gui::GuiElement* elem){
     }
   }
   msg.process(send.c_str());
+}
+}
+
+void Menu::playLocal(Gui::GuiElement*){
+  game.setSinglePlayer(false);
+  startLocal();
+}
+
+void Menu::singlePlayer(Gui::GuiElement*){
+  game.setSinglePlayer(true);
+  startLocal();
 }
 
 //login button
@@ -705,11 +720,7 @@ void Menu::closeShop(GuiElement*){
   but->setCbFunc(Menu::shop);
   widgets.add(but);
 
-  but = new Button();
-  but->setPosition(Layout::panelButton(90)); but->setSpan(Layout::panelButtonSpan());
-  but->setText("Play Umbrath");
-  but->setCbFunc(Menu::umbrath);
-  widgets.add(but);
+  addUmbrathButtons(true);
 
   but = new Button();
   but->setPosition(Layout::panelButton(50)); but->setSpan(Layout::panelButtonSpan());
@@ -754,6 +765,29 @@ void Menu::sell(GuiElement*){
 
 void Menu::umbrath(GuiElement*){
   msg.process("play umbrath");
+}
+
+void Menu::umbrathAI(GuiElement*){
+  msg.process("play umbrath ai");
+}
+
+void Menu::addUmbrathButtons(bool immediate){
+  //in a single player game the computer plays Umbrath
+  if (game.isUmbrathTaken() || game.isSinglePlayer())
+    return;
+  Button* but = new Button();
+  but->setPosition(Layout::panelButton(210)); but->setSpan(Layout::panelButtonSpan());
+  but->setText("Umbrath by AI");
+  but->setName("UmbrathAI");
+  but->setCbFunc(Menu::umbrathAI);
+  widgets.add(but, immediate);
+
+  but = new Button();
+  but->setPosition(Layout::panelButton(90)); but->setSpan(Layout::panelButtonSpan());
+  but->setText("Play Umbrath");
+  but->setName("PlayUmbrath");
+  but->setCbFunc(Menu::umbrath);
+  widgets.add(but, immediate);
 }
 
 void Menu::drop(GuiElement*){

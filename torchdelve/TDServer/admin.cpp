@@ -30,6 +30,7 @@
 #include "../TDClient/opcodes.h"
 #include "../TDClient/socketexception.h"
 #include "gamestate.h"
+#include "message.h"
 #include "admin.h"
 
 using std::string;
@@ -78,6 +79,23 @@ void Admin::add(ServerSocket* ss, Thread* th){
   mutex.unlock();
 }
 
+//add a player the server plays
+void Admin::addAI(ServerSocket* ss, const string& name){
+  mutex.lock();
+  Player pl(ss);
+  pl.setStatus(1);
+  pl.setAI(true);
+  string guest = pl.getName();
+  players.push_back(pl);
+  threads.push_back(NULL);
+  int idx = players.size()-1;
+  plr_idx1[ss] = idx;
+  plr_idx2[guest] = idx;
+  mutex.unlock();
+  string aiName = name;
+  players[idx].set_identity(aiName, "0");
+}
+
 //end socket connection
 void Admin::end(ServerSocket* ss){
   string name;
@@ -106,19 +124,32 @@ void Admin::end(ServerSocket* ss){
       players.erase(it);
       thread = *it2;
       threads.erase(it2);
+      //the players after it moved down by one
+      for (unsigned i = 1; i < players.size(); i++){
+        plr_idx1[players[i].getSock()] = i;
+        plr_idx2[players[i].getName()] = i;
+      }
       break;
     }
   }
   mutex.unlock();
   chat(ss, std::to_string(CHAT)+ name +" left the server");
   delete ss;
-  //quit server if last player left
-  if (players.size() == 1){
+  //quit server if the last player left; the players the server plays don't count
+  bool human = false;
+  for (unsigned i = 1; i < players.size(); i++){
+    if (!players[i].isAI())
+      human = true;
+  }
+  if (!human){
     //SDL_DestroyMutex(mutex);
     exit(EXIT_SUCCESS);
   }
   if (newSs != NULL){
-    *newSs << std::to_string(CHAT)+ " It's your turn";
+    //the turn goes on with the next creature, as after an ended turn
+    Creature* next = msg.getCreature();
+    globl.getPlayer(newSs)->setLastCreature(next);
+    *newSs << std::to_string(TURN)+" "+next->getName();
     globl.chat(newSs, std::to_string(CHAT)+" It's "+ globl.getPlayer(newSs)->getName()+ "'s turn.");
   }
   //SDL_KillThread(thread);

@@ -27,6 +27,7 @@ Player::Player(ServerSocket* ss){
   sock = ss;
   name = "guest"+std::to_string((int)(int64)ss);
   lastCreat_ = NULL;
+  ai_ = false;
 }
 
 Player::Player(const Player& p){
@@ -35,6 +36,7 @@ Player::Player(const Player& p){
   sock = p.sock;
   status = p.status;
   lastCreat_ = p.lastCreat_;
+  ai_ = p.ai_;
 }
 
 Player::~Player(){
