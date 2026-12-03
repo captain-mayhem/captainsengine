@@ -14,6 +14,8 @@ public:
   static void connect(Gui::GuiElement* elem);
   //! local play button
   static void playLocal(Gui::GuiElement* elem);
+  //! single player button: local play against the computer's Umbrath
+  static void singlePlayer(Gui::GuiElement* elem);
   //! setup login
   static void setupLogin();
   //! login button
@@ -84,6 +86,10 @@ public:
   static void sell(Gui::GuiElement* elem);
   //! play umbrath button
   static void umbrath(Gui::GuiElement* elem);
+  //! the computer plays umbrath button
+  static void umbrathAI(Gui::GuiElement* elem);
+  //! adds the buttons that choose who plays Umbrath, unless someone does already
+  static void addUmbrathButtons(bool immediate);
   //! drop button
   static void drop(Gui::GuiElement* elem);
   //! pickup button

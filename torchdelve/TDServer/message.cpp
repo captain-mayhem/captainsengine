@@ -32,6 +32,7 @@
 #include "admin.h"
 #include "gamestate.h"
 #include "message.h"
+#include "umbrathai.h"
 
 using std::istringstream;
 using std::cout;
@@ -149,14 +150,22 @@ void Message::process(ServerSocket* ss, const string& cmd){
       
     case PLAY:{
       if (argv[0] == "umbrath"){
-        if(globl.setUmbrath(ss)){
-          string name = globl.getPlayer(ss)->getName();
+        //"play umbrath ai": the computer plays Umbrath
+        bool byAI = argv[1] == "ai";
+        ServerSocket* umbrathSs = byAI ? UmbrathAI::instance().getSocket() : ss;
+        if(globl.setUmbrath(umbrathSs)){
+          string name = globl.getPlayer(umbrathSs)->getName();
           for (unsigned i = 0; i < wrld.getMonsters().size(); i++){
             wrld.getMonsters()[i]->setPlayer(name);
           }
           string msg = std::to_string(PLAY)+" "+argv[0]+" "+name;
-          *ss << cmd;
-          globl.chat(ss, std::to_string(CHAT)+" "+name +" plays the evil Umbrath.");
+          if (byAI){
+            globl.chat(NULL, std::to_string(CHAT)+" The computer plays the evil Umbrath.");
+          }
+          else{
+            *ss << cmd;
+            globl.chat(ss, std::to_string(CHAT)+" "+name +" plays the evil Umbrath.");
+          }
           wait();
           globl.broadcast(msg);
         }

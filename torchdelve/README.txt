@@ -23,7 +23,8 @@ the Hearthflame Deep.
 
 Torchdelve is played over a network: a server runs the game, and every player
 joins it with a client. The heroes are played by the players; one player may
-play Umbrath, who moves the monsters and sees the whole board.
+play Umbrath, who moves the monsters and sees the whole board, or the computer
+plays him. Alone, you play the heroes against the computer's Umbrath.
 
 
 1. Starting
@@ -31,8 +32,10 @@ play Umbrath, who moves the monsters and sees the whole board.
  programs are in the install folder: TDClient (the game), TDServer (the
  server) and TDEditor (compiles the quests).
 
- To play on one computer, start TDClient and click "Play local": it starts a
- server next to it and connects. To play over a network, start the server on
+ To play alone against the computer, start TDClient and click "Single player":
+ it starts a server next to it, connects, and the computer plays Umbrath in
+ every quest you load. To play with others on one computer, click "Play
+ local": it starts a server next to it and connects. To play over a network, start the server on
  one computer:
    TDServer <port>          (28405 if you have no other wish)
  and connect each client to it with the server's address and the port.
@@ -64,7 +67,14 @@ play Umbrath, who moves the monsters and sees the whole board.
 
  The red crosses on the board are the heroes' starting fields. Click one,
  enter the name of one of your heroes and click Play. A player may place
- several heroes. To play Umbrath, click "Play Umbrath".
+ several heroes. To play Umbrath, click "Play Umbrath"; "Umbrath by AI" lets
+ the computer play him (in a single player game it always does).
+
+ The computer's Umbrath moves each monster to the field from which it can
+ attack the weakest hero in its reach, or as near to the heroes as it gets,
+ and attacks. Its monsters don't open doors and keep off traps and the quest's
+ special fields. It defends its monsters at once, and after an attack it waits
+ for the hero's "Defend" (a minute at most) before it ends the turn.
 
  Before the start, "Shop" sells equipment for the heroes' gold.
 
@@ -120,7 +130,7 @@ play Umbrath, who moves the monsters and sees the whole board.
    list players | inventory | shop
    create hero
    create game <package> <level>   load a quest (the admin)
-   play <hero>  |  play umbrath
+   play <hero>  |  play umbrath  |  play umbrath ai
    start, move, end turn
    open <direction>              w, s, a or d: up, down, left, right on the map
    attack <x> <y>, defend

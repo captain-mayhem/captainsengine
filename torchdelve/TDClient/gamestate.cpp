@@ -38,7 +38,7 @@ using CGE::ScreenText;
 TR_CHANNEL(TD_Client_Gamestate);
 
 //Constructor
-GameState::GameState() : moves_(0){
+GameState::GameState() : moves_(0), singlePlayer_(false), umbrathTaken_(false){
 }
 
 //Destructor
@@ -81,6 +81,12 @@ bool GameState::start(){
   widgets.add(in2);
 
   Button* but = new Button();
+  but->setPosition(Layout::dialog(200, 350));
+  but->setText(" Single player");
+  widgets.add(but);
+  but->setCbFunc(Menu::singlePlayer);
+
+  but = new Button();
   but->setPosition(Layout::dialog(200, 300));
   but->setText("  Play local");
   widgets.add(but);
@@ -109,6 +115,7 @@ void GameState::end(){
   //TDRenderer::instance()->setViewTo3D(false);
   plyr.saveStatus();
   plyr.resetUmbrath();
+  umbrathTaken_ = false;
   cam.positionCamera(Vector3D(-10, 8, -12), Vector3D(-9, 8, -12), Vector3D(0, 1, 0));
   status_ = INIT;
   wrld.unload();

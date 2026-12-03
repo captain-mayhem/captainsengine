@@ -31,11 +31,15 @@ class ServerSocket : private CGE::Socket
   ServerSocket();
   virtual ~ServerSocket();
   //! send message through socket
-  const ServerSocket& operator<<(const string& s) const;
+  virtual const ServerSocket& operator<<(const string& s) const;
   //! receive message from socket
   const ServerSocket& operator>>(string& s) const;
   //! accept a connection
   void accept (ServerSocket& sock);
+ protected:
+  //! a socket without a connection, for a player the server plays itself
+  struct Unconnected{};
+  explicit ServerSocket(Unconnected);
 };
 
 

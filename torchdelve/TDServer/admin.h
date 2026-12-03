@@ -46,6 +46,11 @@ class Admin{
   //Message functions
   //! Add a socket i.e. player
   void add(ServerSocket* ss, CGE::Thread* th);
+  //! Add a player that the server plays itself (no connection, no thread)
+  /*! \param ss the socket that takes what is sent to the player
+   *  \param name the player's name
+   */
+  void addAI(ServerSocket* ss, const string& name);
   //! end a socket connection
   void end(ServerSocket* ss);
   //! Chat message to specific socket
