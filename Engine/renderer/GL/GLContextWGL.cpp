@@ -61,7 +61,7 @@ public:
     }
     rc_ = createContext(desc, pixelFormat, pfd);
     if (!rc_){
-      TR_ERROR("Can't create an OpenGL 3.3 core-profile context");
+      TR_ERROR("Can't create an OpenGL core-profile context (3.3 or newer)");
       return false;
     }
     if (!wglMakeCurrent(dc_, rc_)){
@@ -129,7 +129,8 @@ private:
     retired_ = nullptr;
   }
 
-  //! the OpenGL 3.3 context, or nullptr if the driver can't create it
+  //! the newest OpenGL core-profile context from 4.6 down to 3.3, or nullptr
+  //! if the driver can't create one
   /*! wglCreateContextAttribsARB is only available with a current context,
       so a helper context comes first. It lives on a hidden window of its own,
       so the window's DC only ever gets the final context (like GLFW and SDL). */
@@ -152,14 +153,20 @@ private:
       typedef HGLRC (WINAPI *CreateContextAttribsFunc)(HDC dc, HGLRC share, const int* attribs);
       CreateContextAttribsFunc createContextAttribs = (CreateContextAttribsFunc)wglGetProcAddress("wglCreateContextAttribsARB");
       if (createContextAttribs){
-        const int attribs[] = {
-          WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
-          WGL_CONTEXT_MINOR_VERSION_ARB, 3,
-          WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-          WGL_CONTEXT_FLAGS_ARB, desc.debug ? WGL_CONTEXT_DEBUG_BIT_ARB : 0,
-          0
-        };
-        rc = createContextAttribs(dc_, nullptr, attribs);
+        //the newest core profile the driver has (drivers may give a newer
+        //version than asked for, but not all do)
+        for (const GLVersion& version : GL_VERSIONS){
+          const int attribs[] = {
+            WGL_CONTEXT_MAJOR_VERSION_ARB, version.major,
+            WGL_CONTEXT_MINOR_VERSION_ARB, version.minor,
+            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+            WGL_CONTEXT_FLAGS_ARB, desc.debug ? WGL_CONTEXT_DEBUG_BIT_ARB : 0,
+            0
+          };
+          rc = createContextAttribs(dc_, nullptr, attribs);
+          if (rc)
+            break;
+        }
       }
       else
         TR_WARN("wglCreateContextAttribsARB not available");

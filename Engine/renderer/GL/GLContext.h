@@ -8,10 +8,20 @@
 namespace CGE{
 namespace Gfx{
 
+//! an OpenGL version
+struct GLVersion{
+  int major;
+  int minor;
+};
+
+//! the desktop core-profile versions the contexts try, newest first: 4.6 is
+//! the goal, 4.3 has compute shaders, 3.3 is the minimum
+const GLVersion GL_VERSIONS[] = {{4, 6}, {4, 5}, {4, 4}, {4, 3}, {4, 2}, {4, 1}, {4, 0}, {3, 3}};
+
 //! An OpenGL context on a window, created by the GL backend
 /*! One implementation per platform: WGL (Windows), EGL on X11 (Linux) and
-    EGL with OpenGL ES (Android). On desktop it is an OpenGL 3.3 context with
-    the core profile. */
+    EGL with OpenGL ES (Android). On desktop it is the newest core-profile
+    context of GL_VERSIONS the driver can create. */
 class GLContext{
 public:
   //! the context implementation of this platform

@@ -125,6 +125,25 @@ bool ShaderLibrary::loadDesc(const std::string& vertexPath, const std::string& f
   return true;
 }
 
+bool ShaderLibrary::loadComputeDesc(const std::string& computePath, ShaderDesc& desc, const std::vector<std::string>& defines){
+  if (!loadSource(computePath, desc.computeSource))
+    return false;
+  if (!defines.empty()){
+    std::string header;
+    for (const std::string& define : defines)
+      header += "#define "+define+"\n";
+    //the messages keep the file's line numbers
+    header += "#line 1\n";
+    desc.computeSource = header+desc.computeSource;
+  }
+  desc.level = ShaderLevel::Compute;
+  desc.uniformBlocks = {{"CGE_Frame", SLOT_FRAME}, {"CGE_Draw", SLOT_DRAW}};
+  desc.textures = {{"cge_texture", SLOT_TEXTURE}};
+  if (desc.name.empty())
+    desc.name = computePath;
+  return true;
+}
+
 ShaderDesc ShaderLibrary::getBuiltinDesc(BuiltinShader shader){
   ShaderDesc desc;
   switch (shader){

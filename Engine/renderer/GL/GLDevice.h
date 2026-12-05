@@ -8,6 +8,7 @@ namespace CGE{
 namespace Gfx{
 
 class GLBuffer;
+class GLComputePipeline;
 class GLTexture;
 class GLPipeline;
 class GLRenderTarget;
@@ -16,7 +17,9 @@ class GLShader;
 //! The OpenGL render device
 /*! Owns the window's GL context (WGL, EGL on X11, or EGL with OpenGL ES on
     Android) and loads the plugin's GL functions with glad. On desktop the
-    context is OpenGL 3.3 core.
+    context is the newest core profile from OpenGL 4.6 down to 3.3, on
+    Android OpenGL ES 3.2 down to 3.0, on the web WebGL 2. Compute shaders
+    need OpenGL 4.3 or OpenGL ES 3.1 (Caps::compute).
     The resources are GL objects (buffers, textures, sampler objects,
     programs, a vertex array object per pipeline, framebuffers). A state cache
     skips GL calls that wouldn't change anything. */
@@ -35,9 +38,11 @@ public:
   std::unique_ptr<RenderTarget> createRenderTarget(const RenderTargetDesc& desc) override;
   std::unique_ptr<Shader> createShader(const ShaderDesc& desc) override;
   std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) override;
+  std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
   void updateBuffer(Buffer* buffer, size_t offset, size_t size, const void* data) override;
   void updateTexture(Texture* texture, const TextureRegion& region, const void* data) override;
   void generateMipmaps(Texture* texture) override;
+  bool readBuffer(Buffer* buffer, size_t offset, size_t size, void* data) override;
 
 protected:
   bool doInit(const NativeWindow& window, const DeviceDesc& desc) override;
@@ -56,11 +61,21 @@ protected:
   void doSetScissor(const Rect& rect) override;
   void doDraw(int vertexCount, int instanceCount, int firstVertex) override;
   void doDrawIndexed(int indexCount, int instanceCount, int firstIndex) override;
+  void doSetStorageBuffer(int slot, Buffer* buffer, size_t offset, size_t size) override;
+  void doDrawIndirect(Buffer* args, size_t offset, bool indexed) override;
+  void doSetComputePipeline(ComputePipeline* pipeline) override;
+  void doDispatch(int x, int y, int z) override;
+  void doDispatchIndirect(Buffer* args, size_t offset) override;
+  void doBarrier(int bits) override;
   bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) override;
 
 private:
   //! false (and an error) if the context can't do what the resources need
   bool checkResources(const char* call);
+  //! reads the compute limits into caps_ (OpenGL 4.3, OpenGL ES 3.1)
+  void readComputeCaps();
+  //! compiles the stages and links them into a program; 0 if that fails
+  unsigned linkProgram(const ShaderDesc& desc);
   std::unique_ptr<GLTexture> makeTexture(const TextureDesc& desc, const void* data);
   //! binds a texture to the unit used for uploads (not one of the slots)
   void bindUploadTexture(GLTexture* texture);
@@ -102,6 +117,7 @@ private:
   uint64_t arrayBuffer_;
   TextureUnit units_[MAX_TEXTURE_SLOTS+1];
   UniformBinding uniformBuffers_[MAX_UNIFORM_BUFFERS];
+  UniformBinding storageBuffers_[MAX_STORAGE_BUFFERS];
   //! zeros for uniform blocks without a buffer (bindMissingUniforms)
   std::unique_ptr<Buffer> fallbackUniforms_;
   bool renderStateKnown_;
@@ -116,6 +132,7 @@ private:
   };
   unsigned fbo_;
   GLPipeline* pipeline_;
+  GLComputePipeline* computePipeline_;
   VertexBinding vertexBuffers_[MAX_VERTEX_BUFFERS];
   GLBuffer* indexBuffer_;
   IndexType indexType_;

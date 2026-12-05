@@ -21,9 +21,12 @@ public:
   std::unique_ptr<RenderTarget> createRenderTarget(const RenderTargetDesc& desc) override;
   std::unique_ptr<Shader> createShader(const ShaderDesc& desc) override;
   std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) override;
+  std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) override;
   void updateBuffer(Buffer* buffer, size_t offset, size_t size, const void* data) override {}
   void updateTexture(Texture* texture, const TextureRegion& region, const void* data) override {}
   void generateMipmaps(Texture* texture) override {}
+  //! zeros
+  bool readBuffer(Buffer* buffer, size_t offset, size_t size, void* data) override;
 
   //! frames presented so far
   int getFrameCount() const {return frames_;}
@@ -31,6 +34,8 @@ public:
   int getDrawCount() const {return draws_;}
   //! instances those draw calls drew
   int getInstanceCount() const {return instances_;}
+  //! dispatches that reached the backend so far
+  int getDispatchCount() const {return dispatches_;}
 protected:
   bool doInit(const NativeWindow& window, const DeviceDesc& desc) override;
   void doShutdown() override {}
@@ -45,12 +50,19 @@ protected:
   void doSetScissor(const Rect& rect) override {}
   void doDraw(int vertexCount, int instanceCount, int firstVertex) override {draws_++; instances_ += instanceCount;}
   void doDrawIndexed(int indexCount, int instanceCount, int firstIndex) override {draws_++; instances_ += instanceCount;}
+  void doSetStorageBuffer(int slot, Buffer* buffer, size_t offset, size_t size) override {}
+  void doDrawIndirect(Buffer* args, size_t offset, bool indexed) override {draws_++;}
+  void doSetComputePipeline(ComputePipeline* pipeline) override {}
+  void doDispatch(int x, int y, int z) override {dispatches_++;}
+  void doDispatchIndirect(Buffer* args, size_t offset) override {dispatches_++;}
+  void doBarrier(int bits) override {}
   //! black pixels
   bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) override;
 private:
   int frames_;
   int draws_;
   int instances_;
+  int dispatches_;
 };
 
 }

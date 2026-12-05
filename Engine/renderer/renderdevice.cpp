@@ -108,6 +108,7 @@ RenderDevice::RenderDevice(){
   height_ = 0;
   state_ = State::Uninitialized;
   pipeline_ = nullptr;
+  computePipeline_ = nullptr;
   indexBufferSet_ = false;
   frameCount_ = 0;
   windowReleased_ = false;
@@ -146,6 +147,7 @@ void RenderDevice::shutdown(){
   if (state_ == State::InFrame)
     endFrame();
   doShutdown();
+  computePipeline_ = nullptr;
   state_ = State::Uninitialized;
 }
 
@@ -213,6 +215,7 @@ bool RenderDevice::beginFrame(){
   if (!doBeginFrame())
     return false;
   state_ = State::InFrame;
+  computePipeline_ = nullptr;
   ++frameCount_;
   frameStats_ = FrameStats();
   return true;
@@ -227,6 +230,7 @@ void RenderDevice::endFrame(){
   if (!checkState(State::InFrame, "endFrame"))
     return;
   doEndFrame();
+  computePipeline_ = nullptr;
   lastFrameStats_ = frameStats_;
   state_ = State::Idle;
 }
@@ -241,6 +245,8 @@ bool RenderDevice::beginPass(const PassDesc& desc){
     height = desc.target->getDesc().height;
   }
   pipeline_ = nullptr;
+  //the pass's draws change the program: dispatches after it set it again
+  computePipeline_ = nullptr;
   indexBufferSet_ = false;
   viewport_ = Viewport();
   viewport_.width = (float)width;
@@ -291,8 +297,10 @@ void RenderDevice::setIndexBuffer(Buffer* buffer, IndexType type, size_t offset)
 
 void RenderDevice::setUniformBuffer(int slot, Buffer* buffer, size_t offset, size_t size){
   TR_USE(CGE_RenderDevice);
-  if (!checkState(State::InPass, "setUniformBuffer"))
+  if (state_ == State::Uninitialized){
+    TR_ERROR("setUniformBuffer called uninitialised");
     return;
+  }
   if (slot < 0 || slot >= MAX_UNIFORM_BUFFERS || (buffer && buffer->getDesc().type != BufferType::Uniform)){
     TR_ERROR("setUniformBuffer: slot %d or the buffer is invalid", slot);
     return;
@@ -310,13 +318,38 @@ void RenderDevice::setUniformBuffer(int slot, Buffer* buffer, size_t offset, siz
 
 void RenderDevice::setTexture(int slot, Texture* texture, Sampler* sampler){
   TR_USE(CGE_RenderDevice);
-  if (!checkState(State::InPass, "setTexture"))
+  if (state_ == State::Uninitialized){
+    TR_ERROR("setTexture called uninitialised");
     return;
+  }
   if (slot < 0 || slot >= MAX_TEXTURE_SLOTS || (texture && !sampler)){
     TR_ERROR("setTexture: slot %d is invalid or the sampler is missing", slot);
     return;
   }
   doSetTexture(slot, texture, sampler);
+}
+
+void RenderDevice::setStorageBuffer(int slot, Buffer* buffer, size_t offset, size_t size){
+  TR_USE(CGE_RenderDevice);
+  if (state_ == State::Uninitialized){
+    TR_ERROR("setStorageBuffer called uninitialised");
+    return;
+  }
+  if (!checkCompute("setStorageBuffer"))
+    return;
+  if (slot < 0 || slot >= MAX_STORAGE_BUFFERS || (buffer && !buffer->getDesc().isStorage())){
+    TR_ERROR("setStorageBuffer: slot %d or the buffer is invalid", slot);
+    return;
+  }
+  if (buffer){
+    if (offset % caps_.storageBufferOffsetAlignment != 0 || offset+size > buffer->getDesc().size){
+      TR_ERROR("setStorageBuffer: offset %d / size %d don't fit the buffer", (int)offset, (int)size);
+      return;
+    }
+    if (size == 0)
+      size = buffer->getDesc().size-offset;
+  }
+  doSetStorageBuffer(slot, buffer, offset, size);
 }
 
 void RenderDevice::setViewport(const Viewport& viewport){
@@ -364,6 +397,121 @@ void RenderDevice::drawIndexed(int indexCount, int instanceCount, int firstIndex
     return;
   doDrawIndexed(indexCount, instanceCount, firstIndex);
   count(indexCount, instanceCount);
+}
+
+bool RenderDevice::checkCompute(const char* call) const{
+  TR_USE(CGE_RenderDevice);
+  if (caps_.compute)
+    return true;
+  TR_ERROR("%s: the device %s has no compute shaders", call, getName());
+  return false;
+}
+
+bool RenderDevice::checkArgs(const char* call, Buffer* args, size_t offset, size_t size) const{
+  TR_USE(CGE_RenderDevice);
+  if (!args || !args->getDesc().isStorage()){
+    TR_ERROR("%s: the arguments must be in a storage buffer", call);
+    return false;
+  }
+  if (offset % 4 != 0 || offset+size > args->getDesc().size){
+    TR_ERROR("%s: the arguments at %d don't fit the buffer", call, (int)offset);
+    return false;
+  }
+  return true;
+}
+
+void RenderDevice::drawIndirect(Buffer* args, size_t offset){
+  TR_USE(CGE_RenderDevice);
+  if (!checkState(State::InPass, "drawIndirect") || !checkCompute("drawIndirect"))
+    return;
+  if (!pipeline_){
+    TR_ERROR("drawIndirect: no pipeline set");
+    return;
+  }
+  if (!checkArgs("drawIndirect", args, offset, sizeof(DrawIndirectArgs)))
+    return;
+  doDrawIndirect(args, offset, false);
+  ++frameStats_.draws;
+  ++frameStats_.indirectDraws;
+}
+
+void RenderDevice::drawIndexedIndirect(Buffer* args, size_t offset){
+  TR_USE(CGE_RenderDevice);
+  if (!checkState(State::InPass, "drawIndexedIndirect") || !checkCompute("drawIndexedIndirect"))
+    return;
+  if (!pipeline_ || !indexBufferSet_){
+    TR_ERROR("drawIndexedIndirect: no pipeline or no index buffer set");
+    return;
+  }
+  if (!checkArgs("drawIndexedIndirect", args, offset, sizeof(DrawIndexedIndirectArgs)))
+    return;
+  doDrawIndirect(args, offset, true);
+  ++frameStats_.draws;
+  ++frameStats_.indirectDraws;
+}
+
+void RenderDevice::setComputePipeline(ComputePipeline* pipeline){
+  TR_USE(CGE_RenderDevice);
+  if (state_ == State::Uninitialized || state_ == State::InPass){
+    TR_ERROR("setComputePipeline must be called outside passes");
+    return;
+  }
+  if (!pipeline || !checkCompute("setComputePipeline"))
+    return;
+  computePipeline_ = pipeline;
+  doSetComputePipeline(pipeline);
+}
+
+void RenderDevice::dispatch(int x, int y, int z){
+  TR_USE(CGE_RenderDevice);
+  if (state_ == State::Uninitialized || state_ == State::InPass){
+    TR_ERROR("dispatch must be called outside passes");
+    return;
+  }
+  if (!checkCompute("dispatch"))
+    return;
+  if (!computePipeline_){
+    TR_ERROR("dispatch: no compute pipeline set");
+    return;
+  }
+  if (x <= 0 || y <= 0 || z <= 0)
+    return;
+  if (x > caps_.maxComputeWorkGroupCount[0] || y > caps_.maxComputeWorkGroupCount[1] || z > caps_.maxComputeWorkGroupCount[2]){
+    TR_ERROR("dispatch: %dx%dx%d work groups are more than the device allows (%dx%dx%d)", x, y, z,
+      caps_.maxComputeWorkGroupCount[0], caps_.maxComputeWorkGroupCount[1], caps_.maxComputeWorkGroupCount[2]);
+    return;
+  }
+  doDispatch(x, y, z);
+  ++frameStats_.dispatches;
+}
+
+void RenderDevice::dispatchIndirect(Buffer* args, size_t offset){
+  TR_USE(CGE_RenderDevice);
+  if (state_ == State::Uninitialized || state_ == State::InPass){
+    TR_ERROR("dispatchIndirect must be called outside passes");
+    return;
+  }
+  if (!checkCompute("dispatchIndirect"))
+    return;
+  if (!computePipeline_){
+    TR_ERROR("dispatchIndirect: no compute pipeline set");
+    return;
+  }
+  if (!checkArgs("dispatchIndirect", args, offset, sizeof(DispatchIndirectArgs)))
+    return;
+  doDispatchIndirect(args, offset);
+  ++frameStats_.dispatches;
+}
+
+void RenderDevice::barrier(int bits){
+  TR_USE(CGE_RenderDevice);
+  if (state_ == State::Uninitialized){
+    TR_ERROR("barrier called uninitialised");
+    return;
+  }
+  if (!caps_.compute || (bits & BARRIER_ALL) == 0)
+    return;
+  doBarrier(bits & BARRIER_ALL);
 }
 
 bool RenderDevice::readPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){

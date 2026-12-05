@@ -55,6 +55,8 @@ public:
       TR_ERROR("No EGL config for OpenGL ES 3.0");
       return false;
     }
+    //version 3 gives the newest OpenGL ES 3.x the device has (3.2 where
+    //it can, with compute shaders from 3.1)
     const EGLint ctxAttribs[] = {
       EGL_CONTEXT_CLIENT_VERSION, 3,
       EGL_NONE

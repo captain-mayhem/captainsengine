@@ -69,7 +69,7 @@ private:
 
 class GLShader : public Shader{
 public:
-  GLShader(const std::string& name, GLuint program) : Shader(name), program_(program), serial_(nextGLSerial()) {}
+  GLShader(const std::string& name, GLuint program, bool compute) : Shader(name, compute), program_(program), serial_(nextGLSerial()) {}
   ~GLShader();
   GLuint getProgram() const {return program_;}
   uint64_t getSerial() const {return serial_;}
@@ -109,6 +109,13 @@ private:
   GLuint vao_;
   GLenum mode_;
   uint64_t serial_;
+};
+
+//! a compute shader's program (owned by its shader)
+class GLComputePipeline : public ComputePipeline{
+public:
+  explicit GLComputePipeline(const ComputePipelineDesc& desc) : ComputePipeline(desc) {}
+  GLShader* getShader() const {return (GLShader*)desc_.shader;}
 };
 
 class GLRenderTarget : public RenderTarget{

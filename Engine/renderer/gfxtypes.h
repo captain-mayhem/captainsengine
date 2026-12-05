@@ -20,6 +20,8 @@ const int MAX_VERTEX_ATTRIBUTES = 16;
 const int MAX_UNIFORM_BUFFERS = 12;
 const int MAX_TEXTURE_SLOTS = 16;
 const int MAX_COLOR_ATTACHMENTS = 4;
+//! storage buffer slots (setStorageBuffer); OpenGL ES 3.1 guarantees 4 in compute shaders
+const int MAX_STORAGE_BUFFERS = 8;
 
 //! the window a device renders into, as native handles
 /*! The window backends fill this in; the render backend creates its context
@@ -65,6 +67,30 @@ struct Caps{
   float maxAnisotropy = 1;
   //! FillMode::Wireframe works (not on OpenGL ES / WebGL)
   bool wireframe = false;
+  //! the backend's API version, major*10+minor (e.g. 46 for OpenGL 4.6, 32
+  //! for OpenGL ES 3.2, 30 for WebGL 2)
+  int apiVersion = 0;
+  //! the API is OpenGL ES or WebGL
+  bool embedded = false;
+  //! compute shaders, storage buffers, indirect draws and dispatches
+  //! (OpenGL 4.3, OpenGL ES 3.1; not WebGL 2)
+  /*! Code that uses them needs another path where this is false, since
+      the web never has them. */
+  bool compute = false;
+  //! the most work groups of a dispatch in x, y and z
+  int maxComputeWorkGroupCount[3] = {0, 0, 0};
+  //! the largest work group in x, y and z, and its most invocations
+  int maxComputeWorkGroupSize[3] = {0, 0, 0};
+  int maxComputeWorkGroupInvocations = 0;
+  //! bytes of shared memory in a work group
+  int maxComputeSharedMemorySize = 0;
+  //! the largest storage block in bytes
+  int maxStorageBufferSize = 0;
+  //! storage buffer offsets in setStorageBuffer must be multiples of this
+  int storageBufferOffsetAlignment = 1;
+  //! storage blocks a vertex shader may use (0 on many OpenGL ES GPUs: read
+  //! the data as vertex attributes there instead)
+  int maxVertexStorageBuffers = 0;
 };
 
 //! how the backend's clip space differs from OpenGL's
@@ -112,6 +138,8 @@ enum class BufferType{
   Vertex,
   Index,
   Uniform,
+  //! only a storage buffer (BufferDesc::storage is implied)
+  Storage,
 };
 
 enum class Usage{
@@ -133,6 +161,56 @@ struct BufferDesc{
   Usage usage = Usage::Immutable;
   //! size in bytes; uniform buffers use the std140 layout
   size_t size = 0;
+  //! can also be a storage buffer (setStorageBuffer), e.g. a vertex buffer
+  //! that a compute shader writes; needs Caps::compute
+  /*! Only storage buffers can hold the arguments of indirect draws and
+      dispatches. */
+  bool storage = false;
+
+  //! is it a storage buffer, by its type or the flag?
+  bool isStorage() const {return storage || type == BufferType::Storage;}
+};
+
+//! the arguments of RenderDevice::drawIndirect in a storage buffer
+/*! firstInstance must be 0 on OpenGL ES. */
+struct DrawIndirectArgs{
+  uint32_t vertexCount = 0;
+  uint32_t instanceCount = 0;
+  uint32_t firstVertex = 0;
+  uint32_t firstInstance = 0;
+};
+
+//! the arguments of RenderDevice::drawIndexedIndirect in a storage buffer
+/*! firstInstance must be 0 on OpenGL ES. */
+struct DrawIndexedIndirectArgs{
+  uint32_t indexCount = 0;
+  uint32_t instanceCount = 0;
+  uint32_t firstIndex = 0;
+  int32_t baseVertex = 0;
+  uint32_t firstInstance = 0;
+};
+
+//! the arguments of RenderDevice::dispatchIndirect in a storage buffer: the work groups
+struct DispatchIndirectArgs{
+  uint32_t x = 1;
+  uint32_t y = 1;
+  uint32_t z = 1;
+};
+
+//! what a barrier (RenderDevice::barrier) makes later commands see of the
+//! storage buffers that compute shaders wrote before
+enum BarrierBit{
+  //! shaders reading or writing storage buffers
+  BARRIER_STORAGE = 1,
+  //! vertex and index buffers
+  BARRIER_VERTEX = 2,
+  //! the arguments of indirect draws and dispatches
+  BARRIER_INDIRECT = 4,
+  //! uniform buffers
+  BARRIER_UNIFORM = 8,
+  //! updateBuffer (readBuffer waits by itself)
+  BARRIER_UPDATE = 16,
+  BARRIER_ALL = 31,
 };
 
 // --- textures and samplers ---
@@ -266,10 +344,27 @@ struct SlotBinding{
   int slot = 0;
 };
 
+//! the GLSL a shader is written in
+enum class ShaderLevel{
+  //! the common subset of GLSL 3.30 and GLSL ES 3.00 (WebGL 2)
+  Base,
+  //! GLSL 4.30 / GLSL ES 3.10: storage blocks, compute shaders, binding
+  //! qualifiers; needs Caps::compute
+  Compute,
+};
+
+//! a shader: a vertex and a fragment shader, or a compute shader
+/*! Storage blocks name their slot in the source, with
+    layout(std430, binding = n), since OpenGL ES can't bind them by name. */
 struct ShaderDesc{
   //! the source without a #version line (the backend adds it)
   std::string vertexSource;
   std::string fragmentSource;
+  //! a compute shader instead of the vertex and fragment shaders (the level is Compute)
+  std::string computeSource;
+  //! the level of the vertex and fragment shaders (e.g. Compute to read
+  //! storage buffers, see Caps::maxVertexStorageBuffers)
+  ShaderLevel level = ShaderLevel::Base;
   //! uniform blocks to uniform buffer slots (setUniformBuffer)
   std::vector<SlotBinding> uniformBlocks;
   //! samplers to texture slots (setTexture)
@@ -422,6 +517,14 @@ struct PipelineDesc{
   BlendState blend;
   DepthState depth;
   RasterState raster;
+  //! for messages
+  std::string name;
+};
+
+//! a compute shader ready to dispatch (needs Caps::compute)
+struct ComputePipelineDesc{
+  //! a shader made from ShaderDesc::computeSource
+  Shader* shader = nullptr;
   //! for messages
   std::string name;
 };

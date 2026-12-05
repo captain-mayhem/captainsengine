@@ -12,7 +12,7 @@ if (NOT DEFINED PREFIX)
 	set(PREFIX "engine/")
 endif()
 
-file(GLOB files RELATIVE ${SOURCE_DIR} ${SOURCE_DIR}/*.glsl ${SOURCE_DIR}/*.vert ${SOURCE_DIR}/*.frag)
+file(GLOB files RELATIVE ${SOURCE_DIR} ${SOURCE_DIR}/*.glsl ${SOURCE_DIR}/*.vert ${SOURCE_DIR}/*.frag ${SOURCE_DIR}/*.comp)
 list(SORT files)
 set(entries "")
 foreach(name ${files})

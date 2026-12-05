@@ -65,7 +65,7 @@ public:
     }
     ctx_ = createContext(desc);
     if (ctx_ == EGL_NO_CONTEXT){
-      TR_ERROR("Can't create an OpenGL 3.3 core-profile context (error 0x%x)", eglGetError());
+      TR_ERROR("Can't create an OpenGL core-profile context, 3.3 or newer (error 0x%x)", eglGetError());
       return false;
     }
     if (!eglMakeCurrent(display_, surface_, surface_, ctx_)){
@@ -166,15 +166,21 @@ private:
     return true;
   }
 
+  //! the newest core-profile context of GL_VERSIONS
   EGLContext createContext(const DeviceDesc& desc){
-    const EGLint attribs[] = {
-      EGL_CONTEXT_MAJOR_VERSION_KHR, 3,
-      EGL_CONTEXT_MINOR_VERSION_KHR, 3,
-      EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT_KHR,
-      EGL_CONTEXT_FLAGS_KHR, desc.debug ? EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR : 0,
-      EGL_NONE
-    };
-    return eglCreateContext(display_, config_, EGL_NO_CONTEXT, attribs);
+    for (const GLVersion& version : GL_VERSIONS){
+      const EGLint attribs[] = {
+        EGL_CONTEXT_MAJOR_VERSION_KHR, version.major,
+        EGL_CONTEXT_MINOR_VERSION_KHR, version.minor,
+        EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT_KHR,
+        EGL_CONTEXT_FLAGS_KHR, desc.debug ? EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR : 0,
+        EGL_NONE
+      };
+      EGLContext ctx = eglCreateContext(display_, config_, EGL_NO_CONTEXT, attribs);
+      if (ctx != EGL_NO_CONTEXT)
+        return ctx;
+    }
+    return EGL_NO_CONTEXT;
   }
 
   EGLDisplay display_;

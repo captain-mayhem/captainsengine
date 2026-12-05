@@ -14,14 +14,17 @@ class Matrix;
 
 //! The backend-neutral render device interface
 /*! A RenderDevice is implemented once per graphics API (renderer/GL/ for
-    OpenGL 3.3 core, OpenGL ES 3.0 and WebGL 2). Backends are chosen by name
+    OpenGL 4.6 down to 3.3 core, OpenGL ES 3.2 down to 3.0, and WebGL 2). Backends are chosen by name
     with RenderDevice::create; on desktop they are plugin libraries next to
     the engine library (CGE_GL.dll / libCGE_GL.so).
     The device owns the graphics context of the window: the window backends
     only provide native handles (NativeWindow).
     Drawing follows the model of Vulkan and Direct3D 12: immutable resources,
     pipeline state objects instead of state toggles, resources bound to
-    numbered slots, and draw calls inside passes inside frames. */
+    numbered slots, and draw calls inside passes inside frames. Compute
+    shaders (where Caps::compute says so) are dispatched outside passes, in
+    or outside frames, with explicit barriers between a dispatch and what
+    reads its results. */
 namespace Gfx{
 
 //! base of all device resources; destroyed by deleting them
@@ -61,9 +64,12 @@ protected:
 class CGE_API Shader : public Resource{
 public:
   const std::string& getName() const {return name_;}
+  //! made from a compute source (ComputePipelineDesc), not for drawing
+  bool isCompute() const {return compute_;}
 protected:
-  explicit Shader(const std::string& name) : name_(name) {}
+  Shader(const std::string& name, bool compute) : name_(name), compute_(compute) {}
   std::string name_;
+  bool compute_;
 };
 
 class CGE_API Pipeline : public Resource{
@@ -72,6 +78,14 @@ public:
 protected:
   explicit Pipeline(const PipelineDesc& desc) : desc_(desc) {}
   PipelineDesc desc_;
+};
+
+class CGE_API ComputePipeline : public Resource{
+public:
+  const ComputePipelineDesc& getDesc() const {return desc_;}
+protected:
+  explicit ComputePipeline(const ComputePipelineDesc& desc) : desc_(desc) {}
+  ComputePipelineDesc desc_;
 };
 
 class CGE_API RenderTarget : public Resource{
@@ -156,12 +170,17 @@ public:
   //! compiles and links a shader; nullptr (and an error message) if that fails
   virtual std::unique_ptr<Shader> createShader(const ShaderDesc& desc) = 0;
   virtual std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) = 0;
+  //! a compute pipeline; nullptr without Caps::compute
+  virtual std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDesc& desc) = 0;
   //! writes size bytes at offset; not for Immutable buffers
   virtual void updateBuffer(Buffer* buffer, size_t offset, size_t size, const void* data) = 0;
   //! writes a region of a texture (tightly packed)
   virtual void updateTexture(Texture* texture, const TextureRegion& region, const void* data) = 0;
   //! fills mip levels 1 and up from level 0
   virtual void generateMipmaps(Texture* texture) = 0;
+  //! reads size bytes at offset of a storage buffer, after the commands so
+  //! far have written it (it waits for them; slow: for tests and tools)
+  virtual bool readBuffer(Buffer* buffer, size_t offset, size_t size, void* data) = 0;
 
   // --- frames and passes ---
 
@@ -180,6 +199,10 @@ public:
     //! the vertices or indices of one instance of each call, together
     int vertices = 0;
     int passes = 0;
+    //! indirect draws (counted in draws, but their instances and vertices aren't known)
+    int indirectDraws = 0;
+    //! dispatch and dispatchIndirect calls
+    int dispatches = 0;
   };
   //! the frame being drawn so far (since beginFrame)
   const FrameStats& getFrameStats() const {return frameStats_;}
@@ -193,18 +216,42 @@ public:
   //! the viewport of the current or last pass, in pixels
   const Viewport& getViewport() const {return viewport_;}
 
+  // --- bindings: in a pass for draws, outside passes for dispatches ---
+
+  //! binds size bytes from offset (0: the rest of the buffer) to a uniform slot
+  void setUniformBuffer(int slot, Buffer* buffer, size_t offset = 0, size_t size = 0);
+  void setTexture(int slot, Texture* texture, Sampler* sampler);
+  //! binds size bytes from offset (0: the rest of the buffer) to a storage slot
+  /*! The slot is the block's layout(binding = n). Needs Caps::compute. */
+  void setStorageBuffer(int slot, Buffer* buffer, size_t offset = 0, size_t size = 0);
+
   // --- inside a pass ---
 
   void setPipeline(Pipeline* pipeline);
   void setVertexBuffer(int slot, Buffer* buffer, size_t offset = 0);
   void setIndexBuffer(Buffer* buffer, IndexType type, size_t offset = 0);
-  //! binds size bytes from offset (0: the rest of the buffer) to a uniform slot
-  void setUniformBuffer(int slot, Buffer* buffer, size_t offset = 0, size_t size = 0);
-  void setTexture(int slot, Texture* texture, Sampler* sampler);
   void setViewport(const Viewport& viewport);
   void setScissor(const Rect& rect);
   void draw(int vertexCount, int instanceCount = 1, int firstVertex = 0);
   void drawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0);
+  //! draws with the DrawIndirectArgs at offset in a storage buffer (needs Caps::compute)
+  void drawIndirect(Buffer* args, size_t offset = 0);
+  //! draws with the DrawIndexedIndirectArgs at offset in a storage buffer (needs
+  //! Caps::compute); the index buffer must be set with offset 0
+  void drawIndexedIndirect(Buffer* args, size_t offset = 0);
+
+  // --- compute, outside passes (needs Caps::compute) ---
+
+  //! the pipeline of the following dispatches; beginFrame, endFrame and
+  //! beginPass forget it
+  void setComputePipeline(ComputePipeline* pipeline);
+  //! runs the compute pipeline's shader on x*y*z work groups
+  void dispatch(int x, int y = 1, int z = 1);
+  //! dispatches the DispatchIndirectArgs at offset in a storage buffer
+  void dispatchIndirect(Buffer* args, size_t offset = 0);
+  //! makes the later commands see what compute shaders wrote before, in the
+  //! ways the BarrierBits say (in or outside passes)
+  void barrier(int bits);
 
   // --- reading back ---
 
@@ -241,6 +288,12 @@ protected:
   virtual void doSetScissor(const Rect& rect) = 0;
   virtual void doDraw(int vertexCount, int instanceCount, int firstVertex) = 0;
   virtual void doDrawIndexed(int indexCount, int instanceCount, int firstIndex) = 0;
+  virtual void doSetStorageBuffer(int slot, Buffer* buffer, size_t offset, size_t size) = 0;
+  virtual void doDrawIndirect(Buffer* args, size_t offset, bool indexed) = 0;
+  virtual void doSetComputePipeline(ComputePipeline* pipeline) = 0;
+  virtual void doDispatch(int x, int y, int z) = 0;
+  virtual void doDispatchIndirect(Buffer* args, size_t offset) = 0;
+  virtual void doBarrier(int bits) = 0;
   virtual bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) = 0;
 
   Caps caps_;
@@ -259,8 +312,13 @@ private:
   bool checkState(State expected, const char* call) const;
   //! a draw call into the frame's statistics
   void count(int vertexCount, int instanceCount);
+  //! false (and an error) without Caps::compute
+  bool checkCompute(const char* call) const;
+  //! false (and an error) if args isn't a storage buffer with size bytes at offset
+  bool checkArgs(const char* call, Buffer* args, size_t offset, size_t size) const;
   State state_;
   Pipeline* pipeline_;
+  ComputePipeline* computePipeline_;
   bool indexBufferSet_;
   uint64_t frameCount_;
   FrameStats frameStats_;

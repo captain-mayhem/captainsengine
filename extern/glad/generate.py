@@ -18,7 +18,7 @@ import tempfile
 import venv
 
 GLAD_VERSION = "2.0.8"
-API = "gl:core=3.3"
+API = "gl:core=4.6"
 EXTENSIONS = [
     "GL_ARB_texture_filter_anisotropic",
     "GL_EXT_texture_filter_anisotropic",

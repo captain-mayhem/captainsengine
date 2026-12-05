@@ -35,6 +35,18 @@ const char* SHADER_HEADER =
   //the source's own line numbers in the compiler's messages
   "#line 1\n";
 
+//! the header of ShaderLevel::Compute and of compute shaders
+const char* COMPUTE_HEADER =
+#if defined(CGE_GLES)
+  "#version 310 es\n"
+  "precision highp float;\n"
+  "precision highp int;\n"
+  "precision highp sampler2DArray;\n"
+#else
+  "#version 430 core\n"
+#endif
+  "#line 1\n";
+
 #if !defined(CGE_GLES)
 GLADapiproc loadGLFunction(void* context, const char* name){
   return (GLADapiproc)((GLContext*)context)->getProcAddress(name);
@@ -199,16 +211,17 @@ const GLenum TEXTURE_MAX_ANISOTROPY = GL_TEXTURE_MAX_ANISOTROPY;
 #endif
 
 //! compiles one stage with the version header; 0 (and an error) if that fails
-GLuint compileStage(GLenum stage, const std::string& source, const std::string& name){
+GLuint compileStage(GLenum stage, const std::string& source, const std::string& name, ShaderLevel level){
   TR_USE(CGE_Renderer_GL);
   GLuint shader = glCreateShader(stage);
-  const GLchar* sources[] = {SHADER_HEADER, source.c_str()};
+  const GLchar* sources[] = {level == ShaderLevel::Compute ? COMPUTE_HEADER : SHADER_HEADER, source.c_str()};
   glShaderSource(shader, 2, sources, nullptr);
   glCompileShader(shader);
   GLint ok = GL_FALSE;
   glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
   if (!ok){
-    TR_ERROR("The %s shader of %s doesn't compile:\n%s", stage == GL_VERTEX_SHADER ? "vertex" : "fragment", name.c_str(), infoLog(shader, false).c_str());
+    const char* kind = stage == GL_VERTEX_SHADER ? "vertex" : stage == GL_FRAGMENT_SHADER ? "fragment" : "compute";
+    TR_ERROR("The %s shader of %s doesn't compile:\n%s", kind, name.c_str(), infoLog(shader, false).c_str());
     glDeleteShader(shader);
     return 0;
   }
@@ -224,6 +237,7 @@ GLDevice::GLDevice(){
   vsyncInterval_ = 1;
   fbo_ = 0;
   pipeline_ = nullptr;
+  computePipeline_ = nullptr;
   indexBuffer_ = nullptr;
   indexType_ = IndexType::UInt16;
   indexOffset_ = 0;
@@ -252,9 +266,19 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   GLint major = 2;
   glGetIntegerv(GL_MAJOR_VERSION, &major);
   while (glGetError() != GL_NO_ERROR){}
+  GLint minor = 0;
+  glGetIntegerv(GL_MINOR_VERSION, &minor);
+  while (glGetError() != GL_NO_ERROR){}
   resourcesSupported_ = major >= 3;
   if (!resourcesSupported_)
     TR_WARN("Not an OpenGL ES 3.0 context: the device can only clear");
+  caps_.apiVersion = major*10+minor;
+  caps_.embedded = true;
+#if defined(CGE_GL_COMPUTE)
+  caps_.compute = caps_.apiVersion >= 31;
+#else
+  caps_.compute = false;
+#endif
 #else
   int version = gladLoadGLUserPtr(loadGLFunction, context_.get());
   if (!version){
@@ -272,6 +296,9 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   resourcesSupported_ = GLAD_GL_VERSION_3_3 != 0;
   if (!resourcesSupported_)
     TR_WARN("Not an OpenGL 3.3 context: the device can only clear");
+  caps_.apiVersion = GLAD_VERSION_MAJOR(version)*10+GLAD_VERSION_MINOR(version);
+  caps_.embedded = false;
+  caps_.compute = GLAD_GL_VERSION_4_3 != 0;
   if (desc.debug && GLAD_GL_KHR_debug){
     glEnable(GL_DEBUG_OUTPUT);
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
@@ -322,6 +349,8 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   }
   caps_.wireframe = true;
 #endif
+  readComputeCaps();
+  TR_INFO("Compute shaders: %s", caps_.compute ? "yes" : "no");
   //OpenGL's conventions are the reference, so nothing differs
   clipSpace_ = ClipSpace();
 
@@ -359,6 +388,32 @@ void GLDevice::doEndFrame(){
   context_->swapBuffers();
 }
 
+void GLDevice::readComputeCaps(){
+#if defined(CGE_GL_COMPUTE)
+  if (!caps_.compute)
+    return;
+  for (GLuint i = 0; i < 3; i++){
+    GLint value = 0;
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, i, &value);
+    caps_.maxComputeWorkGroupCount[i] = value;
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, i, &value);
+    caps_.maxComputeWorkGroupSize[i] = value;
+  }
+  GLint value = 0;
+  glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &value);
+  caps_.maxComputeWorkGroupInvocations = value;
+  glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &value);
+  caps_.maxComputeSharedMemorySize = value;
+  glGetIntegerv(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &value);
+  //drivers with 2 GB or more say so as a negative int
+  caps_.maxStorageBufferSize = value < 0 ? 0x7fffffff : value;
+  glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &value);
+  caps_.storageBufferOffsetAlignment = (std::max)(value, 1);
+  glGetIntegerv(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS, &value);
+  caps_.maxVertexStorageBuffers = value;
+#endif
+}
+
 bool GLDevice::checkResources(const char* call){
   TR_USE(CGE_Renderer_GL);
   if (resourcesSupported_)
@@ -377,6 +432,8 @@ void GLDevice::invalidateState(){
   for (TextureUnit& unit : units_)
     unit = {GL_UNKNOWN, 0, GL_UNKNOWN};
   for (UniformBinding& binding : uniformBuffers_)
+    binding = {GL_UNKNOWN, 0, 0};
+  for (UniformBinding& binding : storageBuffers_)
     binding = {GL_UNKNOWN, 0, 0};
   renderStateKnown_ = false;
 }
@@ -696,6 +753,135 @@ void GLDevice::doDrawIndexed(int indexCount, int instanceCount, int firstIndex){
     glDrawElementsInstanced(pipeline_->getMode(), indexCount, type, (const void*)offset, instanceCount);
 }
 
+// --- compute and storage buffers (CGE_GL_COMPUTE; RenderDevice checks Caps::compute) ---
+
+void GLDevice::doSetStorageBuffer(int slot, Buffer* buffer, size_t offset, size_t size){
+#if defined(CGE_GL_COMPUTE)
+  GLBuffer* glBuffer = (GLBuffer*)buffer;
+  UniformBinding& binding = storageBuffers_[slot];
+  uint64_t serial = glBuffer ? glBuffer->getSerial() : 0;
+  if (binding.buffer == serial && binding.offset == offset && binding.size == size)
+    return;
+  if (glBuffer)
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, glBuffer->getId(), offset, size);
+  else
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, 0);
+  binding = {serial, offset, size};
+#endif
+}
+
+void GLDevice::doDrawIndirect(Buffer* args, size_t offset, bool indexed){
+#if defined(CGE_GL_COMPUTE)
+  TR_USE(CGE_Renderer_GL);
+  if (indexed && indexOffset_ != 0){
+    //the arguments' firstIndex is all there is
+    TR_ERROR("drawIndexedIndirect: the index buffer must be set with offset 0");
+    return;
+  }
+  if (!prepareDraw(indexed))
+    return;
+  glBindBuffer(GL_DRAW_INDIRECT_BUFFER, ((GLBuffer*)args)->getId());
+  if (indexed){
+    GLenum type = indexType_ == IndexType::UInt32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+    glDrawElementsIndirect(pipeline_->getMode(), type, (const void*)offset);
+  }
+  else
+    glDrawArraysIndirect(pipeline_->getMode(), (const void*)offset);
+#endif
+}
+
+void GLDevice::doSetComputePipeline(ComputePipeline* pipeline){
+  computePipeline_ = (GLComputePipeline*)pipeline;
+  bindProgram(computePipeline_->getShader());
+}
+
+void GLDevice::doDispatch(int x, int y, int z){
+#if defined(CGE_GL_COMPUTE)
+  //a draw since setComputePipeline may have changed the program
+  bindProgram(computePipeline_->getShader());
+  bindMissingUniforms(computePipeline_->getShader());
+  glDispatchCompute(x, y, z);
+#endif
+}
+
+void GLDevice::doDispatchIndirect(Buffer* args, size_t offset){
+#if defined(CGE_GL_COMPUTE)
+  bindProgram(computePipeline_->getShader());
+  bindMissingUniforms(computePipeline_->getShader());
+  glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, ((GLBuffer*)args)->getId());
+  glDispatchComputeIndirect((GLintptr)offset);
+#endif
+}
+
+void GLDevice::doBarrier(int bits){
+#if defined(CGE_GL_COMPUTE)
+  GLbitfield mask = 0;
+  if (bits & BARRIER_STORAGE)
+    mask |= GL_SHADER_STORAGE_BARRIER_BIT;
+  if (bits & BARRIER_VERTEX)
+    mask |= GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT;
+  if (bits & BARRIER_INDIRECT)
+    mask |= GL_COMMAND_BARRIER_BIT;
+  if (bits & BARRIER_UNIFORM)
+    mask |= GL_UNIFORM_BARRIER_BIT;
+  if (bits & BARRIER_UPDATE)
+    mask |= GL_BUFFER_UPDATE_BARRIER_BIT;
+  glMemoryBarrier(mask);
+#endif
+}
+
+bool GLDevice::readBuffer(Buffer* buffer, size_t offset, size_t size, void* data){
+  TR_USE(CGE_Renderer_GL);
+  if (!buffer || !checkResources("readBuffer"))
+    return false;
+  if (!caps_.compute || !buffer->getDesc().isStorage()){
+    TR_ERROR("readBuffer: only storage buffers can be read (with Caps::compute)");
+    return false;
+  }
+  if (offset+size > buffer->getDesc().size || size == 0){
+    TR_ERROR("readBuffer: %d bytes at %d don't fit into %d", (int)size, (int)offset, (int)buffer->getDesc().size);
+    return false;
+  }
+#if defined(CGE_GL_COMPUTE)
+  glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+  glBindBuffer(GL_COPY_READ_BUFFER, ((GLBuffer*)buffer)->getId());
+#if defined(CGE_GLES)
+  //OpenGL ES has no glGetBufferSubData
+  void* mapped = glMapBufferRange(GL_COPY_READ_BUFFER, offset, size, GL_MAP_READ_BIT);
+  if (mapped){
+    memcpy(data, mapped, size);
+    glUnmapBuffer(GL_COPY_READ_BUFFER);
+  }
+  glBindBuffer(GL_COPY_READ_BUFFER, 0);
+  if (!mapped){
+    TR_ERROR("readBuffer: the buffer can't be mapped");
+    return false;
+  }
+#else
+  glGetBufferSubData(GL_COPY_READ_BUFFER, offset, size, data);
+  glBindBuffer(GL_COPY_READ_BUFFER, 0);
+#endif
+  return true;
+#else
+  return false;
+#endif
+}
+
+std::unique_ptr<ComputePipeline> GLDevice::createComputePipeline(const ComputePipelineDesc& desc){
+  TR_USE(CGE_Renderer_GL);
+  if (!checkResources("createComputePipeline"))
+    return nullptr;
+  if (!caps_.compute){
+    TR_ERROR("createComputePipeline %s: no compute shaders (OpenGL %d.%d)", desc.name.c_str(), caps_.apiVersion/10, caps_.apiVersion%10);
+    return nullptr;
+  }
+  if (!desc.shader || !desc.shader->isCompute()){
+    TR_ERROR("createComputePipeline %s: no compute shader", desc.name.c_str());
+    return nullptr;
+  }
+  return std::make_unique<GLComputePipeline>(desc);
+}
+
 bool GLDevice::doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){
   if (target && !checkResources("readPixels"))
     return false;
@@ -719,6 +905,10 @@ std::unique_ptr<Buffer> GLDevice::createBuffer(const BufferDesc& desc, const voi
     return nullptr;
   if (desc.size == 0){
     TR_ERROR("createBuffer: the size is 0");
+    return nullptr;
+  }
+  if (desc.isStorage() && !caps_.compute){
+    TR_ERROR("createBuffer: storage buffers need compute shaders (OpenGL 4.3, OpenGL ES 3.1)");
     return nullptr;
   }
   if (desc.type == BufferType::Uniform && desc.size > (size_t)caps_.maxUniformBufferSize)
@@ -956,34 +1146,68 @@ std::unique_ptr<RenderTarget> GLDevice::createRenderTarget(const RenderTargetDes
   return target;
 }
 
-std::unique_ptr<Shader> GLDevice::createShader(const ShaderDesc& desc){
+unsigned GLDevice::linkProgram(const ShaderDesc& desc){
   TR_USE(CGE_Renderer_GL);
-  if (!checkResources("createShader"))
-    return nullptr;
-  GLuint vertex = compileStage(GL_VERTEX_SHADER, desc.vertexSource, desc.name);
-  if (!vertex)
-    return nullptr;
-  GLuint fragment = compileStage(GL_FRAGMENT_SHADER, desc.fragmentSource, desc.name);
-  if (!fragment){
-    glDeleteShader(vertex);
-    return nullptr;
+  std::vector<GLuint> stages;
+  bool compiled = true;
+  if (!desc.computeSource.empty()){
+#if defined(CGE_GL_COMPUTE)
+    GLuint compute = compileStage(GL_COMPUTE_SHADER, desc.computeSource, desc.name, ShaderLevel::Compute);
+    compiled = compute != 0;
+    if (compiled)
+      stages.push_back(compute);
+#else
+    compiled = false;
+#endif
+  }
+  else{
+    GLuint vertex = compileStage(GL_VERTEX_SHADER, desc.vertexSource, desc.name, desc.level);
+    compiled = vertex != 0;
+    if (compiled){
+      stages.push_back(vertex);
+      GLuint fragment = compileStage(GL_FRAGMENT_SHADER, desc.fragmentSource, desc.name, desc.level);
+      compiled = fragment != 0;
+      if (compiled)
+        stages.push_back(fragment);
+    }
+  }
+  if (!compiled){
+    for (GLuint stage : stages)
+      glDeleteShader(stage);
+    return 0;
   }
   GLuint program = glCreateProgram();
-  glAttachShader(program, vertex);
-  glAttachShader(program, fragment);
+  for (GLuint stage : stages)
+    glAttachShader(program, stage);
   glLinkProgram(program);
-  glDetachShader(program, vertex);
-  glDetachShader(program, fragment);
-  glDeleteShader(vertex);
-  glDeleteShader(fragment);
+  for (GLuint stage : stages){
+    glDetachShader(program, stage);
+    glDeleteShader(stage);
+  }
   GLint ok = GL_FALSE;
   glGetProgramiv(program, GL_LINK_STATUS, &ok);
   if (!ok){
     TR_ERROR("Shader %s doesn't link:\n%s", desc.name.c_str(), infoLog(program, true).c_str());
     glDeleteProgram(program);
+    return 0;
+  }
+  return program;
+}
+
+std::unique_ptr<Shader> GLDevice::createShader(const ShaderDesc& desc){
+  TR_USE(CGE_Renderer_GL);
+  if (!checkResources("createShader"))
+    return nullptr;
+  bool compute = !desc.computeSource.empty();
+  if ((compute || desc.level == ShaderLevel::Compute) && !caps_.compute){
+    TR_ERROR("Shader %s needs compute shaders, which OpenGL %s%d.%d doesn't have", desc.name.c_str(),
+      caps_.embedded ? "ES " : "", caps_.apiVersion/10, caps_.apiVersion%10);
     return nullptr;
   }
-  auto shader = std::make_unique<GLShader>(desc.name, program);
+  GLuint program = linkProgram(desc);
+  if (!program)
+    return nullptr;
+  auto shader = std::make_unique<GLShader>(desc.name, program, compute);
 
   //the bindings GLSL 3.30 / ES 3.00 can't declare in the source
   for (const SlotBinding& block : desc.uniformBlocks){
@@ -1032,8 +1256,8 @@ std::unique_ptr<Pipeline> GLDevice::createPipeline(const PipelineDesc& desc){
   TR_USE(CGE_Renderer_GL);
   if (!checkResources("createPipeline"))
     return nullptr;
-  if (!desc.shader){
-    TR_ERROR("createPipeline %s: no shader", desc.name.c_str());
+  if (!desc.shader || desc.shader->isCompute()){
+    TR_ERROR("createPipeline %s: no shader, or a compute shader", desc.name.c_str());
     return nullptr;
   }
   if (desc.raster.fill == FillMode::Wireframe && !caps_.wireframe){

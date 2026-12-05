@@ -170,7 +170,8 @@ enum class BuiltinShader{
 
 //! Shader sources and the built-in shaders
 /*! Shader files are GLSL in the common subset of GLSL 3.30 and GLSL ES 3.00,
-    without a #version line (the backend adds it). They can include other
+    or of GLSL 4.30 and GLSL ES 3.10 for ShaderLevel::Compute and compute
+    shaders (*.comp), without a #version line (the backend adds it). They can include other
     files with #include "path". Paths starting with "engine/" name the
     engine's built-in files from Engine/shaders/, which are compiled into the
     engine library. Applications can compile their own files in the same
@@ -194,6 +195,11 @@ public:
       for lit.vert). */
   static bool loadDesc(const std::string& vertexPath, const std::string& fragmentPath, ShaderDesc& desc,
     const std::vector<std::string>& defines = {});
+  //! a shader description from a compute shader file (*.comp), with the
+  //! level ShaderLevel::Compute; it binds CGE_Frame, CGE_Draw and cge_texture
+  /*! Storage blocks name their slots in the source (layout(std430, binding = n)).
+      Compute shaders need Caps::compute. */
+  static bool loadComputeDesc(const std::string& computePath, ShaderDesc& desc, const std::vector<std::string>& defines = {});
   //! the description of a built-in shader
   static ShaderDesc getBuiltinDesc(BuiltinShader shader);
   //! creates a built-in shader on a device; nullptr if that fails

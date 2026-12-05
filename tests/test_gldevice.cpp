@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -18,7 +20,8 @@ using TestEnv::TestWindow;
 // The shader library and the OpenGL backend's resources and draws. The GL
 // tests draw into render targets on a hidden window and read the pixels
 // back. They skip themselves where no window can be created or the driver
-// has no OpenGL 3.3 core profile.
+// has no OpenGL 3.3 core profile; the compute tests (GLCompute) skip
+// themselves without OpenGL 4.3 / OpenGL ES 3.1.
 
 TEST(ShaderLibrary, ResolvesIncludes){
   std::string source;
@@ -633,6 +636,370 @@ TEST_F(GLBackend, UnboundUniformBlocksReadZeros){
   EXPECT_TRUE(isNear(pixels[1], 255, 0, 0));
   EXPECT_TRUE(isNear(pixels[6], 0, 255, 0));
   EXPECT_TRUE(collector.errors.empty()) << collector.errors.front();
+}
+
+TEST_F(GLBackend, ReportsTheContextVersion){
+  const Caps& caps = device_->getCaps();
+  //for the test's output: what this machine's driver gave
+  std::printf("OpenGL%s %d.%d, compute shaders: %s\n", caps.embedded ? " ES" : "", caps.apiVersion/10, caps.apiVersion%10,
+    caps.compute ? "yes" : "no");
+#if defined(__EMSCRIPTEN__)
+  EXPECT_TRUE(caps.embedded);
+  EXPECT_EQ(caps.apiVersion, 30);
+  EXPECT_FALSE(caps.compute);
+#elif defined(ANDROID)
+  EXPECT_TRUE(caps.embedded);
+  EXPECT_GE(caps.apiVersion, 30);
+  EXPECT_EQ(caps.compute, caps.apiVersion >= 31);
+#else
+  EXPECT_FALSE(caps.embedded);
+  EXPECT_GE(caps.apiVersion, 33);
+  EXPECT_EQ(caps.compute, caps.apiVersion >= 43);
+#endif
+  if (caps.compute){
+    EXPECT_GE(caps.maxComputeWorkGroupInvocations, 128);
+    EXPECT_GE(caps.maxComputeWorkGroupCount[0], 65535);
+    EXPECT_GE(caps.maxComputeSharedMemorySize, 16384);
+    EXPECT_GE(caps.storageBufferOffsetAlignment, 1);
+  }
+}
+
+namespace{
+
+//! the tests of compute shaders and storage buffers, skipped without them
+class GLCompute : public GLBackend{
+protected:
+  void SetUp() override{
+    GLBackend::SetUp();
+    if (IsSkipped() || HasFatalFailure())
+      return;
+    if (!device_->getCaps().compute)
+      GTEST_SKIP() << "no compute shaders (OpenGL " << device_->getCaps().apiVersion << ")";
+  }
+
+  void TearDown() override{
+    computePipeline_.reset();
+    computeShader_.reset();
+    GLBackend::TearDown();
+  }
+
+  //! the compute pipeline of a source; kept until the next call
+  ComputePipeline* compute(const std::string& source){
+    ShaderDesc desc;
+    desc.name = "compute";
+    desc.computeSource = source;
+    desc.uniformBlocks = {{"CGE_Draw", SLOT_DRAW}};
+    computePipeline_.reset();
+    computeShader_ = device_->createShader(desc);
+    if (!computeShader_)
+      return nullptr;
+    ComputePipelineDesc pipeDesc;
+    pipeDesc.shader = computeShader_.get();
+    pipeDesc.name = "compute";
+    computePipeline_ = device_->createComputePipeline(pipeDesc);
+    return computePipeline_.get();
+  }
+
+  std::unique_ptr<Buffer> storage(size_t size, const void* data = nullptr, BufferType type = BufferType::Storage){
+    BufferDesc desc;
+    desc.type = type;
+    desc.usage = Usage::Dynamic;
+    desc.size = size;
+    desc.storage = true;
+    return device_->createBuffer(desc, data);
+  }
+
+  //! a pipeline of quads (4 corners, slot 0) with an instance's vec4 in
+  //! slot 1: x offset and colour
+  std::unique_ptr<Pipeline> instancePipeline(){
+    ShaderDesc shaderDesc;
+    shaderDesc.name = "compute instances";
+    shaderDesc.vertexSource =
+      "layout(location = 0) in vec2 a_position;\n"
+      "layout(location = 4) in vec4 a_instance;\n"
+      "out vec4 v_color;\n"
+      "void main(){\n"
+      "  v_color = vec4(a_instance.yzw, 1.0);\n"
+      "  gl_Position = vec4(a_position+vec2(a_instance.x, 0.0), 0.0, 1.0);\n"
+      "}\n";
+    shaderDesc.fragmentSource =
+      "in vec4 v_color;\n"
+      "out vec4 o_color;\n"
+      "void main(){\n"
+      "  o_color = v_color;\n"
+      "}\n";
+    instanceShader_ = device_->createShader(shaderDesc);
+    if (!instanceShader_)
+      return nullptr;
+    PipelineDesc desc;
+    desc.shader = instanceShader_.get();
+    desc.primitive = PrimitiveType::TriangleStrip;
+    desc.vertexLayout.attributes = {
+      {0, VertexFormat::Float2, 0, 0},
+      {4, VertexFormat::Float4, 1, 0},
+    };
+    desc.vertexLayout.buffers = {{8, false}, {16, true}};
+    return device_->createPipeline(desc);
+  }
+
+  //! the left half of the clip space as a triangle strip
+  std::unique_ptr<Buffer> leftHalf(){
+    const float corners[] = {-1, -1, 0, -1, -1, 1, 0, 1};
+    return device_->createBuffer({BufferType::Vertex, Usage::Immutable, sizeof(corners)}, corners);
+  }
+
+  std::unique_ptr<Shader> computeShader_;
+  std::unique_ptr<ComputePipeline> computePipeline_;
+  std::unique_ptr<Shader> instanceShader_;
+};
+
+//! writes values[i] = i*i + cge_color.x for every invocation
+const char* FILL_SOURCE = R"(
+layout(local_size_x = 64) in;
+layout(std140) uniform CGE_Draw{
+  mat4 cge_model;
+  vec4 cge_color;
+  mat4 cge_normalMatrix;
+};
+layout(std430, binding = 1) buffer Values{
+  uint values[];
+};
+void main(){
+  uint i = gl_GlobalInvocationID.x;
+  values[i] = i*i+uint(cge_color.x);
+}
+)";
+
+}
+
+TEST_F(GLCompute, FillsAStorageBuffer){
+  ComputePipeline* fill = compute(FILL_SOURCE);
+  ASSERT_NE(fill, nullptr);
+  auto values = storage(256*4);
+  ASSERT_NE(values, nullptr);
+  auto uniforms = drawUniforms(7, 0, 0, 0);
+  device_->setComputePipeline(fill);
+  device_->setUniformBuffer(SLOT_DRAW, uniforms.get());
+  device_->setStorageBuffer(1, values.get());
+  device_->dispatch(4);
+  std::vector<uint32_t> result(256);
+  ASSERT_TRUE(device_->readBuffer(values.get(), 0, 256*4, result.data()));
+  for (uint32_t i = 0; i < 256; i++)
+    ASSERT_EQ(result[i], i*i+7) << "at " << i;
+  //a part of it, at an offset
+  uint32_t part[2] = {};
+  ASSERT_TRUE(device_->readBuffer(values.get(), 100*4, 8, part));
+  EXPECT_EQ(part[0], 100u*100u+7);
+  EXPECT_EQ(part[1], 101u*101u+7);
+}
+
+TEST_F(GLCompute, SortsInSharedMemory){
+  //a bitonic sort of 256 keys in one work group: shared memory and barrier()
+  ComputePipeline* sort = compute(R"(
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) buffer Keys{
+  uint keys[];
+};
+shared uint s[256];
+void main(){
+  uint t = gl_LocalInvocationID.x;
+  s[t] = keys[t];
+  s[t+128u] = keys[t+128u];
+  memoryBarrierShared();
+  barrier();
+  for (uint k = 2u; k <= 256u; k <<= 1){
+    for (uint j = k >> 1; j > 0u; j >>= 1){
+      uint i = 2u*j*(t/j)+t%j;
+      uint a = s[i];
+      uint b = s[i+j];
+      if ((a > b) == ((i & k) == 0u)){
+        s[i] = b;
+        s[i+j] = a;
+      }
+      memoryBarrierShared();
+      barrier();
+    }
+  }
+  keys[t] = s[t];
+  keys[t+128u] = s[t+128u];
+}
+)");
+  ASSERT_NE(sort, nullptr);
+  std::vector<uint32_t> keys(256);
+  uint32_t seed = 12345;
+  for (uint32_t& key : keys){
+    seed = seed*1103515245+12345;
+    key = seed >> 8;
+  }
+  auto buffer = storage(keys.size()*4, keys.data());
+  device_->setComputePipeline(sort);
+  device_->setStorageBuffer(0, buffer.get());
+  device_->dispatch(1);
+  std::vector<uint32_t> sorted(keys.size());
+  ASSERT_TRUE(device_->readBuffer(buffer.get(), 0, sorted.size()*4, sorted.data()));
+  std::sort(keys.begin(), keys.end());
+  EXPECT_EQ(sorted, keys);
+}
+
+TEST_F(GLCompute, DrawsInstancesItWrote){
+  //a vertex buffer that is also a storage buffer: the compute shader writes
+  //the instances, the draw reads them as attributes (which works without
+  //storage blocks in vertex shaders)
+  ComputePipeline* write = compute(R"(
+layout(local_size_x = 2) in;
+layout(std430, binding = 0) buffer Instances{
+  vec4 instances[];
+};
+void main(){
+  uint i = gl_GlobalInvocationID.x;
+  instances[i] = i == 0u ? vec4(0.0, 1.0, 0.0, 0.0) : vec4(1.0, 0.0, 1.0, 1.0);
+}
+)");
+  ASSERT_NE(write, nullptr);
+  auto pipe = instancePipeline();
+  ASSERT_NE(pipe, nullptr);
+  auto corners = leftHalf();
+  auto instances = storage(2*16, nullptr, BufferType::Vertex);
+  ASSERT_NE(instances, nullptr);
+  auto rt = target(4, 2);
+  ASSERT_TRUE(device_->beginFrame());
+  device_->setComputePipeline(write);
+  device_->setStorageBuffer(0, instances.get());
+  device_->dispatch(1);
+  device_->barrier(BARRIER_VERTEX);
+  PassDesc pass;
+  pass.target = rt.get();
+  ASSERT_TRUE(device_->beginPass(pass));
+  device_->setPipeline(pipe.get());
+  device_->setVertexBuffer(0, corners.get());
+  device_->setVertexBuffer(1, instances.get());
+  device_->draw(4, 2);
+  end();
+  std::vector<Pixel> pixels = read(rt.get());
+  EXPECT_TRUE(isNear(pixels[0], 255, 0, 0));
+  EXPECT_TRUE(isNear(pixels[3], 0, 255, 255));
+}
+
+TEST_F(GLCompute, DrawsAndDispatchesIndirectly){
+  //a compute shader writes the arguments: a draw of 4 vertices and 2
+  //instances, and a dispatch of 4 work groups
+  ComputePipeline* args = compute(R"(
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Args{
+  uint args[];
+};
+void main(){
+  args[0] = 4u;
+  args[1] = 2u;
+  args[2] = 0u;
+  args[3] = 0u;
+  args[4] = 4u;
+  args[5] = 1u;
+  args[6] = 1u;
+}
+)");
+  ASSERT_NE(args, nullptr);
+  auto argsBuffer = storage(sizeof(DrawIndirectArgs)+sizeof(DispatchIndirectArgs));
+  device_->setComputePipeline(args);
+  device_->setStorageBuffer(0, argsBuffer.get());
+  device_->dispatch(1);
+  device_->barrier(BARRIER_INDIRECT);
+
+  ComputePipeline* fill = compute(FILL_SOURCE);
+  ASSERT_NE(fill, nullptr);
+  auto values = storage(256*4);
+  auto uniforms = drawUniforms(1, 0, 0, 0);
+  device_->setComputePipeline(fill);
+  device_->setUniformBuffer(SLOT_DRAW, uniforms.get());
+  device_->setStorageBuffer(1, values.get());
+  device_->dispatchIndirect(argsBuffer.get(), sizeof(DrawIndirectArgs));
+  std::vector<uint32_t> result(256);
+  ASSERT_TRUE(device_->readBuffer(values.get(), 0, 256*4, result.data()));
+  EXPECT_EQ(result[0], 1u);
+  EXPECT_EQ(result[255], 255u*255u+1);
+
+  auto pipe = instancePipeline();
+  ASSERT_NE(pipe, nullptr);
+  auto corners = leftHalf();
+  const float instanceData[] = {0, 1, 1, 0, 1, 0, 0, 1};
+  auto instances = device_->createBuffer({BufferType::Vertex, Usage::Immutable, sizeof(instanceData)}, instanceData);
+  auto rt = target(4, 2);
+  begin(rt.get(), 0, 0, 0);
+  device_->setPipeline(pipe.get());
+  device_->setVertexBuffer(0, corners.get());
+  device_->setVertexBuffer(1, instances.get());
+  device_->drawIndirect(argsBuffer.get());
+  end();
+  std::vector<Pixel> pixels = read(rt.get());
+  EXPECT_TRUE(isNear(pixels[0], 255, 255, 0));
+  EXPECT_TRUE(isNear(pixels[3], 0, 0, 255));
+}
+
+TEST_F(GLCompute, VertexShadersReadStorageBuffers){
+  if (device_->getCaps().maxVertexStorageBuffers < 1)
+    GTEST_SKIP() << "no storage blocks in vertex shaders";
+  ShaderDesc shaderDesc;
+  shaderDesc.name = "storage vertices";
+  shaderDesc.level = ShaderLevel::Compute;
+  shaderDesc.vertexSource =
+    "layout(location = 0) in vec2 a_position;\n"
+    "layout(std430, binding = 2) readonly buffer Colors{\n"
+    "  vec4 colors[];\n"
+    "};\n"
+    "out vec4 v_color;\n"
+    "void main(){\n"
+    "  v_color = colors[gl_InstanceID];\n"
+    "  gl_Position = vec4(a_position+vec2(float(gl_InstanceID), 0.0), 0.0, 1.0);\n"
+    "}\n";
+  shaderDesc.fragmentSource =
+    "in vec4 v_color;\n"
+    "out vec4 o_color;\n"
+    "void main(){\n"
+    "  o_color = v_color;\n"
+    "}\n";
+  auto shader = device_->createShader(shaderDesc);
+  ASSERT_NE(shader, nullptr);
+  PipelineDesc desc;
+  desc.shader = shader.get();
+  desc.primitive = PrimitiveType::TriangleStrip;
+  desc.vertexLayout.attributes = {{0, VertexFormat::Float2, 0, 0}};
+  desc.vertexLayout.buffers = {{8, false}};
+  auto pipe = device_->createPipeline(desc);
+  ASSERT_NE(pipe, nullptr);
+  const float colors[] = {0, 0, 1, 1, 1, 1, 1, 1};
+  auto colorBuffer = storage(sizeof(colors), colors);
+  auto corners = leftHalf();
+  auto rt = target(4, 2);
+  begin(rt.get(), 0, 0, 0);
+  device_->setPipeline(pipe.get());
+  device_->setVertexBuffer(0, corners.get());
+  device_->setStorageBuffer(2, colorBuffer.get());
+  device_->draw(4, 2);
+  end();
+  std::vector<Pixel> pixels = read(rt.get());
+  EXPECT_TRUE(isNear(pixels[0], 0, 0, 255));
+  EXPECT_TRUE(isNear(pixels[3], 255, 255, 255));
+}
+
+TEST_F(GLCompute, RefusesMixingComputeAndDrawing){
+  ErrorCollector collector;
+  CGE::TraceManager::instance()->setTraceOutputter(&collector);
+  ComputePipeline* fill = compute(FILL_SOURCE);
+  ASSERT_NE(fill, nullptr);
+  //a compute shader can't draw
+  PipelineDesc desc;
+  desc.shader = computeShader_.get();
+  EXPECT_EQ(device_->createPipeline(desc), nullptr);
+  //no dispatches in passes
+  auto values = storage(256*4);
+  auto rt = target(4, 2);
+  begin(rt.get(), 0, 0, 0);
+  device_->setComputePipeline(fill);
+  device_->dispatch(4);
+  end();
+  EXPECT_EQ(device_->getLastFrameStats().dispatches, 0);
+  CGE::TraceManager::instance()->removeTraceOutputter(&collector);
+  EXPECT_FALSE(collector.errors.empty());
 }
 
 

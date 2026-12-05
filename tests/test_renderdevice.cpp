@@ -274,3 +274,118 @@ TEST(RenderDevice, ProjectionsFollowTheClipSpace){
   EXPECT_NEAR(nearCorner.z/nearCorner.w, 0, 1e-5);
   EXPECT_NEAR(farCentre.z/farCentre.w, 1, 1e-4);
 }
+
+namespace{
+
+//! a compute pipeline of the Null device (it needs a shader made from a compute source)
+struct ComputeSetup{
+  std::unique_ptr<Shader> shader;
+  std::unique_ptr<ComputePipeline> pipeline;
+};
+
+ComputeSetup makeCompute(RenderDevice& device){
+  ComputeSetup setup;
+  ShaderDesc desc;
+  desc.computeSource = "void main(){}";
+  setup.shader = device.createShader(desc);
+  ComputePipelineDesc pipeDesc;
+  pipeDesc.shader = setup.shader.get();
+  setup.pipeline = device.createComputePipeline(pipeDesc);
+  return setup;
+}
+
+}
+
+TEST(RenderDevice, ComputePipelinesNeedComputeShaders){
+  auto device = makeDevice();
+  ASSERT_TRUE(device->getCaps().compute);
+  ComputeSetup compute = makeCompute(*device);
+  EXPECT_TRUE(compute.shader->isCompute());
+  EXPECT_NE(compute.pipeline, nullptr);
+  ShaderDesc drawDesc;
+  auto drawShader = device->createShader(drawDesc);
+  EXPECT_FALSE(drawShader->isCompute());
+  ComputePipelineDesc pipeDesc;
+  pipeDesc.shader = drawShader.get();
+  EXPECT_EQ(device->createComputePipeline(pipeDesc), nullptr);
+}
+
+TEST(RenderDevice, DispatchesHappenOutsidePasses){
+  auto device = makeDevice();
+  ComputeSetup compute = makeCompute(*device);
+  //outside frames too, e.g. to prepare data
+  device->setComputePipeline(compute.pipeline.get());
+  device->dispatch(4);
+  EXPECT_EQ(device->getDispatchCount(), 1);
+  device->beginFrame();
+  device->setComputePipeline(compute.pipeline.get());
+  device->dispatch(2, 2);
+  EXPECT_EQ(device->getDispatchCount(), 2);
+  device->beginPass(PassDesc());
+  device->dispatch(1);
+  device->setComputePipeline(compute.pipeline.get());
+  EXPECT_EQ(device->getDispatchCount(), 2);
+  device->endPass();
+  //the pass forgot the pipeline
+  device->dispatch(1);
+  EXPECT_EQ(device->getDispatchCount(), 2);
+  device->setComputePipeline(compute.pipeline.get());
+  device->dispatch(0);
+  device->dispatch(1 << 20);
+  EXPECT_EQ(device->getDispatchCount(), 2);
+  device->dispatch(1);
+  EXPECT_EQ(device->getFrameStats().dispatches, 2);
+  device->endFrame();
+  EXPECT_EQ(device->getDispatchCount(), 3);
+}
+
+TEST(RenderDevice, IndirectArgumentsAreInStorageBuffers){
+  auto device = makeDevice();
+  auto pipeline = makePipeline(*device);
+  ComputeSetup compute = makeCompute(*device);
+  BufferDesc vertexDesc;
+  vertexDesc.size = 64;
+  auto vertices = device->createBuffer(vertexDesc, nullptr);
+  BufferDesc argsDesc;
+  argsDesc.type = BufferType::Storage;
+  argsDesc.size = sizeof(DrawIndirectArgs)+sizeof(DispatchIndirectArgs);
+  auto args = device->createBuffer(argsDesc, nullptr);
+  device->setComputePipeline(compute.pipeline.get());
+  device->dispatchIndirect(vertices.get());
+  EXPECT_EQ(device->getDispatchCount(), 0);
+  device->dispatchIndirect(args.get(), sizeof(DrawIndirectArgs));
+  EXPECT_EQ(device->getDispatchCount(), 1);
+  //past the end, and not aligned
+  device->dispatchIndirect(args.get(), sizeof(DrawIndirectArgs)+4);
+  device->dispatchIndirect(args.get(), 2);
+  EXPECT_EQ(device->getDispatchCount(), 1);
+  device->beginFrame();
+  device->beginPass(PassDesc());
+  device->setPipeline(pipeline.get());
+  device->drawIndirect(vertices.get());
+  EXPECT_EQ(device->getDrawCount(), 0);
+  device->drawIndirect(args.get());
+  EXPECT_EQ(device->getDrawCount(), 1);
+  //no index buffer
+  device->drawIndexedIndirect(args.get());
+  EXPECT_EQ(device->getDrawCount(), 1);
+  EXPECT_EQ(device->getFrameStats().indirectDraws, 1);
+  device->endPass();
+  device->endFrame();
+}
+
+TEST(RenderDevice, StorageBuffersAreBoundByFlagOrType){
+  auto device = makeDevice();
+  BufferDesc vertexDesc;
+  vertexDesc.size = 1024;
+  auto plain = device->createBuffer(vertexDesc, nullptr);
+  vertexDesc.storage = true;
+  auto storage = device->createBuffer(vertexDesc, nullptr);
+  EXPECT_FALSE(plain->getDesc().isStorage());
+  EXPECT_TRUE(storage->getDesc().isStorage());
+  std::vector<uint8_t> data(16, 0xff);
+  EXPECT_FALSE(device->readBuffer(plain.get(), 0, 16, data.data()));
+  EXPECT_TRUE(device->readBuffer(storage.get(), 1008, 16, data.data()));
+  EXPECT_EQ(data[0], 0);
+  EXPECT_FALSE(device->readBuffer(storage.get(), 1012, 16, data.data()));
+}

@@ -24,12 +24,17 @@ public:
 
 class NullShader : public Shader{
 public:
-  explicit NullShader(const std::string& name) : Shader(name) {}
+  NullShader(const std::string& name, bool compute) : Shader(name, compute) {}
 };
 
 class NullPipeline : public Pipeline{
 public:
   explicit NullPipeline(const PipelineDesc& desc) : Pipeline(desc) {}
+};
+
+class NullComputePipeline : public ComputePipeline{
+public:
+  explicit NullComputePipeline(const ComputePipelineDesc& desc) : ComputePipeline(desc) {}
 };
 
 class NullRenderTarget : public RenderTarget{
@@ -64,6 +69,7 @@ NullDevice::NullDevice(){
   frames_ = 0;
   draws_ = 0;
   instances_ = 0;
+  dispatches_ = 0;
 }
 
 bool NullDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
@@ -75,6 +81,17 @@ bool NullDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   caps_.uniformBufferOffsetAlignment = 256;
   caps_.maxAnisotropy = 16;
   caps_.wireframe = true;
+  //like OpenGL 4.3's minimums, so code that dispatches can be tested without a GPU
+  caps_.compute = true;
+  for (int i = 0; i < 3; i++)
+    caps_.maxComputeWorkGroupCount[i] = 65535;
+  caps_.maxComputeWorkGroupSize[0] = caps_.maxComputeWorkGroupSize[1] = 1024;
+  caps_.maxComputeWorkGroupSize[2] = 64;
+  caps_.maxComputeWorkGroupInvocations = 1024;
+  caps_.maxComputeSharedMemorySize = 32768;
+  caps_.maxStorageBufferSize = 1 << 27;
+  caps_.storageBufferOffsetAlignment = 256;
+  caps_.maxVertexStorageBuffers = MAX_STORAGE_BUFFERS;
   return true;
 }
 
@@ -95,11 +112,24 @@ std::unique_ptr<RenderTarget> NullDevice::createRenderTarget(const RenderTargetD
 }
 
 std::unique_ptr<Shader> NullDevice::createShader(const ShaderDesc& desc){
-  return std::make_unique<NullShader>(desc.name);
+  return std::make_unique<NullShader>(desc.name, !desc.computeSource.empty());
 }
 
 std::unique_ptr<Pipeline> NullDevice::createPipeline(const PipelineDesc& desc){
   return std::make_unique<NullPipeline>(desc);
+}
+
+std::unique_ptr<ComputePipeline> NullDevice::createComputePipeline(const ComputePipelineDesc& desc){
+  if (!desc.shader || !desc.shader->isCompute())
+    return nullptr;
+  return std::make_unique<NullComputePipeline>(desc);
+}
+
+bool NullDevice::readBuffer(Buffer* buffer, size_t offset, size_t size, void* data){
+  if (!buffer || !buffer->getDesc().isStorage() || offset+size > buffer->getDesc().size)
+    return false;
+  memset(data, 0, size);
+  return true;
 }
 
 bool NullDevice::doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){
