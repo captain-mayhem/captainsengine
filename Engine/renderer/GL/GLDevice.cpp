@@ -47,6 +47,11 @@ const char* COMPUTE_HEADER =
 #endif
   "#line 1\n";
 
+//! GL_TIME_ELAPSED (OpenGL 3.3), GL_TIME_ELAPSED_EXT (EXT_disjoint_timer_query)
+const GLenum TIME_ELAPSED = 0x88BF;
+//! GL_GPU_DISJOINT_EXT (EXT_disjoint_timer_query)
+const GLenum GPU_DISJOINT = 0x8FBB;
+
 #if !defined(CGE_GLES)
 GLADapiproc loadGLFunction(void* context, const char* name){
   return (GLADapiproc)((GLContext*)context)->getProcAddress(name);
@@ -235,6 +240,7 @@ GLDevice::GLDevice(){
   hasStencil_ = false;
   resourcesSupported_ = false;
   vsyncInterval_ = 1;
+  disjointCount_ = 0;
   fbo_ = 0;
   pipeline_ = nullptr;
   computePipeline_ = nullptr;
@@ -351,6 +357,16 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
 #endif
   readComputeCaps();
   TR_INFO("Compute shaders: %s", caps_.compute ? "yes" : "no");
+#if defined(__EMSCRIPTEN__)
+  //the WebGL 1 extension, which Firefox also offers on WebGL 2, has other entry points
+  caps_.timers = resourcesSupported_ && hasExtension("GL_EXT_disjoint_timer_query_webgl2");
+#elif defined(CGE_GLES)
+  caps_.timers = resourcesSupported_ && hasExtension("GL_EXT_disjoint_timer_query");
+#else
+  caps_.timers = resourcesSupported_;
+#endif
+  TR_INFO("GPU timers: %s", caps_.timers ? "yes" : "no");
+  disjointCount_ = 0;
   //OpenGL's conventions are the reference, so nothing differs
   clipSpace_ = ClipSpace();
 
@@ -880,6 +896,91 @@ std::unique_ptr<ComputePipeline> GLDevice::createComputePipeline(const ComputePi
     return nullptr;
   }
   return std::make_unique<GLComputePipeline>(desc);
+}
+
+// --- GPU timers (RenderDevice checks Caps::timers) ---
+
+std::unique_ptr<Timer> GLDevice::createTimer(){
+  TR_USE(CGE_Renderer_GL);
+  if (!caps_.timers){
+    TR_ERROR("createTimer: no GPU timers");
+    return nullptr;
+  }
+  GLuint ids[GLTimer::SLOTS] = {};
+  glGenQueries(GLTimer::SLOTS, ids);
+  return std::make_unique<GLTimer>(ids);
+}
+
+void GLDevice::checkDisjoint(){
+#if defined(CGE_GLES)
+  //reading the flag clears it; the count keeps it for every timer
+  GLint disjoint = 0;
+  glGetIntegerv(GPU_DISJOINT, &disjoint);
+  if (disjoint)
+    ++disjointCount_;
+#endif
+}
+
+void GLDevice::collectTimer(GLTimer* timer, bool wait){
+  checkDisjoint();
+  while (timer->pending > 0){
+    GLuint id = timer->getId(0);
+#if !defined(__EMSCRIPTEN__)
+    //the browser makes results available only between frames, so it can't wait
+    if (!wait)
+#endif
+    {
+      GLuint available = 0;
+      glGetQueryObjectuiv(id, GL_QUERY_RESULT_AVAILABLE, &available);
+      if (!available)
+        break;
+    }
+    double nanoseconds = 0;
+#if defined(CGE_GLES)
+    //OpenGL ES 3.0 reads 32 bits without the extension's entry points: 4.29 s
+    GLuint value = 0;
+    glGetQueryObjectuiv(id, GL_QUERY_RESULT, &value);
+    nanoseconds = (double)value;
+#else
+    GLuint64 value = 0;
+    glGetQueryObjectui64v(id, GL_QUERY_RESULT, &value);
+    nanoseconds = (double)value;
+#endif
+    if (timer->disjoint[timer->first] == disjointCount_){
+      timer->hasResult = true;
+      timer->result = nanoseconds/1e6;
+    }
+    timer->first = (timer->first+1)%GLTimer::SLOTS;
+    --timer->pending;
+  }
+}
+
+void GLDevice::doBeginTimer(Timer* timer){
+  GLTimer* glTimer = (GLTimer*)timer;
+  collectTimer(glTimer, false);
+  glTimer->started = glTimer->pending < GLTimer::SLOTS;
+  if (!glTimer->started)
+    return;
+  glTimer->disjoint[(glTimer->first+glTimer->pending)%GLTimer::SLOTS] = disjointCount_;
+  glBeginQuery(TIME_ELAPSED, glTimer->getId(glTimer->pending));
+}
+
+void GLDevice::doEndTimer(Timer* timer){
+  GLTimer* glTimer = (GLTimer*)timer;
+  if (!glTimer->started)
+    return;
+  glEndQuery(TIME_ELAPSED);
+  glTimer->started = false;
+  ++glTimer->pending;
+}
+
+bool GLDevice::doGetTimerResult(Timer* timer, double& milliseconds, bool wait){
+  GLTimer* glTimer = (GLTimer*)timer;
+  collectTimer(glTimer, wait);
+  if (!glTimer->hasResult)
+    return false;
+  milliseconds = glTimer->result;
+  return true;
 }
 
 bool GLDevice::doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){

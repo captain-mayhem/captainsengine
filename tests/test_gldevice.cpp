@@ -641,8 +641,8 @@ TEST_F(GLBackend, UnboundUniformBlocksReadZeros){
 TEST_F(GLBackend, ReportsTheContextVersion){
   const Caps& caps = device_->getCaps();
   //for the test's output: what this machine's driver gave
-  std::printf("OpenGL%s %d.%d, compute shaders: %s\n", caps.embedded ? " ES" : "", caps.apiVersion/10, caps.apiVersion%10,
-    caps.compute ? "yes" : "no");
+  std::printf("OpenGL%s %d.%d, compute shaders: %s, GPU timers: %s\n", caps.embedded ? " ES" : "", caps.apiVersion/10, caps.apiVersion%10,
+    caps.compute ? "yes" : "no", caps.timers ? "yes" : "no");
 #if defined(__EMSCRIPTEN__)
   EXPECT_TRUE(caps.embedded);
   EXPECT_EQ(caps.apiVersion, 30);
@@ -655,6 +655,8 @@ TEST_F(GLBackend, ReportsTheContextVersion){
   EXPECT_FALSE(caps.embedded);
   EXPECT_GE(caps.apiVersion, 33);
   EXPECT_EQ(caps.compute, caps.apiVersion >= 43);
+  //time-elapsed queries are core in OpenGL 3.3
+  EXPECT_TRUE(caps.timers);
 #endif
   if (caps.compute){
     EXPECT_GE(caps.maxComputeWorkGroupInvocations, 128);
@@ -662,6 +664,47 @@ TEST_F(GLBackend, ReportsTheContextVersion){
     EXPECT_GE(caps.maxComputeSharedMemorySize, 16384);
     EXPECT_GE(caps.storageBufferOffsetAlignment, 1);
   }
+}
+
+TEST_F(GLBackend, TimesTheGPU){
+  if (!device_->getCaps().timers)
+    GTEST_SKIP() << "no GPU timers";
+  auto rt = target(256, 256);
+  auto shader = ShaderLibrary::createBuiltin(*device_, BuiltinShader::Color);
+  ASSERT_NE(shader, nullptr);
+  auto pipe = pipeline(shader.get());
+  auto full = vertices(quad(-1, -1, 1, 1));
+  auto green = drawUniforms(0, 1, 0, 1);
+  auto timer = device_->createTimer();
+  ASSERT_NE(timer, nullptr);
+  double ms = -1;
+  EXPECT_FALSE(device_->getTimerResult(timer.get(), ms));
+  //more measurements than the timer keeps in flight: the extra ones are
+  //skipped or the earlier ones read, and the newest finished one counts
+  for (int frame = 0; frame < 6; frame++){
+    begin(rt.get(), 0, 0, 0);
+    device_->beginTimer(timer.get());
+    device_->setPipeline(pipe.get());
+    device_->setVertexBuffer(0, full.get());
+    device_->setUniformBuffer(SLOT_DRAW, green.get());
+    device_->draw(4, 200);
+    device_->endTimer(timer.get());
+    end();
+  }
+  ASSERT_TRUE(device_->getTimerResult(timer.get(), ms, true));
+  std::printf("200 full quads of 256 x 256: %.3f ms\n", ms);
+  EXPECT_GT(ms, 0);
+  EXPECT_LT(ms, 1000);
+  //a timer that doesn't run can't end, and two can't run at once
+  auto other = device_->createTimer();
+  device_->endTimer(timer.get());
+  device_->beginTimer(timer.get());
+  device_->beginTimer(other.get());
+  device_->endTimer(other.get());
+  device_->endTimer(timer.get());
+  double otherMs = -1;
+  EXPECT_FALSE(device_->getTimerResult(other.get(), otherMs, true));
+  EXPECT_TRUE(device_->getTimerResult(timer.get(), ms, true));
 }
 
 namespace{

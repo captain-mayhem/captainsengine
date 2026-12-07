@@ -88,6 +88,15 @@ protected:
   ComputePipelineDesc desc_;
 };
 
+//! measures the GPU's time between RenderDevice::beginTimer and endTimer
+/*! A timer keeps a few measurements in flight and gives the newest finished
+    one, so reading it doesn't wait for the GPU: the time read is from one
+    to a few frames ago. */
+class CGE_API Timer : public Resource{
+protected:
+  Timer() = default;
+};
+
 class CGE_API RenderTarget : public Resource{
 public:
   const RenderTargetDesc& getDesc() const {return desc_;}
@@ -253,6 +262,24 @@ public:
   //! ways the BarrierBits say (in or outside passes)
   void barrier(int bits);
 
+  // --- GPU timers (needs Caps::timers) ---
+
+  //! a timer; nullptr without Caps::timers
+  virtual std::unique_ptr<Timer> createTimer() = 0;
+  //! starts measuring the GPU's time for the commands that follow (in or
+  //! outside frames and passes)
+  /*! One timer runs at a time; end it before deleting it. When all the
+      measurements the timer keeps are still in flight, this one is skipped. */
+  void beginTimer(Timer* timer);
+  //! stops measuring; the result comes when the GPU has done the commands
+  void endTimer(Timer* timer);
+  //! the GPU's time in milliseconds of the timer's newest finished measurement
+  /*! False if none has finished yet. Measurements during which the GPU's
+      timing was disturbed (OpenGL ES' "disjoint", e.g. a power state change)
+      are dropped. With wait, it first waits until the GPU has finished the
+      last measurement (slow: for tests). */
+  bool getTimerResult(Timer* timer, double& milliseconds, bool wait = false);
+
   // --- reading back ---
 
   //! reads pixels of the window (target == nullptr) or of a render target's colour attachment
@@ -294,6 +321,9 @@ protected:
   virtual void doDispatch(int x, int y, int z) = 0;
   virtual void doDispatchIndirect(Buffer* args, size_t offset) = 0;
   virtual void doBarrier(int bits) = 0;
+  virtual void doBeginTimer(Timer* timer) = 0;
+  virtual void doEndTimer(Timer* timer) = 0;
+  virtual bool doGetTimerResult(Timer* timer, double& milliseconds, bool wait) = 0;
   virtual bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) = 0;
 
   Caps caps_;
@@ -316,7 +346,11 @@ private:
   bool checkCompute(const char* call) const;
   //! false (and an error) if args isn't a storage buffer with size bytes at offset
   bool checkArgs(const char* call, Buffer* args, size_t offset, size_t size) const;
+  //! false (and an error) without Caps::timers, a timer or a device
+  bool checkTimer(const char* call, Timer* timer) const;
   State state_;
+  //! the timer between beginTimer and endTimer, or nullptr
+  Timer* runningTimer_;
   Pipeline* pipeline_;
   ComputePipeline* computePipeline_;
   bool indexBufferSet_;

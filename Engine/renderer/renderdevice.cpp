@@ -109,6 +109,7 @@ RenderDevice::RenderDevice(){
   state_ = State::Uninitialized;
   pipeline_ = nullptr;
   computePipeline_ = nullptr;
+  runningTimer_ = nullptr;
   indexBufferSet_ = false;
   frameCount_ = 0;
   windowReleased_ = false;
@@ -148,6 +149,7 @@ void RenderDevice::shutdown(){
     endFrame();
   doShutdown();
   computePipeline_ = nullptr;
+  runningTimer_ = nullptr;
   state_ = State::Uninitialized;
 }
 
@@ -512,6 +514,54 @@ void RenderDevice::barrier(int bits){
   if (!caps_.compute || (bits & BARRIER_ALL) == 0)
     return;
   doBarrier(bits & BARRIER_ALL);
+}
+
+bool RenderDevice::checkTimer(const char* call, Timer* timer) const{
+  TR_USE(CGE_RenderDevice);
+  if (state_ == State::Uninitialized){
+    TR_ERROR("%s called uninitialised", call);
+    return false;
+  }
+  if (!caps_.timers){
+    TR_ERROR("%s: the device %s has no GPU timers", call, getName());
+    return false;
+  }
+  if (!timer){
+    TR_ERROR("%s: no timer", call);
+    return false;
+  }
+  return true;
+}
+
+void RenderDevice::beginTimer(Timer* timer){
+  TR_USE(CGE_RenderDevice);
+  if (!checkTimer("beginTimer", timer))
+    return;
+  if (runningTimer_){
+    //GL's time queries can't overlap
+    TR_ERROR("beginTimer: another timer runs; one runs at a time");
+    return;
+  }
+  runningTimer_ = timer;
+  doBeginTimer(timer);
+}
+
+void RenderDevice::endTimer(Timer* timer){
+  TR_USE(CGE_RenderDevice);
+  if (!checkTimer("endTimer", timer))
+    return;
+  if (runningTimer_ != timer){
+    TR_ERROR("endTimer: the timer doesn't run");
+    return;
+  }
+  runningTimer_ = nullptr;
+  doEndTimer(timer);
+}
+
+bool RenderDevice::getTimerResult(Timer* timer, double& milliseconds, bool wait){
+  if (!checkTimer("getTimerResult", timer))
+    return false;
+  return doGetTimerResult(timer, milliseconds, wait);
 }
 
 bool RenderDevice::readPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){

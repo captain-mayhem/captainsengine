@@ -118,6 +118,29 @@ public:
   GLShader* getShader() const {return (GLShader*)desc_.shader;}
 };
 
+//! a ring of GL time-elapsed queries; GLDevice runs them
+class GLTimer : public Timer{
+public:
+  //! the measurements a timer keeps in flight
+  static const int SLOTS = 4;
+  explicit GLTimer(const GLuint* ids);
+  ~GLTimer();
+  //! the query of a measurement, counted from the oldest in flight
+  GLuint getId(int idx) const {return ids_[(first+idx)%SLOTS];}
+
+  //! the oldest measurement in flight and how many there are
+  int first = 0;
+  int pending = 0;
+  //! the device's disjoint count when each slot's measurement began
+  uint64_t disjoint[SLOTS] = {};
+  //! the last beginTimer started a query (it was skipped otherwise)
+  bool started = false;
+  bool hasResult = false;
+  double result = 0;
+private:
+  GLuint ids_[SLOTS];
+};
+
 class GLRenderTarget : public RenderTarget{
 public:
   GLRenderTarget(const RenderTargetDesc& desc, GLuint fbo, std::vector<std::unique_ptr<GLTexture> > colors, std::unique_ptr<GLTexture> depth);

@@ -389,3 +389,31 @@ TEST(RenderDevice, StorageBuffersAreBoundByFlagOrType){
   EXPECT_EQ(data[0], 0);
   EXPECT_FALSE(device->readBuffer(storage.get(), 1012, 16, data.data()));
 }
+
+TEST(RenderDevice, TimersRunOneAtATime){
+  auto device = makeDevice();
+  ASSERT_TRUE(device->getCaps().timers);
+  auto first = device->createTimer();
+  auto second = device->createTimer();
+  ASSERT_NE(first, nullptr);
+  double ms = -1;
+  EXPECT_FALSE(device->getTimerResult(first.get(), ms));
+  //outside frames, and across a pass
+  device->beginTimer(first.get());
+  device->beginTimer(second.get());
+  device->endTimer(second.get());
+  EXPECT_FALSE(device->getTimerResult(second.get(), ms));
+  device->beginFrame();
+  device->beginPass(PassDesc());
+  device->endTimer(first.get());
+  device->endPass();
+  device->endFrame();
+  EXPECT_TRUE(device->getTimerResult(first.get(), ms));
+  EXPECT_EQ(ms, 0);
+  //the second one can run now
+  device->beginTimer(second.get());
+  device->endTimer(second.get());
+  EXPECT_TRUE(device->getTimerResult(second.get(), ms));
+  device->endTimer(second.get());
+  EXPECT_FALSE(device->getTimerResult(nullptr, ms));
+}

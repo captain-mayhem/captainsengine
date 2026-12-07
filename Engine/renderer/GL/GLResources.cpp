@@ -33,6 +33,15 @@ GLBuffer::~GLBuffer(){
   glDeleteBuffers(1, &id_);
 }
 
+GLTimer::GLTimer(const GLuint* ids){
+  for (int i = 0; i < SLOTS; i++)
+    ids_[i] = ids[i];
+}
+
+GLTimer::~GLTimer(){
+  glDeleteQueries(SLOTS, ids_);
+}
+
 GLTexture::GLTexture(const TextureDesc& desc, GLuint id, GLenum target, int levels) : Texture(desc){
   id_ = id;
   target_ = target;

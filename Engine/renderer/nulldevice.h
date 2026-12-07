@@ -27,6 +27,8 @@ public:
   void generateMipmaps(Texture* texture) override {}
   //! zeros
   bool readBuffer(Buffer* buffer, size_t offset, size_t size, void* data) override;
+  //! its measurements take 0 ms and finish when they end
+  std::unique_ptr<Timer> createTimer() override;
 
   //! frames presented so far
   int getFrameCount() const {return frames_;}
@@ -56,6 +58,9 @@ protected:
   void doDispatch(int x, int y, int z) override {dispatches_++;}
   void doDispatchIndirect(Buffer* args, size_t offset) override {dispatches_++;}
   void doBarrier(int bits) override {}
+  void doBeginTimer(Timer* timer) override {}
+  void doEndTimer(Timer* timer) override;
+  bool doGetTimerResult(Timer* timer, double& milliseconds, bool wait) override;
   //! black pixels
   bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) override;
 private:

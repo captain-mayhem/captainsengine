@@ -13,6 +13,7 @@ class GLTexture;
 class GLPipeline;
 class GLRenderTarget;
 class GLShader;
+class GLTimer;
 
 //! The OpenGL render device
 /*! Owns the window's GL context (WGL, EGL on X11, or EGL with OpenGL ES on
@@ -21,7 +22,8 @@ class GLShader;
     Android OpenGL ES 3.2 down to 3.0, on the web WebGL 2. Compute shaders
     need OpenGL 4.3 or OpenGL ES 3.1 (Caps::compute).
     The resources are GL objects (buffers, textures, sampler objects,
-    programs, a vertex array object per pipeline, framebuffers). A state cache
+    programs, a vertex array object per pipeline, framebuffers, time-elapsed
+    queries for the timers). A state cache
     skips GL calls that wouldn't change anything. */
 class GLDevice : public RenderDevice{
 public:
@@ -43,6 +45,7 @@ public:
   void updateTexture(Texture* texture, const TextureRegion& region, const void* data) override;
   void generateMipmaps(Texture* texture) override;
   bool readBuffer(Buffer* buffer, size_t offset, size_t size, void* data) override;
+  std::unique_ptr<Timer> createTimer() override;
 
 protected:
   bool doInit(const NativeWindow& window, const DeviceDesc& desc) override;
@@ -67,6 +70,9 @@ protected:
   void doDispatch(int x, int y, int z) override;
   void doDispatchIndirect(Buffer* args, size_t offset) override;
   void doBarrier(int bits) override;
+  void doBeginTimer(Timer* timer) override;
+  void doEndTimer(Timer* timer) override;
+  bool doGetTimerResult(Timer* timer, double& milliseconds, bool wait) override;
   bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) override;
 
 private:
@@ -92,6 +98,10 @@ private:
   void bindMissingUniforms(GLShader* shader);
   //! forgets the cached GL state
   void invalidateState();
+  //! counts it if the GPU's timing was disturbed (OpenGL ES' GPU_DISJOINT)
+  void checkDisjoint();
+  //! reads the timer's finished measurements (all of them with wait)
+  void collectTimer(GLTimer* timer, bool wait);
 
   std::unique_ptr<GLContext> context_;
   bool hasStencil_;
@@ -99,6 +109,8 @@ private:
   bool resourcesSupported_;
   //! the swap interval, set again on a new window
   int vsyncInterval_;
+  //! how often the GPU's timing was disturbed; measurements across a change are dropped
+  uint64_t disjointCount_;
 
   // the cached GL state (serials, see GLResources.h)
   struct TextureUnit{

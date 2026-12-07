@@ -37,6 +37,12 @@ public:
   explicit NullComputePipeline(const ComputePipelineDesc& desc) : ComputePipeline(desc) {}
 };
 
+class NullTimer : public Timer{
+public:
+  //! a measurement ended (it took no time)
+  bool measured = false;
+};
+
 class NullRenderTarget : public RenderTarget{
 public:
   explicit NullRenderTarget(const RenderTargetDesc& desc) : RenderTarget(desc){
@@ -92,6 +98,22 @@ bool NullDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   caps_.maxStorageBufferSize = 1 << 27;
   caps_.storageBufferOffsetAlignment = 256;
   caps_.maxVertexStorageBuffers = MAX_STORAGE_BUFFERS;
+  caps_.timers = true;
+  return true;
+}
+
+std::unique_ptr<Timer> NullDevice::createTimer(){
+  return std::make_unique<NullTimer>();
+}
+
+void NullDevice::doEndTimer(Timer* timer){
+  ((NullTimer*)timer)->measured = true;
+}
+
+bool NullDevice::doGetTimerResult(Timer* timer, double& milliseconds, bool wait){
+  if (!((NullTimer*)timer)->measured)
+    return false;
+  milliseconds = 0;
   return true;
 }
 
