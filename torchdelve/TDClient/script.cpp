@@ -161,8 +161,6 @@ void Script::init(){
   lua_setglobal(L, "getVisibleCreatures");
   lua_pushcfunction(L, Script::getLastWeapon);
   lua_setglobal(L, "getLastWeapon");
-	
-	lua_pcall(L,0,0,0);
 
 	if (luaL_loadfile(L, "scripts/events.lua") || lua_pcall(L,0,0,0)){
 		cerr << lua_tostring(L, -1);
@@ -190,11 +188,11 @@ void Script::init(){
 
 bool Script::spell(Vector2D source, Vector2D target, short index){
 	lua_getglobal(L, "spell");
-	lua_pushnumber(L, source.x);
-	lua_pushnumber(L, source.y);
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
-	lua_pushnumber(L, index);
+	lua_pushinteger(L, source.x);
+	lua_pushinteger(L, source.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
+	lua_pushinteger(L, index);
 
 	if (lua_pcall(L, 5, 1, 0) != 0){
 		cerr << lua_tostring(L, -1);
@@ -220,11 +218,11 @@ bool Script::spell(Vector2D source, Vector2D target, short index){
 
 bool Script::item(Vector2D source, Vector2D target, short index){
   lua_getglobal(L, "item");
-  lua_pushnumber(L, source.x);
-	lua_pushnumber(L, source.y);
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
-	lua_pushnumber(L, index);
+  lua_pushinteger(L, source.x);
+	lua_pushinteger(L, source.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
+	lua_pushinteger(L, index);
 
 	if (lua_pcall(L, 5, 1, 0) != 0){
 		cerr << lua_tostring(L, -1);
@@ -239,11 +237,11 @@ bool Script::item(Vector2D source, Vector2D target, short index){
   
 bool Script::armory(Vector2D source, Vector2D target, short index){
   lua_getglobal(L, "armory");
-  lua_pushnumber(L, source.x);
-	lua_pushnumber(L, source.y);
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
-	lua_pushnumber(L, index);
+  lua_pushinteger(L, source.x);
+	lua_pushinteger(L, source.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
+	lua_pushinteger(L, index);
 	if (lua_pcall(L, 5, 1, 0) != 0){
 		cerr << lua_tostring(L, -1);
 		return false;
@@ -255,9 +253,9 @@ bool Script::armory(Vector2D source, Vector2D target, short index){
 
 void Script::armoryOff(Vector2D source, short index){
   lua_getglobal(L, "armoryOff");
-  lua_pushnumber(L, source.x);
-  lua_pushnumber(L, source.y);
-  lua_pushnumber(L, index);
+  lua_pushinteger(L, source.x);
+  lua_pushinteger(L, source.y);
+  lua_pushinteger(L, index);
   if (lua_pcall(L, 3, 0, 0) != 0){
     cerr << lua_tostring(L, -1);
   }
@@ -271,11 +269,11 @@ short Script::useWeapon(Vector2D source, Vector2D target){
   short index = it.getId();
   weapon_ = it.getName();
   lua_getglobal(L, "use_weapon");
-  lua_pushnumber(L, source.x);
-  lua_pushnumber(L, source.y);
-  lua_pushnumber(L, target.x);
-  lua_pushnumber(L, target.y);
-  lua_pushnumber(L, index);
+  lua_pushinteger(L, source.x);
+  lua_pushinteger(L, source.y);
+  lua_pushinteger(L, target.x);
+  lua_pushinteger(L, target.y);
+  lua_pushinteger(L, index);
   if (lua_pcall(L, 5, 1, 0) != 0){
     cerr << lua_tostring(L, -1);
   }
@@ -306,9 +304,9 @@ short Script::getTreasureIdx(){
 
 bool Script::treasure(Vector2D pos, short index){
   lua_getglobal(L, "treasure");
-  lua_pushnumber(L, pos.x);
-  lua_pushnumber(L, pos.y);
-  lua_pushnumber(L, index);
+  lua_pushinteger(L, pos.x);
+  lua_pushinteger(L, pos.y);
+  lua_pushinteger(L, index);
 
   if (lua_pcall(L, 3, 1, 0) != 0){
     cerr << lua_tostring(L, -1);
@@ -323,8 +321,8 @@ bool Script::treasure(Vector2D pos, short index){
 
 void Script::attacking(Vector2D target){
 	lua_getglobal(L, "attacking");
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
 
 	if (lua_pcall(L, 2, 0, 0) != 0){
 		cerr << lua_tostring(L, -1);
@@ -333,8 +331,8 @@ void Script::attacking(Vector2D target){
 
 void Script::hit(Vector2D target){
 	lua_getglobal(L, "hit");
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
 
 	if (lua_pcall(L, 2, 0, 0) != 0){
 		cerr << lua_tostring(L, -1);
@@ -343,8 +341,8 @@ void Script::hit(Vector2D target){
 
 void Script::endTurn(Vector2D target){
 	lua_getglobal(L, "endTurn");
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
 	if (lua_pcall(L, 2, 0, 0) != 0){
 		cerr << lua_tostring(L, -1);
 	}
@@ -352,8 +350,8 @@ void Script::endTurn(Vector2D target){
 
 void Script::startTurn(Vector2D target){
   lua_getglobal(L, "startTurn");
-  lua_pushnumber(L, target.x);
-  lua_pushnumber(L, target.y);
+  lua_pushinteger(L, target.x);
+  lua_pushinteger(L, target.y);
   if (lua_pcall(L, 2, 0, 0) != 0){
     cerr << lua_tostring(L, -1);
   }
@@ -361,8 +359,8 @@ void Script::startTurn(Vector2D target){
 
 void Script::move(Vector2D target){
 	lua_getglobal(L, "move");
-	lua_pushnumber(L, target.x);
-	lua_pushnumber(L, target.y);
+	lua_pushinteger(L, target.x);
+	lua_pushinteger(L, target.y);
 	if (lua_pcall(L, 2, 0, 0) != 0){
 		cerr << lua_tostring(L, -1);
 	}
@@ -418,8 +416,8 @@ void Script::processEvents(const vector<World::scriptPos>& scripts){
     
     if (event == "OnInit"){
       lua_getglobal(L, sp.script);
-	    lua_pushnumber(L, sp.pos.x);
-	    lua_pushnumber(L, sp.pos.y);
+	    lua_pushinteger(L, sp.pos.x);
+	    lua_pushinteger(L, sp.pos.y);
 	    if (lua_pcall(L, 2, 0, 0) != 0){
 		    cerr << lua_tostring(L, -1);
 	    }  
@@ -459,8 +457,8 @@ void Script::processEvents(const vector<World::scriptPos>& scripts){
     //TODO
     /*
     lua_getglobal(L, sp.script);
-	  lua_pushnumber(L, sp.pos.x);
-	  lua_pushnumber(L, sp.pos.y);
+	  lua_pushinteger(L, sp.pos.x);
+	  lua_pushinteger(L, sp.pos.y);
 	  if (lua_pcall(L, 2, 0, 0) != 0){
 		  cerr << lua_tostring(L, -1);
 	  }
@@ -482,12 +480,12 @@ bool Script::call(eventType e, ScriptInfo* si, Vector2D pos){
     return false;
   lua_getglobal(L, si->script);
   if (pos == Vector2D(-1,-1)){
-	  lua_pushnumber(L, si->pos.x);
-	  lua_pushnumber(L, si->pos.y);
+	  lua_pushinteger(L, si->pos.x);
+	  lua_pushinteger(L, si->pos.y);
   }
   else{
-	  lua_pushnumber(L, pos.x);
-	  lua_pushnumber(L, pos.y);
+	  lua_pushinteger(L, pos.x);
+	  lua_pushinteger(L, pos.y);
   }
 	if (lua_pcall(L, 2, 1, 0) != 0){
 		cerr << lua_tostring(L, -1);
@@ -516,23 +514,23 @@ int Script::getCreatureProperty(lua_State* L){
 	}
 	else if (what == "body"){
 		short bp = c->getBody();
-		lua_pushnumber(L, bp);
+		lua_pushinteger(L, bp);
 	}
 	else if (what == "maxbody"){
 		short bp = c->getMaxBody();
-		lua_pushnumber(L, bp);
+		lua_pushinteger(L, bp);
 	}
   else if (what == "mind"){
     short mp = c->getMind();
-    lua_pushnumber(L, mp);
+    lua_pushinteger(L, mp);
   }
   else if (what == "maxmind"){
     short mp = c->getMaxMind();
-    lua_pushnumber(L, mp);
+    lua_pushinteger(L, mp);
   }
 	else if (what == "defence" || what == "defense"){
 		short def = c->getDefence();
-		lua_pushnumber(L, def);
+		lua_pushinteger(L, def);
 	}
 	else if (what == "name"){
 		string name = c->getName();
@@ -544,11 +542,11 @@ int Script::getCreatureProperty(lua_State* L){
 	}
 	else if (what == "attack"){
 		short att = c->getAttack();
-		lua_pushnumber(L, att);
+		lua_pushinteger(L, att);
 	}
 	else if (what == "move"){
 		short move = c->getMove();
-		lua_pushnumber(L, move);
+		lua_pushinteger(L, move);
 	}
   else if (what == "sleeping"){
     bool sleep = c->isSleeping();
@@ -560,7 +558,7 @@ int Script::getCreatureProperty(lua_State* L){
   }
   else if (what == "id"){
     short id = c->getId();
-    lua_pushnumber(L, id);
+    lua_pushinteger(L, id);
   }
 	else{
 		lua_pushnil(L);
@@ -726,7 +724,7 @@ int Script::dice(lua_State *L){
   if (type == "normal"){
     for (int i = 0; i < number; i++){
       int result = game.getRandomNumber();
-      lua_pushnumber(L, result);
+      lua_pushinteger(L, result);
     }
     return number;
   }
@@ -818,52 +816,52 @@ int Script::getAdjacentFreeField(lua_State* L){
 
   if (isFreeAndVisible(pos, Vector2D(sx+1, sy))){
     lua_pushboolean(L, true);
-    lua_pushnumber(L, sx+1);
-    lua_pushnumber(L, sy);
+    lua_pushinteger(L, sx+1);
+    lua_pushinteger(L, sy);
     return 3;
   }
   if (isFreeAndVisible(pos, Vector2D(sx-1, sy))){
     lua_pushboolean(L, true);
-    lua_pushnumber(L, sx-1);
-    lua_pushnumber(L, sy);
+    lua_pushinteger(L, sx-1);
+    lua_pushinteger(L, sy);
     return 3;
   }
   if (isFreeAndVisible(pos, Vector2D(sx, sy+1))){
     lua_pushboolean(L, true);
-    lua_pushnumber(L, sx);
-    lua_pushnumber(L, sy+1);
+    lua_pushinteger(L, sx);
+    lua_pushinteger(L, sy+1);
     return 3;
   }
   if (isFreeAndVisible(pos, Vector2D(sx, sy-1))){
     lua_pushboolean(L, true);
-    lua_pushnumber(L, sx);
-    lua_pushnumber(L, sy-1);
+    lua_pushinteger(L, sx);
+    lua_pushinteger(L, sy-1);
     return 3;
   }
 
   lua_pushboolean(L, false);
   if (isFreeAndVisible(pos, Vector2D(sx+1, sy+1))){
-    lua_pushnumber(L, sx+1);
-    lua_pushnumber(L, sy+1);
+    lua_pushinteger(L, sx+1);
+    lua_pushinteger(L, sy+1);
     return 3;
   }
   if (isFreeAndVisible(pos, Vector2D(sx+1, sy-1))){
-    lua_pushnumber(L, sx+1);
-    lua_pushnumber(L, sy-1);
+    lua_pushinteger(L, sx+1);
+    lua_pushinteger(L, sy-1);
     return 3;
   }
   if (isFreeAndVisible(pos, Vector2D(sx-1, sy+1))){
-    lua_pushnumber(L, sx-1);
-    lua_pushnumber(L, sy+1);
+    lua_pushinteger(L, sx-1);
+    lua_pushinteger(L, sy+1);
     return 3;
   }
   if (isFreeAndVisible(pos, Vector2D(sx-1, sy-1))){
-    lua_pushnumber(L, sx-1);
-    lua_pushnumber(L, sy-1);
+    lua_pushinteger(L, sx-1);
+    lua_pushinteger(L, sy-1);
     return 3;
   }
-  lua_pushnumber(L, -1);
-  lua_pushnumber(L, -1);
+  lua_pushinteger(L, -1);
+  lua_pushinteger(L, -1);
   return 3;
 }
 
@@ -907,9 +905,9 @@ int Script::getArmory(lua_State* L){
   Inventory* inv = dynamic_cast<Creature*>(wrld.getObject(Vector2D(tx,ty)))->getInventory();
   Item it = inv->getArmory(weapon);
   if (it.isValid())
-    lua_pushnumber(L, it.getId());
+    lua_pushinteger(L, it.getId());
   else
-    lua_pushnumber(L, -1);
+    lua_pushinteger(L, -1);
   return 1;
 }
 
@@ -1055,7 +1053,7 @@ int Script::getNumberOfHeros(lua_State* L){
     if (pos == Vector2D(-1,-1))
       ++num;
   }
-  lua_pushnumber(L, num);
+  lua_pushinteger(L, num);
   return 1;
 }
 
@@ -1249,8 +1247,8 @@ int Script::getVisibleCreatures(lua_State* L){
     //a monster?
     Creature* c =dynamic_cast<Creature*>(wrld.getObject(fp));
     if (c){
-      lua_pushnumber(L, fp.x);
-      lua_pushnumber(L, fp.y);
+      lua_pushinteger(L, fp.x);
+      lua_pushinteger(L, fp.y);
       count += 2;
     }
   }

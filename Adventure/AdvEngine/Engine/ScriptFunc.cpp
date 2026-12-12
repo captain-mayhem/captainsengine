@@ -2943,7 +2943,7 @@ int ScriptFunctions::timer(lua_State* L){
 
 int ScriptFunctions::row(lua_State* L){
   NUM_ARGS(3, 3);
-  int row = luaL_checkint(L, 1);
+  int row = (int)luaL_checknumber(L, 1);
   String text = luaL_checkstring(L, 2);
   bool visible = lua_toboolean(L, 3) ? true : false;
   std::map<int, bool>::iterator iter = Engine::instance()->getInterpreter()->tsActive().find(row);
@@ -3051,7 +3051,7 @@ int ScriptFunctions::offAlign(lua_State* L){
 
 int ScriptFunctions::soundVolume(lua_State* L){
   NUM_ARGS(1, 1);
-  int volume = luaL_checkint(L, 1);
+  int volume = (int)luaL_checknumber(L, 1);
   SoundEngine::instance()->setMasterVolume(volume / 100.0f);
   return 0;
 }
@@ -3166,13 +3166,13 @@ int ScriptFunctions::charSimClick(lua_State* L){
 int ScriptFunctions::playAnimation(lua_State* L){
   NUM_ARGS(6, 7);
   std::string prefix = lua_tostring(L, 1);
-  int fps = (int)lua_tointeger(L, 2);
+  int fps = (int)lua_tonumber(L, 2);
   Vec2i pos;
-  pos.x = (int)lua_tointeger(L, 3);
-  pos.y = (int)lua_tointeger(L, 4);
+  pos.x = (int)lua_tonumber(L, 3);
+  pos.y = (int)lua_tonumber(L, 4);
   Vec2i size;
-  size.x = (int)lua_tointeger(L, 5);
-  size.y = (int)lua_tointeger(L, 6);
+  size.x = (int)lua_tonumber(L, 5);
+  size.y = (int)lua_tonumber(L, 6);
   bool wait = false;
   if (numArgs >= 7){
     if (lua_isboolean(L, 7))
@@ -3523,7 +3523,7 @@ int ScriptFunctions::isPadPressed(lua_State* L){
   std::string button = lua_tostring(L, 1);
   int pad = 1;
   if (numArgs >= 2)
-    pad = (int)lua_tointeger(L, 2);
+    pad = (int)lua_tonumber(L, 2);
   //no gamepad support right now
   ctx.stack().push(0);
   ctx.stack().push(1);

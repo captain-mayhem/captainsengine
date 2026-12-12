@@ -83,6 +83,8 @@ public:
   void clearState() {mMutex.lock(); mItemStates.clear(); mMutex.unlock();}
   lua_State* allocNewState(ExecutionContext* ctx);
   static int luaPcdkCall(lua_State* L);
+  //! luaPcdkCall as the continuation after a yield
+  static int luaPcdkCallK(lua_State* L, int status, lua_KContext ctx);
   CGE::Mutex& getExecMutex() { return mExecMutex; }
   void initLuaContext(ExecutionContext* ctx);
   Alignment getOffAlign(bool& relative) { relative = mOffRelative; return mOffAlign; }
