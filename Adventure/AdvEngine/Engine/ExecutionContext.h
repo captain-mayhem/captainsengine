@@ -103,6 +103,13 @@ public:
   Stack& stack() {return mStack;}
   void suspend(int time, Suspender* suspender) {mSuspended = true; mSleepTime = time; mSuspender = suspender;}
   void resume();
+  //! the number of values on the Lua thread's stack to pass to resumeLua: all
+  //! of them when it starts, after a yield the yielded values and what was
+  //! pushed since (since Lua 5.4, the values below the yielded ones stay on
+  //! the yielding function's stack)
+  int numResumeArgs();
+  //! starts or resumes the Lua thread with numArgs values from its stack
+  int resumeLua(int numArgs);
   void reset(bool clearEvents, bool clearStack);
   void setOwner(Object2D* owner) {mOwner = owner;}
   void setExecuteOnce() {mExecuteOnce = true;}
@@ -162,6 +169,8 @@ protected:
   String mGiveLinkName;
   lua_State* mL;
   int mLuaRet;
+  //! the stack size below the values of the last yield
+  int mLuaYieldBase;
   ExecutionContext* mLoop1;
 };
 

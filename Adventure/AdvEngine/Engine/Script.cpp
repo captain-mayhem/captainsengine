@@ -996,10 +996,14 @@ int PcdkScript::luaPcdkCall(lua_State* L){
   while (code){
     int result = script->mPC = code->execute(*script, script->mPC);
     if (script->mSuspended)
-      return lua_yieldk(L, lua_gettop(L), 0, luaPcdkCall);
+      return lua_yieldk(L, lua_gettop(L), 0, luaPcdkCallK);
     code = CodeSegment::get(script->mCode, script->mPC);
   }
   return lua_gettop(L);
+}
+
+int PcdkScript::luaPcdkCallK(lua_State* L, int status, lua_KContext ctx){
+  return luaPcdkCall(L);
 }
 
 bool PcdkScript::executeImmediately(ExecutionContext* script, bool clearStackAfterExec){
@@ -1015,17 +1019,17 @@ bool PcdkScript::executeImmediately(ExecutionContext* script, bool clearStackAft
     mExecMutex.lock();
     if (script->mCode == nullptr){
       //real lua script
-      int numArgs = lua_gettop(L);
+      int numArgs = script->numResumeArgs();
       if (script->mLuaRet != LUA_YIELD)
         lua_getglobal(L, "execScript");
-      script->mLuaRet = lua_resume(script->mL, nullptr, numArgs);
+      script->mLuaRet = script->resumeLua(numArgs);
     }
     else{
       //pcdk script
-      int numArgs = lua_gettop(L);
+      int numArgs = script->numResumeArgs();
       if (script->mLuaRet != LUA_YIELD)
         lua_pushcfunction(L, luaPcdkCall);
-      script->mLuaRet = lua_resume(script->mL, nullptr, numArgs);
+      script->mLuaRet = script->resumeLua(numArgs);
     }
     mExecMutex.unlock();
     if (script->mLuaRet == LUA_YIELD){
@@ -1042,7 +1046,7 @@ bool PcdkScript::executeImmediately(ExecutionContext* script, bool clearStackAft
           TR_ERROR("%s", lua_tostring(script->mL, -i-1));
           break;
         case LUA_TNUMBER:
-          TR_ERROR("%i", (int)lua_tointeger(script->mL, -i - 1));
+          TR_ERROR("%g", lua_tonumber(script->mL, -i - 1));
           break;
         default:
           TR_ERROR("%s", lua_typename(script->mL, t));
@@ -1813,12 +1817,12 @@ int PcdkScript::setSpecialVar(lua_State* L){
   String name = lua_tostring(L, 2);
   String lname = name.toLower();
   if (lname == "mousex"){
-    int x = (int)lua_tointeger(L, 3);
+    int x = (int)lua_tonumber(L, 3);
     Engine::instance()->setMousePosition(x, Engine::instance()->getCursorPos().y);
     return 0;
   }
   else if (lname == "mousey"){
-    int y = (int)lua_tointeger(L, 3);
+    int y = (int)lua_tonumber(L, 3);
     Engine::instance()->setMousePosition(Engine::instance()->getCursorPos().x, y);
     return 0;
   }
@@ -2068,7 +2072,7 @@ int PcdkScript::eventFired(lua_State* L){
   lua_getfield(L, 1, "ec");
   ExecutionContext* ctx = (ExecutionContext*)lua_touserdata(L, -1);
   lua_pop(L, 1);
-  EngineEvent event = (EngineEvent)lua_tointeger(L, 2);
+  EngineEvent event = (EngineEvent)(int)lua_tonumber(L, 2);
   bool ret = ctx->isEventSet(event);
   lua_pushboolean(L, ret ? 1 : 0);
   return 1;

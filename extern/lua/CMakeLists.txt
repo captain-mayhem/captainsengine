@@ -2,6 +2,7 @@
 # (the Adventure, HQClient) call the Lua API directly, and Lua must exist only
 # once per process. It's an object library so that all of it ends up in the
 # engine, not just the functions the engine itself references.
+# Lua 5.5.1, the .c/.h files of the release (lua.org) without luac.c.
 add_library(lua OBJECT
 lapi.c
 lcode.c
@@ -25,7 +26,6 @@ lvm.c
 lzio.c
 lauxlib.c
 lbaselib.c
-lbitlib.c
 lcorolib.c
 ldblib.c
 liolib.c
@@ -33,6 +33,7 @@ lmathlib.c
 loslib.c
 lstrlib.c
 ltablib.c
+lutf8lib.c
 loadlib.c
 linit.c
 )
@@ -44,11 +45,11 @@ endif()
 cge_extern_defaults(lua)
 
 if (OS STREQUAL "linux" OR OS STREQUAL "android")
+  # POSIX functions (mkstemp for os.tmpname instead of tmpnam), but no dlopen
+  # for C modules (LUA_USE_LINUX would need -ldl)
+  target_compile_definitions(lua PUBLIC LUA_USE_POSIX)
   set(LUA_DEP_LIBS m)
 endif()
 
 add_executable(lua_interpreter lua.c)
 target_link_libraries(lua_interpreter lua ${LUA_DEP_LIBS})
-
-add_executable(luac luac.c)
-target_link_libraries(luac lua ${LUA_DEP_LIBS})

@@ -52,12 +52,12 @@ void CodeSegment::load(std::istream& in){
 ExecutionContext::ExecutionContext(CodeSegment* segment, bool isGameObject, const std::string& objectinfo) : 
 mCode(segment), mIsGameObject(isGameObject), mObjectInfo(objectinfo),
 mStack(), mPC(0), mSuspended(false), mSleepTime(0), mOwner(nullptr), mSkip(false), mIdle(false), mEventHandled(false), mRefCount(1),
-mSuspender(nullptr), mShouldFinish(false), mLuaRet(LUA_OK), mLoop1(nullptr){
+mSuspender(nullptr), mShouldFinish(false), mLuaRet(LUA_OK), mLuaYieldBase(0), mLoop1(nullptr){
   mL = newThread();
   mStack.setState(mL);
 }
 
-ExecutionContext::ExecutionContext(const ExecutionContext& ctx) : mLuaRet(LUA_OK){
+ExecutionContext::ExecutionContext(const ExecutionContext& ctx) : mLuaRet(LUA_OK), mLuaYieldBase(0){
   mL = newThread();
   if (ctx.mCode)
     mCode = new CodeSegment(*ctx.mCode);
@@ -110,7 +110,7 @@ const char* ExecutionContext::luaReader(lua_State* L, void* data, size_t* size){
 
 ExecutionContext::ExecutionContext(std::istream& in) : 
 mStack(), mPC(0), mSuspended(false), mSleepTime(0), mOwner(nullptr), mSkip(false), mIdle(false), 
-mEventHandled(false), mRefCount(1), mSuspender(nullptr), mShouldFinish(false), mLuaRet(LUA_OK)
+mEventHandled(false), mRefCount(1), mSuspender(nullptr), mShouldFinish(false), mLuaRet(LUA_OK), mLuaYieldBase(0)
 {
   mL = newThread();
   mStack.setState(mL);
@@ -138,7 +138,7 @@ mEventHandled(false), mRefCount(1), mSuspender(nullptr), mShouldFinish(false), m
 ExecutionContext::ExecutionContext(lua_State* L) :
 mCode(nullptr), mIsGameObject(false), mObjectInfo(""),
 mStack(), mPC(0), mSuspended(false), mSleepTime(0), mOwner(nullptr), mSkip(false), mIdle(false), mEventHandled(false), mRefCount(1),
-mSuspender(nullptr), mShouldFinish(false), mLuaRet(LUA_OK), mLoop1(nullptr){
+mSuspender(nullptr), mShouldFinish(false), mLuaRet(LUA_OK), mLuaYieldBase(0), mLoop1(nullptr){
   mL = newThread();
   mStack.setState(mL);
   lua_xmove(L, mL, 1);
@@ -247,6 +247,20 @@ void ExecutionContext::reset(bool clearEvents, bool clearStack){
   mEventHandled = false;
 }
 
+int ExecutionContext::numResumeArgs(){
+  int top = lua_gettop(mL);
+  if (mLuaRet != LUA_YIELD)
+    return top;
+  return top > mLuaYieldBase ? top - mLuaYieldBase : 0;
+}
+
+int ExecutionContext::resumeLua(int numArgs){
+  int numResults = 0;
+  int ret = lua_resume(mL, nullptr, numArgs, &numResults);
+  mLuaYieldBase = ret == LUA_YIELD ? lua_gettop(mL) - numResults : 0;
+  return ret;
+}
+
 void ExecutionContext::resume(){
   mSuspended = false;
   if (mSuspender)
@@ -271,7 +285,7 @@ void ExecutionContext::save(std::ostream& out){
     lua_pushthread(mL);
     lua_gettable(mL, LUA_REGISTRYINDEX);
     lua_getfield(mL, -1, "script");
-    lua_dump(mL, luaWriter, &out);
+    lua_dump(mL, luaWriter, &out, 0);
     lua_pop(mL, 2);
   }
   out << " ";

@@ -178,7 +178,7 @@ unsigned CCONCAT::execute(ExecutionContext& ctx, unsigned pc){
 
 unsigned CCALL::execute(ExecutionContext& ctx, unsigned pc){
   ctx.mPC = ++pc;
-  lua_callk(ctx.mL, mNumArgs, mNumRetVals, 0, PcdkScript::luaPcdkCall);
+  lua_callk(ctx.mL, mNumArgs, mNumRetVals, 0, PcdkScript::luaPcdkCallK);
   return ctx.mPC;
 }
 
