@@ -366,17 +366,19 @@ TEST(ModelFiles, BrokenImagesAreLeftOut){
   }
 }
 
-//! every .gltf and .glb below the folder in the environment variable
-//! CGE_GLTF_SAMPLES (e.g. a checkout of Khronos' glTF-Sample-Assets/Models):
-//! they load or say why, and the counts are printed
-TEST(ModelFiles, SampleModelsLoadOrSayWhy){
-  const char* samples = getenv("CGE_GLTF_SAMPLES");
-  if (!samples)
-    GTEST_SKIP() << "CGE_GLTF_SAMPLES isn't set";
+namespace{
+
+//! loads every model file with one of the extensions below the folder: they load or say why, and the counts and sizes are printed
+void loadSamples(const char* samples, std::initializer_list<const char*> extensions){
   int loaded = 0, failed = 0, warned = 0;
   for (const auto& entry : std::filesystem::recursive_directory_iterator(samples)){
     std::string ext = entry.path().extension().string();
-    if (ext != ".gltf" && ext != ".glb")
+    for (char& c : ext)
+      c = (char)tolower((unsigned char)c);
+    bool wanted = false;
+    for (const char* e : extensions)
+      wanted |= ext == e;
+    if (!wanted)
       continue;
     std::string error;
     //UTF-8 (a sample has non-ASCII characters in its name)
@@ -397,10 +399,31 @@ TEST(ModelFiles, SampleModelsLoadOrSayWhy){
       triangles += mesh->getNumTriangles();
     if (!model->getWarnings().empty())
       ++warned;
-    std::cout << "loaded  " << name << ": " << model->getMeshes().size() << " meshes, " << triangles << " triangles";
+    Vec3f size = model->getBounds().getMax()-model->getBounds().getMin();
+    std::cout << "loaded  " << name << ": " << model->getMeshes().size() << " meshes, " << triangles << " triangles, "
+      << size.x << " x " << size.y << " x " << size.z;
     for (const std::string& warning : model->getWarnings())
       std::cout << "; " << warning;
     std::cout << "\n";
   }
   std::cout << loaded << " loaded (" << warned << " with warnings), " << failed << " failed\n";
+}
+
+}
+
+//! every .gltf and .glb below the folder in the environment variable
+//! CGE_GLTF_SAMPLES (e.g. a checkout of Khronos' glTF-Sample-Assets/Models)
+TEST(ModelFiles, SampleModelsLoadOrSayWhy){
+  const char* samples = getenv("CGE_GLTF_SAMPLES");
+  if (!samples)
+    GTEST_SKIP() << "CGE_GLTF_SAMPLES isn't set";
+  loadSamples(samples, {".gltf", ".glb"});
+}
+
+//! every .fbx below the folder in the environment variable CGE_FBX_SAMPLES
+TEST(ModelFiles, FbxSamplesLoadOrSayWhy){
+  const char* samples = getenv("CGE_FBX_SAMPLES");
+  if (!samples)
+    GTEST_SKIP() << "CGE_FBX_SAMPLES isn't set";
+  loadSamples(samples, {".fbx"});
 }

@@ -30,7 +30,7 @@ class SceneNode;
 
     The level's nodes are nodes of its scene (getScene): the top ones are
     the scene's nodes, the others children of level nodes. There are three
-    kinds (NodeKind): copies of a model file's root (ModelFile, .gltf, .glb,
+    kinds (NodeKind): copies of a model file's root (ModelFile, .gltf, .glb, .fbx,
     .obj), plain nodes that group others or mark places, and lights, whose
     lights are the scene's (placed by updateLights). Every level node has
     its name, its transformation and the game's properties (keys and

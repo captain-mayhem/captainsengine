@@ -1,4 +1,4 @@
-// Model files: glTF 2.0 read with cgltf, and the formats Mesh reads.
+// Model files: glTF 2.0 read with cgltf, binary FBX (fbxfile.cpp), and the formats Mesh reads.
 
 #include "modelfile.h"
 
@@ -13,6 +13,7 @@
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 
+#include "fbxfile.h"
 #include "model.h"
 #include "../image/image.h"
 #include "../image/loader.h"
@@ -760,6 +761,8 @@ std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::string*
     GltfReader reader(*model, path);
     ok = reader.read(message);
   }
+  else if (ext == "fbx")
+    ok = readFbx(*model, path, message);
   else if (ext == "obj" || ext == "off"){
     //Mesh reads plain files
     std::string file = Assets::isAbsolute(path) ? path : Assets::getFilePath(path);
@@ -778,7 +781,7 @@ std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::string*
       message = "file not found";
   }
   else
-    message = "unknown file type (glTF, GLB, OBJ and OFF are read)";
+    message = "unknown file type (glTF, GLB, FBX, OBJ and OFF are read)";
   if (!ok){
     TR_ERROR("cannot load model %s: %s", path.c_str(), message.c_str());
     if (error)

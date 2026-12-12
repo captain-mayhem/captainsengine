@@ -37,7 +37,7 @@ public:
   CGE::Level& getLevel() {return mLevel;}
   //! the level's scene
   CGE::Scene& getScene() {return mLevel.getScene();}
-  //! true for the files Level::addModel takes (.gltf, .glb, .obj)
+  //! true for the files Level::addModel takes (.gltf, .glb, .fbx, .obj)
   static bool isModelFile(const std::string& filename);
   //! true for image files (.png, .jpg, ...)
   static bool isImageFile(const std::string& filename);

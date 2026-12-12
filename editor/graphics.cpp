@@ -229,7 +229,7 @@ void Graphic::drawGrid(Gfx::DrawContext& ctx){
 
 bool Graphic::isModelFile(const std::string& filename){
   std::string ext = extensionOf(filename);
-  return ext == "gltf" || ext == "glb" || ext == "obj";
+  return ext == "gltf" || ext == "glb" || ext == "fbx" || ext == "obj";
 }
 
 bool Graphic::isImageFile(const std::string& filename){

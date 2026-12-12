@@ -28,6 +28,12 @@ as .gltf with data URIs and as .glb; one-quad models for the drawing tests;
 and files with errors. Only gltf_models() writes them:
 python -c "import make_fixtures; make_fixtures.gltf_models()".
 
+The FBX models (fbx/) are written by the small binary FBX writer here: a
+quad, a scene with a cube, two materials, textures and nodes with FBX's
+pivots and rotations, files with other axes, the layers' mappings, what the
+reader leaves out, and files with errors. Only fbx_models() writes them:
+python -c "import make_fixtures; make_fixtures.fbx_models()".
+
 The video (video/mpeg1.mpg) is made with ffmpeg, if it is on the PATH (it is
 skipped otherwise): two seconds of MPEG-1 at 25 pictures per second, 160x120
 (not a multiple of 16 high), with the quadrants red, green, blue and white
@@ -1056,6 +1062,277 @@ def gltf_models():
         g.write(path("bad_image_%s.gltf" % name), "embedded")
 
 
+# ---- binary FBX (fbx/) ----
+#
+# A small writer of FBX's record tree: a record is a name, typed properties
+# and nested records; arrays are plain or zlib-compressed. Versions from
+# 7500 have 64-bit offsets, older ones 32-bit.
+
+def fbx_i(v): return ("I", v)
+def fbx_l(v): return ("L", v)
+def fbx_d(v): return ("D", v)
+def fbx_s(v): return ("S", v)
+def fbx_r(v): return ("R", v)
+def fbx_array(kind, values, compress): return (kind, list(values), compress)
+
+
+class FbxRecord:
+    def __init__(self, name, props=(), children=()):
+        self.name = name
+        self.props = list(props)
+        self.children = list(children)
+
+
+def fbx_property(p):
+    kind = p[0]
+    if kind in "ILDFY":
+        fmt = {"I": "<i", "L": "<q", "D": "<d", "F": "<f", "Y": "<h"}[kind]
+        return kind.encode() + struct.pack(fmt, p[1])
+    if kind in "SR":
+        data = p[1].encode() if isinstance(p[1], str) else p[1]
+        return kind.encode() + struct.pack("<I", len(data)) + data
+    values, compress = p[1], p[2]
+    raw = struct.pack("<%d%s" % (len(values), {"d": "d", "f": "f", "i": "i", "l": "q"}[kind]), *values)
+    data = zlib.compress(raw) if compress else raw
+    return kind.encode() + struct.pack("<III", len(values), 1 if compress else 0, len(data)) + data
+
+
+def fbx_record(record, offset, wide):
+    head = 25 if wide else 13
+    name = record.name.encode()
+    props = b"".join(fbx_property(p) for p in record.props)
+    body = b""
+    pos = offset + head + len(name) + len(props)
+    for child in record.children:
+        data = fbx_record(child, pos, wide)
+        body += data
+        pos += len(data)
+    # a list of nested records ends with an empty record (as does a record without anything)
+    if record.children or not record.props:
+        body += b"\0" * head
+        pos += head
+    fmt = "<QQQB" if wide else "<IIIB"
+    return struct.pack(fmt, pos, len(record.props), len(props), len(name)) + name + props + body
+
+
+def fbx_file(version, records):
+    wide = version >= 7500
+    data = b"Kaydara FBX Binary  \x00\x1a\x00" + struct.pack("<I", version)
+    for record in records:
+        data += fbx_record(record, len(data), wide)
+    return data + b"\0" * (25 if wide else 13) + b"\0" * 16
+
+
+def fbx_p(name, kind, *values):
+    props = [fbx_s(name), fbx_s(kind), fbx_s(""), fbx_s("")]
+    for v in values:
+        props.append(fbx_d(float(v)) if isinstance(v, float) else fbx_i(v) if isinstance(v, int) else fbx_s(v))
+    return FbxRecord("P", props)
+
+
+def fbx_props70(*ps):
+    return FbxRecord("Properties70", [], ps)
+
+
+def fbx_global(up=1, up_sign=1, front=2, front_sign=1, coord=0, coord_sign=1, unit=1.0):
+    return FbxRecord("GlobalSettings", [], [FbxRecord("Version", [fbx_i(1000)]), fbx_props70(
+        fbx_p("UpAxis", "int", up), fbx_p("UpAxisSign", "int", up_sign),
+        fbx_p("FrontAxis", "int", front), fbx_p("FrontAxisSign", "int", front_sign),
+        fbx_p("CoordAxis", "int", coord), fbx_p("CoordAxisSign", "int", coord_sign),
+        fbx_p("UnitScaleFactor", "double", unit))])
+
+
+def fbx_object(kind, oid, name, subclass, children):
+    return FbxRecord(kind, [fbx_l(oid), fbx_s(name + "\x00\x01" + kind), fbx_s(subclass)], children)
+
+
+def fbx_layer(element, mapping, reference, values_name, values, compress, index_name=None, indices=None):
+    children = [FbxRecord("Version", [fbx_i(101)]), FbxRecord("Name", [fbx_s("")]),
+                FbxRecord("MappingInformationType", [fbx_s(mapping)]),
+                FbxRecord("ReferenceInformationType", [fbx_s(reference)]),
+                FbxRecord(values_name, [fbx_array("i" if element == "LayerElementMaterial" else "d", values, compress)])]
+    if index_name:
+        children.append(FbxRecord(index_name, [fbx_array("i", indices, compress)]))
+    return FbxRecord(element, [fbx_i(0)], children)
+
+
+def fbx_geometry(oid, name, points, polygons, layers, compress):
+    """points: (x, y, z) each; polygons: lists of point indices (the last one is stored as ~index)"""
+    indices = []
+    for polygon in polygons:
+        indices += polygon[:-1] + [~polygon[-1]]
+    return fbx_object("Geometry", oid, name, "Mesh", [
+        FbxRecord("Vertices", [fbx_array("d", [c for p in points for c in p], compress)]),
+        FbxRecord("PolygonVertexIndex", [fbx_array("i", indices, compress)]),
+        FbxRecord("GeometryVersion", [fbx_i(124)])] + layers)
+
+
+def fbx_model(oid, name, kind="Mesh", *ps):
+    return fbx_object("Model", oid, name, kind, [FbxRecord("Version", [fbx_i(232)]), fbx_props70(*ps)])
+
+
+def fbx_material(oid, name, shading, *ps):
+    return fbx_object("Material", oid, name, "", [FbxRecord("Version", [fbx_i(102)]),
+                                                 FbxRecord("ShadingModel", [fbx_s(shading)]), fbx_props70(*ps)])
+
+
+def fbx_texture(oid, name, file_name="", relative=""):
+    return fbx_object("Texture", oid, name, "", [FbxRecord("Type", [fbx_s("TextureVideoClip")]),
+                                                FbxRecord("FileName", [fbx_s(file_name)]),
+                                                FbxRecord("RelativeFilename", [fbx_s(relative)])])
+
+
+def fbx_video(oid, name, file_name, content=b""):
+    return fbx_object("Video", oid, name, "Clip", [FbxRecord("Type", [fbx_s("Clip")]),
+                                                  FbxRecord("Filename", [fbx_s(file_name)]),
+                                                  FbxRecord("RelativeFilename", [fbx_s(file_name)]),
+                                                  FbxRecord("Content", [fbx_r(content)])])
+
+
+def fbx_connections(*links):
+    """links: (child, parent) or (child, parent, property)"""
+    records = []
+    for link in links:
+        if len(link) == 2:
+            records.append(FbxRecord("C", [fbx_s("OO"), fbx_l(link[0]), fbx_l(link[1])]))
+        else:
+            records.append(FbxRecord("C", [fbx_s("OP"), fbx_l(link[0]), fbx_l(link[1]), fbx_s(link[2])]))
+    return FbxRecord("Connections", [], records)
+
+
+def fbx_scene(version, settings, objects, links, definitions=()):
+    records = [FbxRecord("FBXHeaderExtension", [], [FbxRecord("FBXVersion", [fbx_i(version)])]), settings]
+    if definitions:
+        records.append(FbxRecord("Definitions", [], definitions))
+    records += [FbxRecord("Objects", [], objects), fbx_connections(*links)]
+    return fbx_file(version, records)
+
+
+def fbx_models():
+    """The FBX test files: quad.fbx (version 7400: 32-bit offsets, plain
+    arrays); scene.fbx (7700, compressed arrays: a cube with two materials,
+    an embedded and a file texture, a material template, nodes with pivots,
+    offsets, pre-rotation and rotation orders, a shared and a moved copy of
+    the mesh); zup.fbx (z up, metres); mirrored.fbx (a left-handed file);
+    mappings.fbx (the layers' mappings, an L-shaped hexagon); problems.fbx
+    (what is left out, with warnings); and files with errors."""
+    os.makedirs(os.path.join(HERE, "fbx"), exist_ok=True)
+    rect = [(0, 0, 0), (200, 0, 0), (200, 100, 0), (0, 100, 0)]
+
+    # a quad 2 m x 1 m, moved 1 m along x, with a red Lambert material at half its colour
+    write("fbx/quad.fbx", fbx_scene(7400, fbx_global(), [
+        fbx_geometry(10, "", rect, [[0, 1, 2, 3]], [
+            fbx_layer("LayerElementNormal", "ByPolygonVertex", "Direct", "Normals", [0, 0, 1] * 4, False),
+            fbx_layer("LayerElementUV", "ByPolygonVertex", "IndexToDirect", "UV", [0, 0, 1, 0, 1, 1, 0, 1], False,
+                      "UVIndex", [0, 1, 2, 3]),
+            fbx_layer("LayerElementMaterial", "AllSame", "IndexToDirect", "Materials", [0], False)], False),
+        fbx_model(20, "quad", "Mesh", fbx_p("Lcl Translation", "Lcl Translation", 100.0, 0.0, 0.0)),
+        fbx_material(30, "red", "lambert", fbx_p("DiffuseColor", "Color", 1.0, 0.0, 0.0),
+                     fbx_p("DiffuseFactor", "Number", 0.5))],
+        [(20, 0), (10, 20), (30, 20)]))
+
+    # a cube of 1 m from the origin: corner i is at (x, y, z) = bits 0, 1, 2 of i
+    cube = [((i & 1) * 100, (i >> 1 & 1) * 100, (i >> 2 & 1) * 100) for i in range(8)]
+    faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3]]
+    face_normals = [0, 0, -1, 0, 0, 1, -1, 0, 0, 1, 0, 0, 0, -1, 0, 0, 1, 0]
+    colors = [1, 0, 0, 1] + [1, 1, 1, 1] * 7
+    box_layers = [
+        fbx_layer("LayerElementNormal", "ByPolygon", "Direct", "Normals", face_normals, True),
+        fbx_layer("LayerElementColor", "ByVertice", "Direct", "Colors", colors, True),
+        fbx_layer("LayerElementMaterial", "ByPolygon", "IndexToDirect", "Materials", [0, 0, 0, 0, 1, 1], True)]
+    template = FbxRecord("ObjectType", [fbx_s("Material")], [
+        FbxRecord("Count", [fbx_i(2)]),
+        FbxRecord("PropertyTemplate", [fbx_s("FbxSurfaceLambert")], [fbx_props70(
+            fbx_p("DiffuseColor", "Color", 0.0, 1.0, 0.0))])])
+    with open(os.path.join(HERE, "image.png"), "rb") as f:
+        picture = f.read()
+    null = "Null"
+    write("fbx/scene.fbx", fbx_scene(7700, fbx_global(), [
+        fbx_geometry(10, "box", cube, faces, box_layers, True),
+        fbx_model(20, "box"),
+        fbx_model(21, "pivot", null, fbx_p("Lcl Rotation", "Lcl Rotation", 0.0, 90.0, 0.0),
+                  fbx_p("RotationPivot", "Vector3D", 100.0, 0.0, 0.0)),
+        fbx_model(22, "scaled", null, fbx_p("Lcl Scaling", "Lcl Scaling", 2.0, 2.0, 2.0),
+                  fbx_p("ScalingPivot", "Vector3D", 0.0, 50.0, 0.0), fbx_p("ScalingOffset", "Vector3D", 10.0, 0.0, 0.0)),
+        fbx_model(23, "pre", null, fbx_p("RotationActive", "bool", 1),
+                  fbx_p("PreRotation", "Vector3D", 0.0, 0.0, 90.0), fbx_p("Lcl Rotation", "Lcl Rotation", 90.0, 0.0, 0.0)),
+        fbx_model(24, "inactive", null, fbx_p("RotationActive", "bool", 0), fbx_p("RotationOrder", "enum", 5),
+                  fbx_p("PreRotation", "Vector3D", 0.0, 0.0, 90.0), fbx_p("Lcl Rotation", "Lcl Rotation", 90.0, 90.0, 0.0)),
+        fbx_model(25, "zyx", null, fbx_p("RotationActive", "bool", 1), fbx_p("RotationOrder", "enum", 5),
+                  fbx_p("Lcl Rotation", "Lcl Rotation", 90.0, 90.0, 0.0)),
+        fbx_model(26, "tip", null, fbx_p("Lcl Translation", "Lcl Translation", 0.0, 200.0, 0.0)),
+        fbx_model(27, "instance", "Mesh", fbx_p("Lcl Translation", "Lcl Translation", 300.0, 0.0, 0.0)),
+        fbx_model(28, "moved", "Mesh", fbx_p("GeometricTranslation", "Vector3D", 0.0, 100.0, 0.0)),
+        fbx_material(30, "shiny", "phong", fbx_p("DiffuseColor", "Color", 0.0, 0.0, 1.0),
+                     fbx_p("SpecularColor", "Color", 1.0, 1.0, 1.0), fbx_p("SpecularFactor", "Number", 0.5),
+                     fbx_p("ShininessExponent", "Number", 32.0), fbx_p("Opacity", "Number", 0.25)),
+        fbx_material(31, "templated", "lambert", fbx_p("TransparentColor", "Color", 1.0, 1.0, 1.0),
+                     fbx_p("TransparencyFactor", "Number", 0.5)),
+        fbx_texture(40, "embedded"),
+        fbx_video(50, "embedded", "C:/elsewhere/picture.png", picture),
+        fbx_texture(41, "file", "D:/nowhere/image.png", "..\\image.png")],
+        [(20, 0), (27, 0), (28, 0), (10, 20), (30, 20), (31, 20), (21, 20), (22, 20), (23, 20), (24, 20), (25, 20),
+         (26, 21), (10, 27), (30, 27), (31, 27), (10, 28), (30, 28), (31, 28), (40, 30, "DiffuseColor"), (50, 40),
+         (41, 31, "DiffuseColor")],
+        [template]))
+
+    # 3ds Max's axes (z up, y to the back) in metres: a triangle 2 m high, its node turned 90 degrees around z
+    write("fbx/zup.fbx", fbx_scene(7500, fbx_global(up=2, front=1, front_sign=-1, unit=100.0), [
+        fbx_geometry(10, "tri", [(0, 0, 0), (1, 0, 0), (0, 0, 2)], [[0, 1, 2]], [], False),
+        fbx_model(20, "up", "Mesh", fbx_p("Lcl Translation", "Lcl Translation", 0.0, 1.0, 3.0),
+                  fbx_p("Lcl Rotation", "Lcl Rotation", 0.0, 0.0, 90.0)),
+        fbx_material(30, "plain", "lambert")],
+        [(20, 0), (10, 20), (30, 20)]))
+
+    # x to the left: a left-handed file, mirrored into the engine's axes
+    write("fbx/mirrored.fbx", fbx_scene(7700, fbx_global(coord_sign=-1), [
+        fbx_geometry(10, "tri", [(0, 0, 0), (100, 0, 0), (0, 100, 0)], [[0, 1, 2]], [], True),
+        fbx_model(20, "tri"),
+        fbx_material(30, "plain", "lambert")],
+        [(20, 0), (10, 20), (30, 20)]))
+
+    # the layers' mappings: by control point (normals indexed), by corner (colours indexed), all the same;
+    # and an L-shaped hexagon (concave) without normals
+    ell = [(0, 0, 0), (200, 0, 0), (200, 100, 0), (100, 100, 0), (100, 200, 0), (0, 200, 0)]
+    write("fbx/mappings.fbx", fbx_scene(7700, fbx_global(), [
+        fbx_geometry(10, "byvertex", [(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0)], [[0, 1, 2], [0, 2, 3]], [
+            fbx_layer("LayerElementNormal", "ByVertice", "IndexToDirect", "Normals", [0, 0, 1], True,
+                      "NormalsIndex", [0, 0, 0, 0]),
+            fbx_layer("LayerElementUV", "ByVertice", "Direct", "UV", [0, 0, 1, 0, 1, 1, 0, 1], True),
+            fbx_layer("LayerElementColor", "ByPolygonVertex", "IndexToDirect", "Colors", [1, 1, 1, 1, 0, 0, 1, 0.5],
+                      True, "ColorIndex", [0, 0, 0, 0, 0, 1]),
+            fbx_layer("LayerElementMaterial", "AllSame", "IndexToDirect", "Materials", [0], True)], True),
+        fbx_geometry(11, "allsame", [(0, 0, 0), (100, 0, 0), (0, 100, 0)], [[0, 1, 2]], [
+            fbx_layer("LayerElementNormal", "AllSame", "Direct", "Normals", [0, 1, 0], True)], True),
+        fbx_geometry(12, "concave", ell, [[0, 1, 2, 3, 4, 5]], [], True),
+        fbx_model(20, "byvertex"), fbx_model(21, "allsame"), fbx_model(22, "concave"),
+        fbx_material(30, "m", "lambert")],
+        [(20, 0), (21, 0), (22, 0), (10, 20), (11, 21), (12, 22), (30, 20), (30, 21), (30, 22)]))
+
+    # what is left out: a camera, an animation curve, a skin, normals by edge, a corner past the vertices,
+    # a missing image, a bump texture, a polygon whose material slot the model doesn't have
+    write("fbx/problems.fbx", fbx_scene(7700, fbx_global(), [
+        fbx_object("NodeAttribute", 200, "camera", "Camera", []),
+        fbx_object("AnimationCurve", 201, "", "", [FbxRecord("Default", [fbx_d(0.0)])]),
+        fbx_object("Deformer", 202, "skin", "Skin", []),
+        fbx_geometry(10, "bad", [(0, 0, 0), (100, 0, 0), (0, 100, 0)], [[0, 1, 2], [0, 1, 5]], [
+            fbx_layer("LayerElementNormal", "ByEdge", "Direct", "Normals", [0, 0, 1] * 3, False),
+            fbx_layer("LayerElementMaterial", "ByPolygon", "IndexToDirect", "Materials", [0, 3], False)], False),
+        fbx_model(20, "bad"),
+        fbx_material(30, "missing", "lambert"),
+        fbx_texture(40, "gone", "gone.png", "gone.png"),
+        fbx_texture(41, "bumpy", "image.png", "..\\image.png")],
+        [(20, 0), (10, 20), (30, 20), (40, 30, "DiffuseColor"), (41, 30, "Bump")]))
+
+    write("fbx/ascii.fbx", b"; FBX 7.4.0 project file\n; ----------------------------------------------------\n\n"
+                           b"FBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n}\n")
+    old = bytearray(fbx_scene(7400, fbx_global(), [], []))
+    old[23:27] = struct.pack("<I", 6100)
+    write("fbx/old.fbx", bytes(old))
+    with open(os.path.join(HERE, "fbx", "scene.fbx"), "rb") as f:
+        write("fbx/truncated.fbx", f.read()[:300])
+
+
 def json_bytes(doc):
     import json
     return json.dumps(doc, indent=1).encode()
@@ -1074,6 +1351,7 @@ def main():
     write("folder/b.txt", b"second\n")
     atlases()
     gltf_models()
+    fbx_models()
     sounds()
     videos()
 

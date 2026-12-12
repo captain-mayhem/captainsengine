@@ -23,7 +23,8 @@ class RenderDevice;
 
 //! A model loaded from a file: its meshes with their materials, and its node hierarchy
 /*! Reads glTF 2.0 (.gltf with external or embedded buffers and images, and
-    .glb), and the formats Mesh reads (.obj, .off) as a single node. Files
+    .glb), binary FBX 7.x (.fbx), and the formats Mesh reads (.obj, .off)
+    as a single node. Files
     are assets (see Assets), so the same code works on every platform.
 
     glTF: each mesh becomes a Mesh, its primitives submeshes with their
@@ -58,7 +59,30 @@ class RenderDevice;
     glTF's coordinate system (y up, front faces counter-clockwise) and
     column-major matrices are the engine's.
 
-    A glTF material is one Material for all meshes using it.
+    Binary FBX 7.x (.fbx; ASCII FBX is refused): the models become
+    SceneNodes with their names and transformations (FBX's translation,
+    rotation with its order, pre- and post-rotation, scale, and their
+    offsets and pivots); a model with a mesh geometry becomes a Model, its
+    geometric transformation (which moves the geometry but not the
+    children) applied to the mesh's vertices. Polygons are triangulated (ear
+    clipping). The first normals, texture coordinates and colours are read
+    with each of FBX's mappings (by polygon corner, by control point, by
+    polygon, all the same; direct or indexed); without normals the triangles
+    get flat ones. Each distinct corner becomes a vertex. The polygons'
+    materials become submeshes, in the order of the model's material slots.
+    The materials (Lambert, Phong, and others as far as they have these
+    properties) are Phong materials: the diffuse colour and factor, the
+    specular colour, factor and shininess, the emissive colour, the opacity
+    (from Opacity, or the transparency colour and factor); the property
+    templates' defaults apply. The diffuse texture is read from the file
+    (embedded) or as a file next to the model (its relative path, then its
+    file name), PNG, JPEG, TIFF, BMP or GIF; other textures are left out with
+    a warning. The file's axes and unit are converted into the engine's
+    (y up, z to the front, metres): the nodes' transformations and the
+    vertices, and the triangles turned where that mirrors. Skins, morph
+    targets, animations, cameras and lights are left out with a warning.
+
+    A glTF material is one Material for all meshes using it, as is an FBX material.
     The meshes, materials and skins belong to the model file. The nodes refer to them,
     so copies of the nodes (SceneNode::clone) must not outlive it. */
 class CGE_API ModelFile{
@@ -93,6 +117,7 @@ public:
 private:
   ModelFile();
   friend class GltfReader;
+  friend class FbxReader;
   std::unique_ptr<SceneNode> mRoot;
   std::vector<std::unique_ptr<Mesh>> mMeshes;
   std::vector<std::unique_ptr<Material>> mMaterials;
