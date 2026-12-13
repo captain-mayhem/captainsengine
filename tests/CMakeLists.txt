@@ -27,6 +27,7 @@ add_executable(cge_tests
 	test_skin.cpp
 	test_sprites.cpp
 	test_text.cpp
+	test_unrealpackage.cpp
 	test_userdirs.cpp
 	test_video.cpp
 	test_zip.cpp

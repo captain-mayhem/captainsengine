@@ -18,6 +18,7 @@
 #include <cstring>
 #include <string>
 
+#include "commandline.h"
 #include "graphics.h"
 #include "editor.h"
 
@@ -100,4 +101,21 @@ void EditorApp::init(int argc, char** argv){
     win->maximize();
 }
 
-CGE_MAIN(EditorApp)
+// CGE_MAIN, with the commands that run without a window first (commandline.cpp)
+#if defined(_WIN32)
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmdline, int){
+  int exitCode = 0;
+  if (runCommandLine(__argc, __argv, exitCode))
+    return exitCode;
+  EditorApp app;
+  return CGE::runApplication(cmdline, app);
+}
+#else
+int main(int argc, char** argv){
+  int exitCode = 0;
+  if (runCommandLine(argc, argv, exitCode))
+    return exitCode;
+  EditorApp app;
+  return CGE::runApplication(argc, argv, app);
+}
+#endif

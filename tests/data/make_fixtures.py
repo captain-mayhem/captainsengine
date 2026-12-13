@@ -34,6 +34,12 @@ pivots and rotations, files with other axes, the layers' mappings, what the
 reader leaves out, and files with errors. Only fbx_models() writes them:
 python -c "import make_fixtures; make_fixtures.fbx_models()".
 
+The Unreal packages (unreal/) are written by the small package writer here
+(UPackage): an object with every kind of property, the same at an older file
+version, a texture with compressed bulk data, properties that can't be read,
+files the reader refuses, and a project in a zip. Only unreal_packages()
+writes them: python -c "import make_fixtures; make_fixtures.unreal_packages()".
+
 The video (video/mpeg1.mpg) is made with ffmpeg, if it is on the PATH (it is
 skipped otherwise): two seconds of MPEG-1 at 25 pictures per second, 160x120
 (not a multiple of 16 high), with the quadrants red, green, blue and white
@@ -43,6 +49,7 @@ video tests encode Theora themselves.
 Run it from anywhere: python make_fixtures.py
 """
 
+import io
 import math
 import os
 import shutil
@@ -1333,6 +1340,373 @@ def fbx_models():
         write("fbx/truncated.fbx", f.read()[:300])
 
 
+class UPackage:
+    """A small writer of Unreal Engine 4 packages (.uasset), as the engine's
+    reader expects them: the summary, the names, imports and exports, each
+    export's data (from a function, so it can add names and bulk data), and
+    the bulk data at the end of the file. version is FileVersionUE4."""
+
+    def __init__(self, version=517, legacy=-7, flags=0, licensee=0, compressed_chunks=0, custom=((0x29E575DD, 0xE0A34627, 0x9D10D276, 0x232CDCEA, 17),)):
+        self.version = version
+        self.legacy = legacy
+        self.flags = flags
+        self.licensee = licensee
+        self.compressed_chunks = compressed_chunks
+        self.custom = custom
+        self.names = []
+        self.imports = []
+        self.exports = []
+        self.bulk = b""
+
+    def name_index(self, s):
+        if s not in self.names:
+            self.names.append(s)
+        return self.names.index(s)
+
+    def fname(self, s, number=0):
+        return struct.pack("<ii", self.name_index(s), number)
+
+    def add_import(self, class_package, class_name, outer, name):
+        """returns the import's package index (negative)"""
+        self.imports.append((class_package, class_name, outer, name))
+        return -len(self.imports)
+
+    def add_export(self, class_index, outer, name, data, object_flags=0x1):
+        """data(pkg, offset) gives the export's bytes; offset is where they start in the file"""
+        self.exports.append((class_index, outer, name, data, object_flags))
+        return len(self.exports)
+
+    def add_bulk(self, payload):
+        """bulk data at the end of the file; returns its offset from the bulk data's start"""
+        offset = len(self.bulk)
+        self.bulk += payload
+        return offset
+
+    def summary(self, offsets):
+        v = self.version
+        b = struct.pack("<Ii", 0x9E2A83C1, self.legacy)
+        if self.legacy != -4:
+            b += struct.pack("<i", 864)
+        b += struct.pack("<ii", v, self.licensee)
+        b += struct.pack("<i", len(self.custom))
+        for key in self.custom:
+            b += struct.pack("<IIIIi", *key)
+        b += struct.pack("<i", offsets["total"])
+        b += ufstring("None")
+        b += struct.pack("<I", self.flags)
+        b += struct.pack("<ii", len(self.names), offsets["names"])
+        if v >= 516 and not self.flags & 0x80000000:
+            b += ufstring("ABCDEF")
+        if v >= 459:
+            b += struct.pack("<ii", 0, 0)
+        b += struct.pack("<ii", len(self.exports), offsets["exports"])
+        b += struct.pack("<ii", len(self.imports), offsets["imports"])
+        b += struct.pack("<i", 0)  # depends
+        if v >= 384:
+            b += struct.pack("<ii", 0, 0)
+        if v >= 510:
+            b += struct.pack("<i", 0)
+        b += struct.pack("<i", 0)  # thumbnails
+        b += struct.pack("<IIII", 0x11111111, 0x22222222, 0x33333333, 0x44444444)
+        b += struct.pack("<i", 1) + struct.pack("<ii", len(self.exports), len(self.names))
+        for changelist in (7053642, 5660361):
+            b += struct.pack("<HHHI", 4, 22, 3 if changelist == 7053642 else 0, changelist) + ufstring("++UE4+Release-4.22")
+        b += struct.pack("<I", 0)  # compression flags
+        b += struct.pack("<i", self.compressed_chunks) + b"\0" * 16 * self.compressed_chunks
+        b += struct.pack("<I", 0)  # package source
+        b += struct.pack("<i", 0)  # additional packages
+        if self.legacy > -7:
+            b += struct.pack("<i", 0)
+        b += struct.pack("<i", 0)  # asset registry
+        b += struct.pack("<q", offsets["bulk"])
+        b += struct.pack("<i", 0)  # world tile info
+        b += struct.pack("<i", 0)  # chunk ids
+        if v >= 507:
+            b += struct.pack("<ii", -1, 0)
+        return b
+
+    def tables(self, export_offsets, sizes):
+        v = self.version
+        names = b""
+        for n in self.names:
+            names += ufstring(n)
+            if v >= 504:
+                names += struct.pack("<HH", 0, 0)
+        imports = b""
+        for class_package, class_name, outer, name in self.imports:
+            imports += self.fname(class_package) + self.fname(class_name) + struct.pack("<i", outer) + self.fname(name)
+        exports = b""
+        for i, (class_index, outer, name, data, object_flags) in enumerate(self.exports):
+            e = struct.pack("<ii", class_index, 0)
+            if v >= 508:
+                e += struct.pack("<i", 0)
+            e += struct.pack("<i", outer) + self.fname(name) + struct.pack("<I", object_flags)
+            if v >= 511:
+                e += struct.pack("<qq", sizes[i], export_offsets[i])
+            else:
+                e += struct.pack("<ii", sizes[i], export_offsets[i])
+            e += struct.pack("<iii", 0, 0, 0) + b"\0" * 16 + struct.pack("<I", 0)
+            if v >= 365:
+                e += struct.pack("<i", 0)
+            if v >= 485:
+                e += struct.pack("<i", 1 if i == 0 else 0)
+            if v >= 507:
+                e += struct.pack("<iiiii", -1, 0, 0, 0, 0)
+            exports += e
+        return names, imports, exports
+
+    def bytes(self):
+        # the names an export's data uses are only known once it is written,
+        # and its offset only once the tables' sizes are known: written twice
+        n = len(self.exports)
+        datas = [d(self, 0) for (_, _, _, d, _) in self.exports]
+        self.bulk = b""
+        for i in range(2):
+            names, imports, exports = self.tables([0] * n, [len(d) for d in datas])
+            offsets = {"total": 0, "names": 0, "imports": 0, "exports": 0, "bulk": 0}
+            head = len(self.summary(offsets))
+            offsets["names"] = head
+            offsets["imports"] = head + len(names)
+            offsets["exports"] = offsets["imports"] + len(imports)
+            offsets["total"] = offsets["exports"] + len(exports)
+            starts = []
+            pos = offsets["total"]
+            self.bulk = b""
+            datas = []
+            for (_, _, _, d, _) in self.exports:
+                starts.append(pos)
+                data = d(self, pos)
+                datas.append(data)
+                pos += len(data)
+            offsets["bulk"] = pos
+        names, imports, exports = self.tables(starts, [len(d) for d in datas])
+        return self.summary(offsets) + names + imports + exports + b"".join(datas) + self.bulk + struct.pack("<I", 0x9E2A83C1)
+
+    # tagged properties
+    def tag(self, name, typ, value, extra=b"", index=0, guid=None):
+        b = self.fname(name) + self.fname(typ) + struct.pack("<ii", len(value), index) + extra
+        if self.version >= 503:
+            b += b"\0" if guid is None else b"\1" + guid
+        return b + value
+
+    def struct_extra(self, struct_name):
+        return self.fname(struct_name) + (b"\0" * 16 if self.version >= 441 else b"")
+
+    def p_int(self, name, v, index=0): return self.tag(name, "IntProperty", struct.pack("<i", v), index=index)
+    def p_float(self, name, v): return self.tag(name, "FloatProperty", struct.pack("<f", v))
+    def p_bool(self, name, v): return self.tag(name, "BoolProperty", b"", bytes([1 if v else 0]))
+    def p_name(self, name, v, number=0): return self.tag(name, "NameProperty", self.fname(v, number))
+    def p_str(self, name, v): return self.tag(name, "StrProperty", ufstring(v))
+    def p_object(self, name, index): return self.tag(name, "ObjectProperty", struct.pack("<i", index))
+    def p_struct(self, name, struct_name, value): return self.tag(name, "StructProperty", value, self.struct_extra(struct_name))
+    def p_enum(self, name, enum, v): return self.tag(name, "EnumProperty", self.fname(v), self.fname(enum))
+    def p_byte_enum(self, name, enum, v): return self.tag(name, "ByteProperty", self.fname(v), self.fname(enum))
+    def p_array(self, name, inner, count, values): return self.tag(name, "ArrayProperty", struct.pack("<i", count) + values, self.fname(inner))
+    def p_struct_array(self, name, struct_name, elements):
+        inner = b"".join(elements)
+        element_tag = self.fname(name) + self.fname("StructProperty") + struct.pack("<ii", len(inner), 0) + self.struct_extra(struct_name)
+        if self.version >= 503:
+            element_tag += b"\0"
+        return self.p_array(name, "StructProperty", len(elements), element_tag + inner)
+    def p_map(self, name, key, value, pairs):
+        return self.tag(name, "MapProperty", struct.pack("<ii", 0, len(pairs)) + b"".join(k + v for k, v in pairs), self.fname(key) + self.fname(value))
+    def p_set(self, name, inner, elements):
+        return self.tag(name, "SetProperty", struct.pack("<ii", 0, len(elements)) + b"".join(elements), self.fname(inner))
+    def none(self): return self.fname("None")
+
+
+def ufstring(s):
+    """an FString: Latin-1 with a positive length, else UTF-16 with a negative one, each with its terminating zero"""
+    try:
+        data = s.encode("latin-1")
+        return struct.pack("<i", len(data) + 1) + data + b"\0"
+    except UnicodeEncodeError:
+        data = s.encode("utf-16-le")
+        return struct.pack("<i", -(len(data) // 2 + 1)) + data + b"\0\0"
+
+
+def ue_vector(x, y, z): return struct.pack("<fff", x, y, z)
+
+
+def ue_bulk_header(flags, count, size, offset):
+    return struct.pack("<IiiQ", flags, count, size, offset)
+
+
+def ue_compressed(payload, block=0x20000):
+    """Unreal's chunked zlib: the tag and the block size, the whole's sizes, each block's sizes, the blocks"""
+    blocks = [zlib.compress(payload[i:i + block]) for i in range(0, len(payload), block)]
+    head = struct.pack("<qqqq", 0x9E2A83C1, block, sum(len(b) for b in blocks), len(payload))
+    for i, b in enumerate(blocks):
+        head += struct.pack("<qq", len(b), len(payload[i * block:(i + 1) * block]))
+    return head + b"".join(blocks)
+
+
+def ue_properties_package(version=517):
+    """an object with every kind of property, a subobject, asset import data
+    and a class default; bulk data inline and at the end of the file"""
+    pkg = UPackage(version)
+    script = pkg.add_import("/Script/CoreUObject", "Package", 0, "/Script/Test")
+    thing_class = pkg.add_import("/Script/CoreUObject", "Class", script, "TestObject")
+    import_data_class = pkg.add_import("/Script/CoreUObject", "Class", script, "AssetImportData")
+    game = pkg.add_import("/Script/CoreUObject", "Package", 0, "/Game/Textures/T_Test")
+    texture = pkg.add_import("/Script/Engine", "Texture2D", game, "T_Test")
+    maps = version >= 509
+
+    def thing(p, offset):
+        b = p.p_int("Count", 42)
+        b += p.p_int("Slots", 7, index=2)
+        b += p.tag("Small", "Int8Property", struct.pack("<b", -5))
+        b += p.tag("Medium", "Int16Property", struct.pack("<h", -300))
+        b += p.tag("Big", "Int64Property", struct.pack("<q", -5000000000))
+        b += p.tag("Word", "UInt16Property", struct.pack("<H", 65000))
+        b += p.tag("Flags", "UInt32Property", struct.pack("<I", 4000000000))
+        b += p.tag("Huge", "UInt64Property", struct.pack("<Q", 2 ** 40))
+        b += p.p_float("Scale", 1.5)
+        b += p.tag("Precise", "DoubleProperty", struct.pack("<d", 0.1))
+        b += p.p_bool("bVisible", True)
+        b += p.p_bool("bHidden", False)
+        b += p.tag("Plain", "ByteProperty", b"\x07", p.fname("None"))
+        b += p.p_byte_enum("Format", "ETextureSourceFormat", "TSF_BGRA8")
+        b += p.p_enum("Mobility", "EComponentMobility", "EComponentMobility::Movable")
+        b += p.p_name("Tag", "Lamp", 3)
+        b += p.p_str("Label", "Lobby")
+        b += p.p_str("Wide", "Grüße → \U0001F600")
+        b += p.tag("Title", "TextProperty", struct.pack("<Ib", 0, 0) + ufstring("NS") + ufstring("KEY") + ufstring("Abandoned"))
+        b += p.tag("Plaque", "TextProperty", struct.pack("<Ibi", 2, -1, 1) + ufstring("Same everywhere"))
+        b += p.tag("Formatted", "TextProperty", struct.pack("<Ib", 0, 2) + struct.pack("<Ib", 0, 0) + ufstring("") + ufstring("") + ufstring("{0} of {1}")
+                   + struct.pack("<i", 2) + struct.pack("<bq", 0, 3) + struct.pack("<b", 4) + struct.pack("<Ibi", 0, -1, 1) + ufstring("five"))
+        b += p.p_object("Texture", texture)
+        b += p.p_object("Child", 2)
+        b += p.p_object("Nothing", 0)
+        soft = p.fname("/Game/Meshes/SM_Bed.SM_Bed") + (ufstring("") if version >= 514 else b"")
+        if version < 514:
+            soft = ufstring("/Game/Meshes/SM_Bed.SM_Bed")
+        b += p.tag("Mesh", "SoftObjectProperty", soft)
+        b += p.p_struct("Location", "Vector", ue_vector(100, -200, 50))
+        b += p.p_struct("Rotation", "Rotator", struct.pack("<fff", 10, 90, -5))
+        b += p.p_struct("Tint", "LinearColor", struct.pack("<ffff", 1, 0.5, 0.25, 1))
+        b += p.p_struct("Paint", "Color", bytes([30, 20, 10, 255]))
+        b += p.p_struct("Id", "Guid", struct.pack("<IIII", 0x01234567, 0x89ABCDEF, 0xDEADBEEF, 0x0000FFFF))
+        b += p.p_struct("Bounds", "Box", ue_vector(-1, -2, -3) + ue_vector(4, 5, 6) + b"\1")
+        b += p.p_struct("Settings", "TestSettings", p.p_float("Radius", 250) + p.p_struct("Offset", "Vector", ue_vector(1, 2, 3)) + p.none())
+        b += p.p_struct("LodScreenSize", "PerPlatformFloat", struct.pack("<ifi", 0, 0.5, 0))
+        b += p.p_array("Numbers", "IntProperty", 3, struct.pack("<iii", 1, 2, 3))
+        b += p.p_array("Names", "NameProperty", 2, p.fname("A") + p.fname("B"))
+        b += p.p_array("Bytes", "ByteProperty", 3, b"\1\2\3")
+        b += p.p_array("Formats", "ByteProperty", 2, p.fname("TSF_G8") + p.fname("TSF_RGBA16"))
+        b += p.p_struct_array("Points", "Vector", [ue_vector(1, 0, 0), ue_vector(0, 1, 0)])
+        b += p.p_struct_array("MaterialSlots", "TestSlot", [p.p_name("SlotName", "lambert1") + p.p_object("Material", texture) + p.none(),
+                                                    p.p_name("SlotName", "lambert2") + p.none()])
+        if maps:
+            b += p.p_set("Ids", "IntProperty", [struct.pack("<i", 5), struct.pack("<i", 9)])
+            b += p.p_map("Lookup", "StrProperty", "IntProperty", [(ufstring("one"), struct.pack("<i", 1)), (ufstring("two"), struct.pack("<i", 2))])
+            b += p.p_map("Sections", "UInt32Property", "StructProperty", [(struct.pack("<I", 0), p.p_int("MaterialIndex", 4) + p.none())])
+            b += p.p_map("ByGuid", "StructProperty", "BoolProperty", [(struct.pack("<IIII", 1, 2, 3, 4), b"\1")])
+        b += p.p_int("Last", -1)
+        b += p.none()
+        b += struct.pack("<i", 0)  # no guid
+        native = struct.pack("<i", 1234)
+        # inline bulk data: the payload right after its header
+        inline = b"inline bulk data"
+        start = offset + len(b) + len(native)
+        native += ue_bulk_header(0x40, len(inline), len(inline), start + 20) + inline
+        # bulk data at the end of the file
+        tail = bytes(range(64))
+        native += ue_bulk_header(0x01, len(tail), len(tail), p.add_bulk(tail))
+        native += struct.pack("<i", 0)
+        return b + native
+
+    def sub(p, offset):
+        return p.p_float("Intensity", 3.0) + p.none() + struct.pack("<i", 0)
+
+    def import_data(p, offset):
+        return ufstring('[{ "RelativeFilename" : "SM_Bed.fbx" }]') + p.p_bool("bCombineMeshes", True) + p.none() + struct.pack("<i", 0)
+
+    def default(p, offset):
+        # a class default: no guid after the properties
+        return p.p_int("Count", 1) + p.none() + struct.pack("<i", 99)
+
+    pkg.add_export(thing_class, 0, "Thing", thing)
+    pkg.add_export(thing_class, 1, "Sub", sub)
+    pkg.add_export(import_data_class, 1, "AssetImportData_0", import_data)
+    pkg.add_export(thing_class, 0, "Default__TestObject", default, object_flags=0x11)
+    return pkg.bytes()
+
+
+def ue_texture_package():
+    """a texture whose source (200,000 bytes) is compressed in two blocks at the end of the file"""
+    pkg = UPackage()
+    engine = pkg.add_import("/Script/CoreUObject", "Package", 0, "/Script/Engine")
+    texture_class = pkg.add_import("/Script/CoreUObject", "Class", engine, "Texture2D")
+    payload = bytes((i * 7 + i // 1000) % 251 for i in range(200000))
+    compressed = ue_compressed(payload)
+
+    def texture(p, offset):
+        source = p.p_int("SizeX", 16) + p.p_int("SizeY", 8) + p.p_bool("bPNGCompressed", True) + p.p_byte_enum("Format", "ETextureSourceFormat", "TSF_BGRA8") + p.none()
+        b = p.p_struct("Source", "TextureSource", source) + p.none()
+        b += struct.pack("<i", 0) + b"\0\0"  # no guid; strip flags
+        b += ue_bulk_header(0x03, len(payload), len(compressed), p.add_bulk(compressed))
+        return b + struct.pack("<i", 0)
+
+    pkg.add_export(texture_class, 0, "T_Test", texture)
+    return pkg.bytes()
+
+
+def ue_problems_package():
+    """properties that can't be read between ones that can, and an object whose tags are damaged"""
+    pkg = UPackage()
+    script = pkg.add_import("/Script/CoreUObject", "Package", 0, "/Script/Test")
+    thing_class = pkg.add_import("/Script/CoreUObject", "Class", script, "TestObject")
+
+    def thing(p, offset):
+        b = p.p_int("First", 1)
+        b += p.tag("Fancy", "FancyProperty", b"\0" * 6)
+        b += p.tag("Broken", "NameProperty", struct.pack("<ii", 9999, 0))
+        b += p.tag("Odd", "TextProperty", struct.pack("<Ib", 0, 9) + b"\0" * 4)
+        b += p.tag("Short", "IntProperty", struct.pack("<ih", 5, 0))
+        b += p.p_struct("Nested", "TestSettings", p.p_float("Radius", 2) + p.tag("Bad", "FancyProperty", b"\0") + p.none())
+        b += p.p_int("Last", 2)
+        return b + p.none() + struct.pack("<i", 0)
+
+    def damaged(p, offset):
+        return p.p_int("First", 1) + struct.pack("<ii", 5000, 0) + b"\0" * 8
+
+    pkg.add_export(thing_class, 0, "Thing", thing)
+    pkg.add_export(thing_class, 0, "Damaged", damaged)
+    return pkg.bytes()
+
+
+def unreal_packages():
+    """The Unreal package test files (unreal/): properties.uasset (every kind
+    of property, a subobject, asset import data, a class default, bulk data
+    inline and at the end); old.uasset (the same at file version 502, before
+    property guids, sets, maps, 64-bit export sizes and soft object paths);
+    texture.uasset (a source compressed in two blocks); problems.uasset
+    (properties that can't be read); files the reader refuses; and
+    project.zip (a project's folders in a zip)."""
+    os.makedirs(os.path.join(HERE, "unreal"), exist_ok=True)
+    props = ue_properties_package()
+    write("unreal/properties.uasset", props)
+    write("unreal/old.uasset", ue_properties_package(502))
+    write("unreal/texture.uasset", ue_texture_package())
+    write("unreal/problems.uasset", ue_problems_package())
+    empty = lambda **kw: UPackage(**kw).bytes()
+    write("unreal/ue5.uasset", empty(legacy=-8))
+    write("unreal/unversioned.uasset", empty(version=0))
+    write("unreal/newer.uasset", empty(version=600))
+    write("unreal/cooked.uasset", empty(flags=0x80000000))
+    write("unreal/compressed.uasset", empty(compressed_chunks=1))
+    write("unreal/notapackage.uasset", b"This is a text file, not a package.\n")
+    write("unreal/truncated.uasset", props[:100])
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        # a fixed date, so the file comes out the same each time
+        for name, data in (("Test.uproject", b'{ "EngineAssociation": "4.22" }\n'), ("Content/Props/Thing.uasset", props),
+                           ("Content/Maps/", b""), ("Content/Readme.txt", b"not a package\n")):
+            z.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
+    write("unreal/project.zip", buf.getvalue())
+
+
 def json_bytes(doc):
     import json
     return json.dumps(doc, indent=1).encode()
@@ -1352,6 +1726,7 @@ def main():
     atlases()
     gltf_models()
     fbx_models()
+    unreal_packages()
     sounds()
     videos()
 

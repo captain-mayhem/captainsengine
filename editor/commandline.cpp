@@ -1,0 +1,168 @@
+// The editor's commands that run without a window.
+//
+// --dump <package> [<output.json>]
+//   writes an Unreal package (.uasset, .umap) as JSON, to the file or to
+//   the standard output
+// --dump <project folder or zip> <output folder>
+//   writes every package of the project as JSON into the output folder
+//   (the package's path with ".json" appended), and lists the packages that
+//   couldn't be read and the properties that couldn't be read
+// --max-array <n> (before --dump): arrays are cut after n elements
+//   (default 64; 0 writes them whole)
+
+#include "commandline.h"
+
+#ifdef WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "import/unreal/package.h"
+
+namespace{
+
+namespace fs = std::filesystem;
+
+fs::path utf8Path(const std::string& s){
+  return fs::path((const char8_t*)s.c_str());
+}
+
+bool writeFile(const fs::path& path, const std::string& text){
+  std::error_code ec;
+  if (path.has_parent_path())
+    fs::create_directories(path.parent_path(), ec);
+  std::ofstream out(path, std::ios::binary);
+  if (!out)
+    return false;
+  out << text;
+  return (bool)out;
+}
+
+bool isPackage(const std::string& path){
+  std::string ext = fs::path(path).extension().string();
+  for (char& ch : ext)
+    ch = (char)tolower((unsigned char)ch);
+  return ext == ".uasset" || ext == ".umap";
+}
+
+int dumpOne(const std::string& source, const std::string& output, size_t maxArray){
+  CGE::Unreal::Package package;
+  if (!package.loadFile(source)){
+    fprintf(stderr, "%s\n", package.getError().c_str());
+    return 1;
+  }
+  std::string json = package.toJson(maxArray).write(2) + "\n";
+  if (output.empty())
+    fwrite(json.data(), 1, json.size(), stdout);
+  else if (!writeFile(utf8Path(output), json)){
+    fprintf(stderr, "can't write %s\n", output.c_str());
+    return 1;
+  }
+  return 0;
+}
+
+int dumpProject(const std::string& source, const std::string& output, size_t maxArray){
+  CGE::Unreal::ProjectFiles files;
+  if (!files.open(source)){
+    fprintf(stderr, "%s is neither a folder nor a zip archive\n", source.c_str());
+    return 1;
+  }
+  std::vector<std::string> packages = files.getFiles({".uasset", ".umap"});
+  int failed = 0;
+  int withErrors = 0;
+  size_t propertyErrors = 0;
+  for (const std::string& name : packages){
+    std::vector<uint8_t> data;
+    CGE::Unreal::Package package;
+    if (!files.read(name, data)){
+      printf("%s: can't be read from the archive\n", name.c_str());
+      ++failed;
+      continue;
+    }
+    if (!package.load(std::move(data), name)){
+      printf("%s\n", package.getError().c_str());
+      ++failed;
+      continue;
+    }
+    CGE::JsonValue json = package.toJson(maxArray);
+    // the errors are in the JSON too; listed here so a run shows them
+    bool any = false;
+    const CGE::JsonValue& exports = json["exports"];
+    for (size_t i = 0; i < exports.size(); ++i){
+      const CGE::JsonValue& errors = exports[i]["errors"];
+      for (size_t j = 0; j < errors.size(); ++j){
+        printf("%s: %s: %s\n", name.c_str(), exports[i]["path"].getString().c_str(), errors[j].getString().c_str());
+        ++propertyErrors;
+        any = true;
+      }
+    }
+    if (any)
+      ++withErrors;
+    if (!writeFile(utf8Path(output) / utf8Path(name + ".json"), json.write(2) + "\n")){
+      fprintf(stderr, "can't write into %s\n", output.c_str());
+      return 1;
+    }
+  }
+  printf("%zu packages: %zu read, %d not read, %d with properties that couldn't be read (%zu)\n",
+    packages.size(), packages.size() - failed, failed, withErrors, propertyErrors);
+  return failed > 0 ? 1 : 0;
+}
+
+#ifdef WIN32
+//! a program of the window subsystem has no console: its output goes to the
+//! console it was started from, unless it is redirected
+void attachConsole(){
+  HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (out != NULL && out != INVALID_HANDLE_VALUE)
+    return;
+  if (AttachConsole(ATTACH_PARENT_PROCESS)){
+    freopen("CONOUT$", "w", stdout);
+    freopen("CONOUT$", "w", stderr);
+  }
+}
+#endif
+
+}
+
+bool runCommandLine(int argc, char** argv, int& exitCode){
+  size_t maxArray = 64;
+  for (int i = 1; i < argc; ++i){
+    if (strcmp(argv[i], "--max-array") == 0 && i + 1 < argc){
+      maxArray = (size_t)strtoul(argv[i+1], nullptr, 10);
+      ++i;
+      continue;
+    }
+    if (strcmp(argv[i], "--dump") != 0)
+      continue;
+#ifdef WIN32
+    attachConsole();
+#endif
+    if (i + 1 >= argc){
+      fprintf(stderr, "usage: CGEditor [--max-array <n>] --dump <package or project> [<output>]\n");
+      exitCode = 2;
+      return true;
+    }
+    std::string source = argv[i+1];
+    std::string output = i + 2 < argc ? argv[i+2] : std::string();
+    std::error_code ec;
+    if (isPackage(source) && !fs::is_directory(utf8Path(source), ec))
+      exitCode = dumpOne(source, output, maxArray);
+    else if (output.empty()){
+      fprintf(stderr, "a project is dumped into a folder: --dump <project> <output folder>\n");
+      exitCode = 2;
+    }
+    else
+      exitCode = dumpProject(source, output, maxArray);
+    fflush(stdout);
+    fflush(stderr);
+    return true;
+  }
+  return false;
+}

@@ -1,6 +1,7 @@
 # CGEditor, the 3D level editor (the folder is editor/)
 SET(editor_SRCS
 	camera.cpp
+	commandline.cpp
 	editor.cpp
 	graphics.cpp
 	main.cpp
@@ -8,6 +9,7 @@ SET(editor_SRCS
 
 SET(editor_HDRS
 	camera.h
+	commandline.h
 	editor.h
 	graphics.h
 	menu.h)
