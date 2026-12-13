@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -194,4 +195,40 @@ TEST(Images, TypeFromExtension){
 TEST(Images, MissingOrUnknownFilesGiveNull){
   EXPECT_EQ(ImageLoader::load("missing.png"), nullptr);
   EXPECT_EQ(ImageLoader::load("folder/a.txt"), nullptr);
+}
+
+TEST(Images, PngWrittenAndReadBackWithEachNumberOfChannels){
+  for (int channels = 1; channels <= 4; ++channels){
+    Image img(channels, 5, 3);
+    img.allocateData();
+    for (unsigned i = 0; i < img.getImageSize(); ++i)
+      img.getData()[i] = (unsigned char)(i*37+channels);
+    std::vector<uint8_t> png;
+    ASSERT_TRUE(img.encodePng(png)) << channels;
+    std::vector<uint8_t> again;
+    ASSERT_TRUE(img.encodePng(again));
+    EXPECT_EQ(png, again) << "the same image gives the same bytes";
+    std::unique_ptr<Image> read(ImageLoader::load(png.data(), (unsigned)png.size(), ImageLoader::PNG));
+    ASSERT_NE(read, nullptr) << channels;
+    ASSERT_EQ(read->getWidth(), 5u);
+    ASSERT_EQ(read->getHeight(), 3u);
+    ASSERT_EQ(read->getNumChannels(), (unsigned)channels);
+    for (unsigned i = 0; i < img.getImageSize(); ++i)
+      ASSERT_EQ(read->getData()[i], img.getData()[i]) << channels << " channels, byte " << i;
+  }
+}
+
+TEST(Images, PngSavedAsAFile){
+  std::unique_ptr<Image> img(ImageLoader::load("image.png"));
+  ASSERT_NE(img, nullptr);
+  std::filesystem::path dir = std::filesystem::temp_directory_path()/"cge_test_images";
+  std::filesystem::create_directories(dir);
+  std::u8string path = (dir/"saved.png").generic_u8string();
+  ASSERT_TRUE(img->savePng(std::string(path.begin(), path.end()), 9));
+  std::unique_ptr<Image> read(ImageLoader::load(std::string(path.begin(), path.end()).c_str()));
+  ASSERT_NE(read, nullptr);
+  expectPicture(*read);
+  //no pixels, or a folder that isn't there
+  EXPECT_FALSE(Image().savePng(std::string(path.begin(), path.end())));
+  EXPECT_FALSE(img->savePng((dir/"missing"/"saved.png").string()));
 }

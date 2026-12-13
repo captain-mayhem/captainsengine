@@ -187,9 +187,16 @@ private:
     }
   }
 
+  //! cgltf keeps a string's JSON escapes (\" \\ ä ...)
+  static std::string unescaped(const char* text){
+    std::string result = text;
+    result.resize(cgltf_decode_string(&result[0]));
+    return result;
+  }
+
   std::string nameOf(const char* name, const char* kind, size_t index){
     if (name && name[0])
-      return name;
+      return unescaped(name);
     return std::string(kind)+" "+std::to_string(index);
   }
 
@@ -230,6 +237,7 @@ private:
     std::vector<uint8> bytes;
     const uint8* data = nullptr;
     size_t size = 0;
+    std::string assetPath;
     if (image->buffer_view){
       const cgltf_buffer_view* view = image->buffer_view;
       if (view->buffer->data && view->offset+view->size <= view->buffer->size){
@@ -255,11 +263,18 @@ private:
       }
     }
     else if (image->uri){
-      std::string uri = image->uri;
+      std::string uri = unescaped(image->uri);
       cgltf_decode_uri(&uri[0]);
       uri.resize(strlen(uri.c_str()));
       std::string dir = mPath.substr(0, mPath.find_last_of("/\\")+1);
-      if (Assets::load(dir+uri, bytes)){
+      //an image file: shared with the other model files that use it
+      assetPath = dir+uri;
+      result = MaterialTexture::findShared(assetPath);
+      if (result){
+        mImages[index] = result;
+        return result;
+      }
+      if (Assets::load(assetPath, bytes)){
         data = bytes.data();
         size = bytes.size();
       }
@@ -271,8 +286,12 @@ private:
       std::unique_ptr<Image> decoded;
       if (type != ImageLoader::UNKNOWN)
         decoded.reset(ImageLoader::load((void*)data, (unsigned)size, type));
-      if (decoded && decoded->getWidth() > 0 && decoded->getHeight() > 0)
-        result = std::make_shared<MaterialTexture>(std::move(decoded), mPath+": "+name);
+      if (decoded && decoded->getWidth() > 0 && decoded->getHeight() > 0){
+        if (!assetPath.empty())
+          result = MaterialTexture::addShared(assetPath, std::move(decoded));
+        else
+          result = std::make_shared<MaterialTexture>(std::move(decoded), mPath+": "+name);
+      }
       else
         warn("image "+name+" could not be decoded (PNG and JPEG are supported)");
     }
@@ -672,7 +691,7 @@ private:
     else
       node = new SceneNode(SceneNode::GROUP);
     if (gnode->name)
-      node->setName(gnode->name);
+      node->setName(unescaped(gnode->name));
     if (gnode->light)
       warn("lights are left out");
     float matrix[16];

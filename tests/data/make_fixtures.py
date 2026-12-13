@@ -991,6 +991,9 @@ def gltf_models():
     white = {"pbrMetallicRoughness": {"metallicFactor": 0.0}}
     quad_model("picture", 0, 0, 3, 2, dict(white, image=("picture.png", png(PIXELS, 2)))).write(
         path("quad_picture.gltf"), "embedded")
+    # the same with picture.png as a file, which parts.gltf names too (shared textures)
+    quad_model("picture", 0, 0, 3, 2, dict(white, image=("picture.png", png(PIXELS, 2)))).write(
+        path("quad_picture_file.gltf"), "gltf")
     quad_model("grey", 0, 0, 3, 2, white, colors=[(0.5, 0.5, 0.5)] * 4).write(
         path("quad_colors.gltf"), "embedded")
     quad_model("mask", 0, 0, 2, 1, dict(white, alphaMode="MASK", alphaCutoff=0.5,

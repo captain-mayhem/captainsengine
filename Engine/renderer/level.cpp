@@ -943,13 +943,17 @@ std::shared_ptr<MaterialTexture> Level::loadTexture(const std::string& file, std
       *error = name.substr(0, hash)+" has no texture "+name.substr(hash+1);
     return nullptr;
   }
-  std::unique_ptr<Image> image(ImageLoader::load(name.c_str()));
-  if (!image){
-    if (error)
-      *error = "cannot load the image "+name;
-    return nullptr;
+  //shared with model files and other levels that use the image
+  std::shared_ptr<MaterialTexture> texture = MaterialTexture::findShared(name);
+  if (!texture){
+    std::unique_ptr<Image> image(ImageLoader::load(name.c_str()));
+    if (!image){
+      if (error)
+        *error = "cannot load the image "+name;
+      return nullptr;
+    }
+    texture = MaterialTexture::addShared(name, std::move(image));
   }
-  std::shared_ptr<MaterialTexture> texture = std::make_shared<MaterialTexture>(std::move(image), name);
   mTextures.emplace_back(name, texture);
   return texture;
 }

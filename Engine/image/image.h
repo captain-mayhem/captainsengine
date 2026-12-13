@@ -3,7 +3,9 @@
 
 #include <cge_export.h>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace CGE{
   class CGE_API Image{
@@ -26,6 +28,11 @@ namespace CGE{
     bool hasAlpha() const {return mChannels == 4;}
     unsigned getNumChannels() const {return mChannels;}
     void debugWrite(const std::string& filename);
+    //! the image as PNG (8 bits per channel: grey, grey and alpha, RGB, RGBA by the channels); false if it has no pixels
+    /*! level is zlib's compression level (0 to 9). The same image gives the same bytes. */
+    bool encodePng(std::vector<uint8_t>& png, int level = 6) const;
+    //! writes the image as a PNG file (a path in the file system, UTF-8); false if it can't
+    bool savePng(const std::string& path, int level = 6) const;
     void flipHorizontally();
 		void crop(int x, int y, int width, int height);
     void convertFormat(int numChannels);

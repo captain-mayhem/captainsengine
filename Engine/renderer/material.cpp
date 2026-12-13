@@ -5,6 +5,9 @@
 #include "renderdevice.h"
 #include "textureloader.h"
 
+#include <map>
+#include <mutex>
+
 using namespace CGE;
 
 MaterialTexture::MaterialTexture(std::unique_ptr<Image> image, std::string const& name) :
@@ -12,6 +15,74 @@ MaterialTexture::MaterialTexture(std::unique_ptr<Image> image, std::string const
 }
 
 MaterialTexture::~MaterialTexture(){
+}
+
+namespace{
+
+//! the shared textures by normalised path; an entry whose texture is gone is replaced or removed later
+std::mutex sharedMutex;
+std::map<std::string, std::weak_ptr<MaterialTexture>> sharedTextures;
+
+}
+
+std::string MaterialTexture::normalizePath(std::string const& path){
+  std::string slashed = path;
+  for (char& c : slashed){
+    if (c == '\\')
+      c = '/';
+  }
+  bool absolute = !slashed.empty() && slashed[0] == '/';
+  std::vector<std::string> parts;
+  size_t start = 0;
+  while (start <= slashed.size()){
+    size_t end = slashed.find('/', start);
+    if (end == std::string::npos)
+      end = slashed.size();
+    std::string part = slashed.substr(start, end - start);
+    if (part == ".." && !parts.empty() && parts.back() != "..")
+      parts.pop_back();
+    else if (!part.empty() && part != ".")
+      parts.push_back(part);
+    start = end + 1;
+  }
+  std::string result = absolute ? "/" : "";
+  for (size_t i = 0; i < parts.size(); ++i){
+    if (i > 0)
+      result += '/';
+    result += parts[i];
+  }
+  return result;
+}
+
+std::shared_ptr<MaterialTexture> MaterialTexture::findShared(std::string const& path){
+  std::string key = normalizePath(path);
+  std::lock_guard<std::mutex> lock(sharedMutex);
+  auto found = sharedTextures.find(key);
+  if (found == sharedTextures.end())
+    return nullptr;
+  std::shared_ptr<MaterialTexture> texture = found->second.lock();
+  if (!texture)
+    sharedTextures.erase(found);
+  return texture;
+}
+
+std::shared_ptr<MaterialTexture> MaterialTexture::addShared(std::string const& path, std::unique_ptr<Image> image){
+  std::string key = normalizePath(path);
+  std::lock_guard<std::mutex> lock(sharedMutex);
+  std::weak_ptr<MaterialTexture>& entry = sharedTextures[key];
+  if (std::shared_ptr<MaterialTexture> existing = entry.lock())
+    return existing;
+  std::shared_ptr<MaterialTexture> texture = std::make_shared<MaterialTexture>(std::move(image), key);
+  texture->mPath = key;
+  entry = texture;
+  // the entries of textures no longer in use go, so the map doesn't grow with every image ever loaded
+  for (auto it = sharedTextures.begin(); it != sharedTextures.end();){
+    if (it->second.expired())
+      it = sharedTextures.erase(it);
+    else
+      ++it;
+  }
+  return texture;
 }
 
 Gfx::Texture* MaterialTexture::getTexture(Gfx::RenderDevice& device){

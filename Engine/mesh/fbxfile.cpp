@@ -1193,6 +1193,8 @@ private:
       return cached->second;
     std::vector<uint8> bytes;
     std::string name;
+    //the image file's asset path; empty for an embedded image
+    std::string assetPath;
     std::vector<std::string> paths;
     for (const FbxNode* video : childrenOf(id, "Video")){
       const FbxNode* content = video->child("Content");
@@ -1225,8 +1227,17 @@ private:
         candidates.push_back(dir+baseName(slashed));
       }
       for (const std::string& candidate : candidates){
-        if (Assets::exists(candidate) && Assets::load(candidate, bytes))
+        if (!Assets::exists(candidate))
+          continue;
+        //an image file: shared with the other model files that use it
+        if (std::shared_ptr<MaterialTexture> shared = MaterialTexture::findShared(candidate)){
+          mTextures[id] = shared;
+          return shared;
+        }
+        if (Assets::load(candidate, bytes)){
+          assetPath = candidate;
           break;
+        }
       }
       if (bytes.empty()){
         warn("image "+name+" was not found");
@@ -1239,8 +1250,12 @@ private:
     std::unique_ptr<Image> decoded;
     if (type != ImageLoader::UNKNOWN)
       decoded.reset(ImageLoader::load(bytes.data(), (unsigned)bytes.size(), type));
-    if (decoded && decoded->getWidth() > 0 && decoded->getHeight() > 0)
-      result = std::make_shared<MaterialTexture>(std::move(decoded), mPath+": "+name);
+    if (decoded && decoded->getWidth() > 0 && decoded->getHeight() > 0){
+      if (!assetPath.empty())
+        result = MaterialTexture::addShared(assetPath, std::move(decoded));
+      else
+        result = std::make_shared<MaterialTexture>(std::move(decoded), mPath+": "+name);
+    }
     else
       warn("image "+name+" could not be decoded (PNG, JPEG, TIFF, BMP and GIF are supported)");
     mTextures[id] = result;

@@ -19,6 +19,7 @@ add_executable(cge_tests
 	test_json.cpp
 	test_level.cpp
 	test_modelfile.cpp
+	test_modelwriter.cpp
 	test_particles.cpp
 	test_renderdevice.cpp
 	test_screentransition.cpp

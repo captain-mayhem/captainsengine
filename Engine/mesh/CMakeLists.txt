@@ -3,11 +3,18 @@ SET(PRE mesh)
 SET(Engine_mesh_SRCS
 	${PRE}/animation.cpp
 	${PRE}/fbxfile.cpp
+	${PRE}/gltfwriter.cpp
 	${PRE}/mesh.cpp
 	${PRE}/model.cpp
 	${PRE}/modelfile.cpp
 	${PRE}/SimpleMesh.cpp
 	${PRE}/triangle.cpp)
+
+# GCC (15, -O3) follows cgltf_write's path for a null buffer, which it allows
+# when the size is asked for, into snprintf and warns about the null pointer
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+	set_source_files_properties(${PRE}/gltfwriter.cpp PROPERTIES COMPILE_OPTIONS -Wno-format-truncation)
+endif()
 
 SET(Engine_mesh_HDRS
 	${PRE}/animation.h

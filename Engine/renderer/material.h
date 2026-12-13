@@ -46,13 +46,31 @@ public:
   MaterialTexture(const MaterialTexture&) = delete;
   MaterialTexture& operator=(const MaterialTexture&) = delete;
   std::string const& getName() const { return mName; }
+  //! the image asset it was loaded from, as normalizePath gives it; empty for an image made in memory or embedded in a model file
+  std::string const& getPath() const { return mPath; }
   //! the image until the texture is made, then nullptr
   const Image* getImage() const { return mImage.get(); }
+
+  //! Textures shared by image asset
+  /*! Model files (glTF, FBX), levels and other users that load the same
+      image asset get the same MaterialTexture, so its image is decoded and
+      its texture made once (e.g. a level's hundred models naming the same
+      textures). A texture is shared while it is in use: when the last user
+      lets it go, a later load reads the image again. Thread-safe. */
+  //! the texture of an image asset while one is in use; nullptr if none is
+  static std::shared_ptr<MaterialTexture> findShared(std::string const& path);
+  //! the texture of an image asset made from its image and shared under its path (getPath, also its name)
+  /*! If another user added one for the path meanwhile, that one is returned
+      and image is dropped. */
+  static std::shared_ptr<MaterialTexture> addShared(std::string const& path, std::unique_ptr<Image> image);
+  //! an asset path made comparable: '/' as the separator, without "." and "folder/.." parts
+  static std::string normalizePath(std::string const& path);
   //! the texture on device (RGBA8 with mipmaps), made at the first call; nullptr if that failed
   /*! The texture belongs to the first device asked; other devices get nullptr. */
   Gfx::Texture* getTexture(Gfx::RenderDevice& device);
 private:
   std::string mName;
+  std::string mPath;
   std::unique_ptr<Image> mImage;
   std::unique_ptr<Gfx::Texture> mTexture;
   Gfx::RenderDevice* mDevice;

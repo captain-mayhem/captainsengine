@@ -92,6 +92,24 @@ public:
   ModelFile& operator=(const ModelFile&) = delete;
   //! loads a model file (an asset); nullptr if it can't, with the reason in error
   static std::unique_ptr<ModelFile> load(const std::string& path, std::string* error = nullptr);
+  //! writes the model as glTF 2.0: .gltf with a .bin and image files next to it, or one .glb; false if it can't, with the reason in error
+  /*! path is a file in the file system (UTF-8), not an asset; files of the
+      same names are overwritten. Written are the node hierarchy (names and
+      transformations; a root that was moved or named is a node of its own),
+      the meshes (positions, normals, the texture coordinates and the vertex
+      colours; each distinct corner a vertex, each submesh a primitive), the
+      materials and their textures. Metallic-roughness materials are written
+      as they are; Phong materials as dielectrics with the base colour from
+      the diffuse colour and the roughness from the shininess (the inverse of
+      what reading does). Colours are converted to linear. An image from a
+      PNG or JPEG file is written with its file's bytes; other images are
+      written as PNG. A texture whose image is only on the render device
+      (MaterialTexture::getImage is nullptr) and not in a file is left out.
+      In a .gltf, the images are files named after their files or textures.
+      Left out, with a warning each: skins (the joints and weights),
+      animations, models' own materials (Model::setMaterial) and opacity
+      texture files. warnings: what was left out, one message each. */
+  bool save(const std::string& path, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr) const;
   //! the root: a plain node (SceneNode::GROUP) without a name, with the file's top nodes as children
   SceneNode* getRoot() const {return mRoot.get();}
   //! the first node of that name (SceneNode::findNode); nullptr if there is none
