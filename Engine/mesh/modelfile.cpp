@@ -119,8 +119,11 @@ public:
       cgltf_free(mData);
   }
 
-  bool read(std::string& error){
-    if (!Assets::load(mPath, mBytes)){
+  //! bytes: the file's, if they are read already (else they are loaded from the path)
+  bool read(std::string& error, std::vector<uint8>* preloaded = nullptr){
+    if (preloaded)
+      mBytes.swap(*preloaded);
+    else if (!Assets::load(mPath, mBytes)){
       error = "file not found";
       return false;
     }
@@ -769,6 +772,30 @@ ModelFile::~ModelFile(){
 }
 
 std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::string* error){
+  return loadFrom(path, nullptr, error);
+}
+
+std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::vector<uint8_t> bytes, std::string* error){
+  return loadFrom(path, &bytes, error);
+}
+
+std::unique_ptr<ModelFile> ModelFile::create(){
+  std::unique_ptr<ModelFile> model(new ModelFile());
+  model->mRoot.reset(new SceneNode(SceneNode::GROUP));
+  return model;
+}
+
+Mesh* ModelFile::addMesh(std::unique_ptr<Mesh> mesh){
+  mMeshes.push_back(std::move(mesh));
+  return mMeshes.back().get();
+}
+
+Material* ModelFile::addMaterial(std::unique_ptr<Material> material){
+  mMaterials.push_back(std::move(material));
+  return mMaterials.back().get();
+}
+
+std::unique_ptr<ModelFile> ModelFile::loadFrom(const std::string& path, std::vector<uint8>* bytes, std::string* error){
   TR_USE(CGE_ModelFile);
   std::unique_ptr<ModelFile> model(new ModelFile());
   std::string ext = Filesystem::getExtension(path);
@@ -778,10 +805,12 @@ std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::string*
   bool ok = false;
   if (ext == "gltf" || ext == "glb"){
     GltfReader reader(*model, path);
-    ok = reader.read(message);
+    ok = reader.read(message, bytes);
   }
   else if (ext == "fbx")
-    ok = readFbx(*model, path, message);
+    ok = readFbx(*model, path, message, bytes);
+  else if (bytes && (ext == "obj" || ext == "off"))
+    message = "OBJ and OFF files are read from files, not from memory";
   else if (ext == "obj" || ext == "off"){
     //Mesh reads plain files
     std::string file = Assets::isAbsolute(path) ? path : Assets::getFilePath(path);

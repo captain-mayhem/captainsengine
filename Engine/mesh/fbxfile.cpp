@@ -617,9 +617,12 @@ public:
   FbxReader(ModelFile& model, const std::string& path) : mModel(model), mPath(path), mDefaultMaterial(nullptr){
   }
 
-  bool read(std::string& error){
+  //! bytes: the file's, if they are read already (else they are loaded from the path)
+  bool read(std::string& error, std::vector<uint8>* preloaded = nullptr){
     std::vector<uint8> bytes;
-    if (!Assets::load(mPath, bytes)){
+    if (preloaded)
+      bytes.swap(*preloaded);
+    else if (!Assets::load(mPath, bytes)){
       error = "file not found";
       return false;
     }
@@ -1279,9 +1282,9 @@ private:
   std::set<std::string> mWarned;
 };
 
-bool readFbx(ModelFile& model, const std::string& path, std::string& error){
+bool readFbx(ModelFile& model, const std::string& path, std::string& error, std::vector<uint8_t>* bytes){
   FbxReader reader(model, path);
-  return reader.read(error);
+  return reader.read(error, bytes);
 }
 
 }

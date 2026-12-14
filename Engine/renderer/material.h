@@ -63,6 +63,12 @@ public:
   /*! If another user added one for the path meanwhile, that one is returned
       and image is dropped. */
   static std::shared_ptr<MaterialTexture> addShared(std::string const& path, std::unique_ptr<Image> image);
+  //! the texture of an image file (an asset, or a file by its absolute path), read only when its texture is made
+  /*! Not shared and not decoded: for writing models that name image
+      files (ModelFile::save), e.g. an importer's, without holding the
+      images. getImage is nullptr; getPath is the path as normalizePath
+      gives it, the name the file's name without its extension. */
+  static std::shared_ptr<MaterialTexture> fromFile(std::string const& path);
   //! an asset path made comparable: '/' as the separator, without "." and "folder/.." parts
   static std::string normalizePath(std::string const& path);
   //! the texture on device (RGBA8 with mipmaps), made at the first call; nullptr if that failed

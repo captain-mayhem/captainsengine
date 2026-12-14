@@ -2,6 +2,8 @@
 #include <system/file.h>
 #include <system/engine.h>
 #include <image/image.h>
+#include <image/loader.h>
+#include <platform/assets.h>
 #include "renderdevice.h"
 #include "textureloader.h"
 
@@ -85,10 +87,29 @@ std::shared_ptr<MaterialTexture> MaterialTexture::addShared(std::string const& p
   return texture;
 }
 
+std::shared_ptr<MaterialTexture> MaterialTexture::fromFile(std::string const& path){
+  std::string normalized = normalizePath(path);
+  // named after the file, so the name doesn't carry the machine's folders
+  size_t slash = normalized.find_last_of('/');
+  std::string name = slash == std::string::npos ? normalized : normalized.substr(slash + 1);
+  size_t dot = name.find_last_of('.');
+  if (dot != std::string::npos && dot > 0)
+    name.erase(dot);
+  std::shared_ptr<MaterialTexture> texture = std::make_shared<MaterialTexture>(nullptr, name);
+  texture->mPath = normalized;
+  return texture;
+}
+
 Gfx::Texture* MaterialTexture::getTexture(Gfx::RenderDevice& device){
   if (mDevice)
     return mDevice == &device ? mTexture.get() : nullptr;
   mDevice = &device;
+  // a texture of a file (fromFile) reads its image now
+  if (!mImage && !mPath.empty()){
+    std::vector<uint8> bytes;
+    if (Assets::load(mPath, bytes) && !bytes.empty())
+      mImage.reset(ImageLoader::load(bytes.data(), (unsigned)bytes.size(), ImageLoader::determineType(mPath)));
+  }
   if (mImage)
     mTexture = Gfx::createTexture(device, *mImage, false, mName);
   mImage.reset();

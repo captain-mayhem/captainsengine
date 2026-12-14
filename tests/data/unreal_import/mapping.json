@@ -1,0 +1,19 @@
+{
+ "masters": {
+  "M_Master": {
+   "variants": [
+    {
+     "when": {
+      "Color Overlay": true
+     },
+     "tint": "Color"
+    }
+   ]
+  }
+ },
+ "materials": {
+  "/Game/Materials/M_Leaf": {
+   "alphaCutoff": 0.25
+  }
+ }
+}

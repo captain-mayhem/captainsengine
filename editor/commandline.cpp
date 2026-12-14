@@ -9,6 +9,14 @@
 //   couldn't be read and the properties that couldn't be read
 // --max-array <n> (before --dump): arrays are cut after n elements
 //   (default 64; 0 writes them whole)
+// --import <project folder or zip> <output folder> [--mapping <file>]
+//     [--max-texture <n>] [--mesh-descriptions]
+//   imports an Unreal project's static meshes with their materials and
+//   textures as glTF models and PNG textures into the output folder, and
+//   prints what was approximated or left out (Unreal::importProject);
+//   --mapping names a JSON file that maps master materials and materials,
+//   --max-texture halves textures larger than n, --mesh-descriptions reads
+//   every mesh from its package (not from its FBX file)
 
 #include "commandline.h"
 
@@ -24,6 +32,7 @@
 #include <fstream>
 #include <string>
 
+#include "import/unreal/importer.h"
 #include "import/unreal/package.h"
 
 namespace{
@@ -115,6 +124,61 @@ int dumpProject(const std::string& source, const std::string& output, size_t max
   return failed > 0 ? 1 : 0;
 }
 
+bool readText(const std::string& path, std::string& text){
+  std::ifstream in(utf8Path(path), std::ios::binary);
+  if (!in)
+    return false;
+  text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  return true;
+}
+
+int importProject(int argc, char** argv, int at){
+  if (at + 2 >= argc){
+    fprintf(stderr, "usage: CGEditor --import <project folder or zip> <output folder> [--mapping <file>] [--max-texture <n>] [--mesh-descriptions]\n");
+    return 2;
+  }
+  std::string source = argv[at+1];
+  std::string target = argv[at+2];
+  CGE::Unreal::ImportOptions options;
+  for (int i = at + 3; i < argc; ++i){
+    if (strcmp(argv[i], "--mapping") == 0 && i + 1 < argc){
+      std::string text, error;
+      if (!readText(argv[i+1], text)){
+        fprintf(stderr, "can't read %s\n", argv[i+1]);
+        return 1;
+      }
+      if (!CGE::JsonValue::parse(text, options.mapping, &error)){
+        fprintf(stderr, "%s: %s\n", argv[i+1], error.c_str());
+        return 1;
+      }
+      ++i;
+    }
+    else if (strcmp(argv[i], "--max-texture") == 0 && i + 1 < argc){
+      options.maxTextureSize = atoi(argv[i+1]);
+      ++i;
+    }
+    else if (strcmp(argv[i], "--mesh-descriptions") == 0)
+      options.meshDescriptionsOnly = true;
+    else{
+      fprintf(stderr, "unknown option %s\n", argv[i]);
+      return 2;
+    }
+  }
+  CGE::Unreal::ImportReport report;
+  std::string error;
+  if (!CGE::Unreal::importProject(source, target, options, report, error)){
+    fprintf(stderr, "%s\n", error.c_str());
+    return 1;
+  }
+  for (const std::string& line : report.notes)
+    printf("%s\n", line.c_str());
+  for (const std::string& line : report.errors)
+    printf("not imported: %s\n", line.c_str());
+  printf("%d models, %d materials, %d textures written; %zu notes, %zu not imported\n",
+    report.models, report.materials, report.textures, report.notes.size(), report.errors.size());
+  return report.errors.empty() ? 0 : 1;
+}
+
 #ifdef WIN32
 //! a program of the window subsystem has no console: its output goes to the
 //! console it was started from, unless it is redirected
@@ -138,6 +202,15 @@ bool runCommandLine(int argc, char** argv, int& exitCode){
       maxArray = (size_t)strtoul(argv[i+1], nullptr, 10);
       ++i;
       continue;
+    }
+    if (strcmp(argv[i], "--import") == 0){
+#ifdef WIN32
+      attachConsole();
+#endif
+      exitCode = importProject(argc, argv, i);
+      fflush(stdout);
+      fflush(stderr);
+      return true;
     }
     if (strcmp(argv[i], "--dump") != 0)
       continue;

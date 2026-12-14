@@ -37,8 +37,10 @@ python -c "import make_fixtures; make_fixtures.fbx_models()".
 The Unreal packages (unreal/) are written by the small package writer here
 (UPackage): an object with every kind of property, the same at an older file
 version, a texture with compressed bulk data, properties that can't be read,
-files the reader refuses, and a project in a zip. Only unreal_packages()
-writes them: python -c "import make_fixtures; make_fixtures.unreal_packages()".
+files the reader refuses, a project in a zip, and a project for the
+importer (unreal_import/: textures, materials and meshes; see
+ue_import_project). Only unreal_packages() writes them:
+python -c "import make_fixtures; make_fixtures.unreal_packages()".
 
 The video (video/mpeg1.mpg) is made with ffmpeg, if it is on the PATH (it is
 skipped otherwise): two seconds of MPEG-1 at 25 pictures per second, 160x120
@@ -1685,8 +1687,9 @@ def unreal_packages():
     inline and at the end); old.uasset (the same at file version 502, before
     property guids, sets, maps, 64-bit export sizes and soft object paths);
     texture.uasset (a source compressed in two blocks); problems.uasset
-    (properties that can't be read); files the reader refuses; and
-    project.zip (a project's folders in a zip)."""
+    (properties that can't be read); files the reader refuses;
+    project.zip (a project's folders in a zip); and the importer's project
+    (unreal_import/, ue_import_project)."""
     os.makedirs(os.path.join(HERE, "unreal"), exist_ok=True)
     props = ue_properties_package()
     write("unreal/properties.uasset", props)
@@ -1708,6 +1711,310 @@ def unreal_packages():
                            ("Content/Maps/", b""), ("Content/Readme.txt", b"not a package\n")):
             z.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
     write("unreal/project.zip", buf.getvalue())
+    ue_import_project()
+
+
+def png16(pixels):
+    """16 bits per channel RGBA (colour type 6), no filtering; pixels give 16-bit values"""
+    height = len(pixels)
+    width = len(pixels[0])
+    raw = b"".join(b"\0" + b"".join(struct.pack(">HHHH", *p) for p in row) for row in pixels)
+    return (b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 16, 6, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(raw))
+            + png_chunk(b"IEND", b""))
+
+
+def ue_mesh_description(positions, instances, polygons, group_names, uv_channels=1, colors=False):
+    """A mesh description as UE 4.22 writes it into a static mesh's bulk data.
+    positions: Unreal's (x, y, z) in cm; instances: (vertex, normal, [uv per
+    channel], colour); polygons: (corners, group); group_names: each group's
+    ImportedMaterialSlotName."""
+    def bits(n):
+        words = (n + 31) // 32
+        data = bytearray(words * 4)
+        for i in range(n):
+            data[i // 8] |= 1 << (i % 8)
+        return struct.pack("<i", n) + bytes(data)
+
+    def attribute(name, kind, elements, indices, default):
+        b = ufstring(name) + struct.pack("<iii", kind, elements, len(indices))
+        for values in indices:
+            b += values
+        return b + default + struct.pack("<i", 0)
+
+    def floats(size, rows):
+        return struct.pack("<ii", size, len(rows)) + b"".join(struct.pack("<%df" % (size // 4), *r) for r in rows)
+
+    b = bits(len(positions))
+    b += bits(len(instances)) + b"".join(struct.pack("<i", i[0]) for i in instances)
+    b += bits(0)  # no edges
+    b += bits(len(polygons))
+    for corners, group in polygons:
+        b += struct.pack("<i", len(corners)) + b"".join(struct.pack("<i", c) for c in corners) + struct.pack("<i", group)
+    b += bits(len(group_names))
+    # the attribute sets: vertices, instances, edges, polygons, groups
+    b += struct.pack("<ii", len(positions), 1)
+    b += attribute("Position ", 1, len(positions), [floats(12, positions)], b"\0" * 12)
+    n = len(instances)
+    b += struct.pack("<ii", n, 3 if colors else 2)
+    b += attribute("TextureCoordinate", 2, n, [floats(8, [i[2][c] for i in instances]) for c in range(uv_channels)], b"\0" * 8)
+    b += attribute("Normal", 1, n, [floats(12, [i[1] for i in instances])], b"\0" * 12)
+    if colors:
+        b += attribute("Color", 0, n, [floats(16, [i[3] for i in instances])], struct.pack("<4f", 1, 1, 1, 1))
+    b += struct.pack("<ii", 0, 0)
+    b += struct.pack("<ii", len(polygons), 0)
+    names = struct.pack("<i", len(group_names)) + b"".join(ufstring(s) for s in group_names)
+    b += struct.pack("<ii", len(group_names), 1)
+    b += attribute("ImportedMaterialSlotName", 6, len(group_names), [names], ufstring("None"))
+    return b
+
+
+def ue_engine_imports(pkg):
+    engine = pkg.add_import("/Script/CoreUObject", "Package", 0, "/Script/Engine")
+    return lambda cls: pkg.add_import("/Script/CoreUObject", "Class", engine, cls)
+
+
+def ue_asset_import(pkg, path, cls):
+    """an import of another asset: its package and the object in it"""
+    package = pkg.add_import("/Script/CoreUObject", "Package", 0, path)
+    return pkg.add_import("/Script/Engine", cls, package, path.rsplit("/", 1)[1])
+
+
+def ue_texture_asset(name, width, height, fmt, data, png_compressed=True, compression=None, srgb=None, no_alpha=False, compressed_bulk=False):
+    pkg = UPackage()
+    texture_class = ue_engine_imports(pkg)("Texture2D")
+    payload = ue_compressed(data) if compressed_bulk else data
+
+    def texture(p, offset):
+        source = p.p_int("SizeX", width) + p.p_int("SizeY", height) + p.p_bool("bPNGCompressed", png_compressed)
+        source += p.p_byte_enum("Format", "ETextureSourceFormat", fmt) + p.none()
+        b = p.p_struct("Source", "TextureSource", source)
+        if compression:
+            b += p.p_byte_enum("CompressionSettings", "TextureCompressionSettings", compression)
+        if srgb is not None:
+            b += p.p_bool("SRGB", srgb)
+        if no_alpha:
+            b += p.p_bool("CompressionNoAlpha", True)
+        b += p.none() + struct.pack("<i", 0) + b"\0\0"  # no guid; strip flags
+        b += ue_bulk_header(0x03 if compressed_bulk else 0x01, len(data), len(payload), p.add_bulk(payload))
+        return b + struct.pack("<i", 0)
+
+    pkg.add_export(texture_class, 0, name, texture)
+    return pkg.bytes()
+
+
+def ue_linear_color(p, name, rgba):
+    return p.p_struct(name, "LinearColor", struct.pack("<4f", *rgba))
+
+
+def ue_master_material(name, textures, scalars=(), vectors=(), switches=(), blend=None, two_sided=False, cutoff=None):
+    """a material with parameter expressions: textures (parameter, texture asset), scalars and
+    switches (parameter, default), vectors (parameter, rgba)"""
+    pkg = UPackage()
+    cls = ue_engine_imports(pkg)
+    material_class = cls("Material")
+    texture_refs = {path: ue_asset_import(pkg, path, "Texture2D") for _, path in textures}
+
+    def material(p, offset):
+        b = b""
+        if blend:
+            b += p.p_byte_enum("BlendMode", "EBlendMode", blend)
+        if two_sided:
+            b += p.p_bool("TwoSided", True)
+        if cutoff is not None:
+            b += p.p_float("OpacityMaskClipValue", cutoff)
+        return b + p.none() + struct.pack("<i", 0)
+
+    pkg.add_export(material_class, 0, name, material)
+
+    def expression(body):
+        return lambda p, offset: body(p) + p.none() + struct.pack("<i", 0)
+
+    for i, (parameter, path) in enumerate(textures):
+        pkg.add_export(cls("MaterialExpressionTextureSampleParameter2D"), 1, "MaterialExpressionTextureSampleParameter2D_%d" % i,
+                       expression(lambda p, parameter=parameter, path=path: p.p_name("ParameterName", parameter) + p.p_object("Texture", texture_refs[path])))
+    for i, (parameter, value) in enumerate(scalars):
+        pkg.add_export(cls("MaterialExpressionScalarParameter"), 1, "MaterialExpressionScalarParameter_%d" % i,
+                       expression(lambda p, parameter=parameter, value=value: p.p_name("ParameterName", parameter) + p.p_float("DefaultValue", value)))
+    for i, (parameter, rgba) in enumerate(vectors):
+        pkg.add_export(cls("MaterialExpressionVectorParameter"), 1, "MaterialExpressionVectorParameter_%d" % i,
+                       expression(lambda p, parameter=parameter, rgba=rgba: p.p_name("ParameterName", parameter) + ue_linear_color(p, "DefaultValue", rgba)))
+    for i, (parameter, value) in enumerate(switches):
+        pkg.add_export(cls("MaterialExpressionStaticSwitchParameter"), 1, "MaterialExpressionStaticSwitchParameter_%d" % i,
+                       expression(lambda p, parameter=parameter, value=value: p.p_name("ParameterName", parameter) + p.p_bool("DefaultValue", value)))
+    return pkg.bytes()
+
+
+def ue_material_instance(name, parent, parent_class, textures=(), scalars=(), vectors=(), switches=()):
+    """a material instance (MaterialInstanceConstant) of parent; switches: (parameter, value, override)"""
+    pkg = UPackage()
+    instance_class = ue_engine_imports(pkg)("MaterialInstanceConstant")
+    parent_ref = ue_asset_import(pkg, parent, parent_class)
+    texture_refs = {path: ue_asset_import(pkg, path, "Texture2D") for _, path in textures}
+
+    def info(p, parameter):
+        return p.p_struct("ParameterInfo", "MaterialParameterInfo", p.p_name("Name", parameter) + p.p_byte_enum("Association", "EMaterialParameterAssociation", "GlobalParameter") + p.p_int("Index", -1) + p.none())
+
+    def instance(p, offset):
+        b = p.p_object("Parent", parent_ref)
+        if scalars:
+            b += p.p_struct_array("ScalarParameterValues", "ScalarParameterValue", [info(p, k) + p.p_float("ParameterValue", v) + p.none() for k, v in scalars])
+        if vectors:
+            b += p.p_struct_array("VectorParameterValues", "VectorParameterValue", [info(p, k) + ue_linear_color(p, "ParameterValue", v) + p.none() for k, v in vectors])
+        if textures:
+            b += p.p_struct_array("TextureParameterValues", "TextureParameterValue", [info(p, k) + p.p_object("ParameterValue", texture_refs[v]) + p.none() for k, v in textures])
+        if switches:
+            elements = [info(p, k) + p.p_bool("Value", v) + p.p_bool("bOverride", o) + p.none() for k, v, o in switches]
+            b += p.p_struct("StaticParameters", "StaticParameterSet", p.p_struct_array("StaticSwitchParameters", "StaticSwitchParameter", elements) + p.none())
+        # what Unreal copies from the master without setting a flag: not an override
+        b += p.p_struct("BasePropertyOverrides", "MaterialInstanceBasePropertyOverrides", p.p_bool("TwoSided", True) + p.none())
+        return b + p.none() + struct.pack("<i", 0)
+
+    pkg.add_export(instance_class, 0, name, instance)
+    return pkg.bytes()
+
+
+def ue_static_mesh(name, slots, description, sections=(), import_data=None, compressed_bulk=False):
+    """a static mesh: slots (slot name, material path or None, material class), its mesh
+    description (bulk data), sections (section, slot) of LOD 0, and the asset import data's JSON"""
+    pkg = UPackage()
+    cls = ue_engine_imports(pkg)
+    mesh_class = cls("StaticMesh")
+    import_class = cls("FbxStaticMeshImportData")
+    refs = [ue_asset_import(pkg, path, kind) if path else 0 for _, path, kind in slots]
+    payload = ue_compressed(description) if compressed_bulk else description
+
+    def mesh(p, offset):
+        b = p.p_struct_array("StaticMaterials", "StaticMaterial", [
+            p.p_object("MaterialInterface", ref) + p.p_name("MaterialSlotName", slot) + p.p_name("ImportedMaterialSlotName", slot) + p.none()
+            for (slot, _, _), ref in zip(slots, refs)])
+        if sections:
+            pairs = [(struct.pack("<I", section), p.p_int("MaterialIndex", slot) + p.none()) for section, slot in sections]
+            b += p.p_struct("SectionInfoMap", "MeshSectionInfoMap", p.p_map("Map", "UInt32Property", "StructProperty", pairs) + p.none())
+        if import_data:
+            b += p.p_object("AssetImportData", 2)
+        b += p.none() + struct.pack("<i", 0)
+        # the mesh description among the class's own data
+        b += struct.pack("<i", 1)
+        b += ue_bulk_header(0x03 if compressed_bulk else 0x01, len(description), len(payload), p.add_bulk(payload))
+        return b + struct.pack("<i", 0)
+
+    pkg.add_export(mesh_class, 0, name, mesh)
+    if import_data:
+        pkg.add_export(import_class, 1, "FbxStaticMeshImportData_0",
+                       lambda p, offset: ufstring(import_data) + p.none() + struct.pack("<i", 0))
+    return pkg.bytes()
+
+
+def ue_import_project():
+    """A small Unreal project for the importer's tests (unreal_import/), with
+    the mapping unreal_import/mapping.json. Textures (Content/Textures): T_Wall_B
+    (BGRA8 PNG, stored blue first like Unreal's: (200, 100, 50) but the first
+    pixel (10, 20, 30); CompressionNoAlpha), T_Wall_N (a normal map, DirectX
+    style: (128, 200, 255)), T_Wall_ORM ((255, 128, 0), alpha 255 in the left
+    half, 0 in the right; compressed bulk data), T_Leaf_A (raw G8: 255 in the
+    left half, 0 in the right), T_Big_B (16-bit PNG, 8x8, (0x8000, 0x4000,
+    0x2000, 0xFFFF)) and T_Unused_B (no material uses it). Materials
+    (Content/Materials): M_Master (parameters Base Color, Normal, AORM,
+    Roughness Amount 0.5, Color white, switch Color Overlay off), MI_Wall (its
+    instance: Color (0.5, 0.25, 1), Color Overlay on, Roughness Amount 0.7, an
+    unknown scalar), MI_WallChild (MI_Wall's instance: Base Color T_Big_B),
+    M_Leaf (masked at 0.4, two-sided: Base Color T_Wall_B, Alpha Mask
+    T_Leaf_A). Meshes (Content/Meshes): SM_Panel (from SM_Panel.fbx, which
+    is there with its MD5, and the same in its mesh description: a 2 m x 1 m
+    quad facing +z in slot Wall (MI_WallChild) and a triangle at z = 1 m in
+    slot Leaf (M_Leaf), whose FBX material is named ns:Leaf and comes first);
+    SM_Quads (only its description: a 1 m quad on the floor facing up with
+    vertex colours and two UV sets in group 0, a triangle in group 1; the
+    sections swap the slots, so the quad is in slot Second, Unreal's own
+    WorldGridMaterial, and the triangle in First, MI_Wall); SM_Stale (names
+    SM_Panel.fbx with another MD5: its description, a triangle; its slot has
+    no material); SM_Broken (a damaged description)."""
+    import hashlib
+    root = os.path.join(HERE, "unreal_import")
+    if os.path.isdir(root):
+        shutil.rmtree(root)
+    for folder in ("Textures", "Materials", "Meshes"):
+        os.makedirs(os.path.join(root, "Content", folder))
+    write("unreal_import/Test.uproject", b'{ "EngineAssociation": "4.22" }\n')
+
+    def blue_first(rows):
+        return [[(b, g, r, a) for r, g, b, a in row] for row in rows]
+
+    wall = [[(10, 20, 30, 255) if (x, y) == (0, 0) else (200, 100, 50, 255) for x in range(4)] for y in range(2)]
+    textures = {
+        "T_Wall_B": ue_texture_asset("T_Wall_B", 4, 2, "TSF_BGRA8", png(blue_first(wall), 6), no_alpha=True),
+        "T_Wall_N": ue_texture_asset("T_Wall_N", 4, 2, "TSF_BGRA8", png(blue_first([[(128, 200, 255, 255)] * 4] * 2), 6),
+                                     compression="TC_Normalmap", srgb=False, no_alpha=True),
+        "T_Wall_ORM": ue_texture_asset("T_Wall_ORM", 4, 2, "TSF_BGRA8", png(blue_first([[(255, 128, 0, 255 if x < 2 else 0) for x in range(4)]] * 2), 6),
+                                       compression="TC_Masks", srgb=False, compressed_bulk=True),
+        "T_Leaf_A": ue_texture_asset("T_Leaf_A", 4, 2, "TSF_G8", bytes([255, 255, 0, 0] * 2), png_compressed=False, srgb=False),
+        "T_Big_B": ue_texture_asset("T_Big_B", 8, 8, "TSF_RGBA16", png16([[(0x8000, 0x4000, 0x2000, 0xFFFF)] * 8] * 8)),
+        "T_Unused_B": ue_texture_asset("T_Unused_B", 4, 2, "TSF_BGRA8", png(blue_first(wall), 6)),
+    }
+    for name, data in textures.items():
+        write("unreal_import/Content/Textures/%s.uasset" % name, data)
+
+    tex = lambda n: "/Game/Textures/" + n
+    mat = lambda n: "/Game/Materials/" + n
+    write("unreal_import/Content/Materials/M_Master.uasset", ue_master_material(
+        "M_Master", [("Base Color", tex("T_Wall_B")), ("Normal", tex("T_Wall_N")), ("AORM", tex("T_Wall_ORM"))],
+        scalars=[("Roughness Amount", 0.5)], vectors=[("Color", (1, 1, 1, 1))], switches=[("Color Overlay", False)]))
+    write("unreal_import/Content/Materials/MI_Wall.uasset", ue_material_instance(
+        "MI_Wall", mat("M_Master"), "Material", scalars=[("Roughness Amount", 0.7), ("Not In Master", 2.0)],
+        vectors=[("Color", (0.5, 0.25, 1, 1))], switches=[("Color Overlay", True, True)]))
+    write("unreal_import/Content/Materials/MI_WallChild.uasset", ue_material_instance(
+        "MI_WallChild", mat("MI_Wall"), "MaterialInstanceConstant", textures=[("Base Color", tex("T_Big_B"))],
+        switches=[("Color Overlay", False, False)]))
+    write("unreal_import/Content/Materials/M_Leaf.uasset", ue_master_material(
+        "M_Leaf", [("Base Color", tex("T_Wall_B")), ("Alpha Mask", tex("T_Leaf_A"))], blend="BLEND_Masked", two_sided=True, cutoff=0.4))
+
+    # SM_Panel: the engine's space (y up, metres); the FBX in cm, y up; the description in
+    # Unreal's (x, z, y) in cm, its UVs from the top, its corners in the same order
+    points = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1)]
+    uvs = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (0, 1)]
+    fbx = fbx_scene(7400, fbx_global(), [
+        fbx_geometry(10, "", [tuple(c * 100 for c in pt) for pt in points], [[0, 1, 2, 3], [4, 5, 6]], [
+            fbx_layer("LayerElementNormal", "ByPolygonVertex", "Direct", "Normals", [0, 0, 1] * 7, False),
+            fbx_layer("LayerElementUV", "ByPolygonVertex", "IndexToDirect", "UV", [c for uv in uvs for c in uv], False,
+                      "UVIndex", list(range(7))),
+            fbx_layer("LayerElementMaterial", "ByPolygon", "IndexToDirect", "Materials", [1, 0], False)], False),
+        fbx_model(20, "SM_Panel"),
+        fbx_material(31, "ns:Leaf", "lambert"),
+        fbx_material(30, "Wall", "lambert")],
+        [(20, 0), (10, 20), (31, 20), (30, 20)])
+    write("unreal_import/Content/Meshes/SM_Panel.fbx", fbx)
+    unreal = lambda pt: (pt[0] * 100, pt[2] * 100, pt[1] * 100)
+    panel = ue_mesh_description(
+        [unreal(pt) for pt in points],
+        [(i, (0, 1, 0), [(uvs[i][0], 1 - uvs[i][1])], None) for i in range(7)],
+        [([0, 1, 2, 3], 0), ([4, 5, 6], 1)], ["Wall", "Leaf"])
+    source = '[{ "RelativeFilename" : "SM_Panel.fbx", "Timestamp" : "0", "FileMD5" : "%s", "DisplayLabelName" : "" }]'
+    write("unreal_import/Content/Meshes/SM_Panel.uasset", ue_static_mesh(
+        "SM_Panel", [("Wall", mat("MI_WallChild"), "MaterialInstanceConstant"), ("Leaf", mat("M_Leaf"), "Material")], panel,
+        import_data=source % hashlib.md5(fbx).hexdigest(), compressed_bulk=True))
+
+    # SM_Quads: Unreal's corners in the order that faces up once converted
+    floor = [(0, 0, 0), (0, 100, 0), (100, 100, 0), (100, 0, 0), (0, 0, 50), (0, 100, 50), (100, 100, 50)]
+    colors = [(1, 0, 0, 1), (0, 0.5, 0, 1), (0, 0, 1, 1), (1, 1, 1, 0.5), (1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1)]
+    quads = ue_mesh_description(
+        floor, [(i, (0, 0, 1), [(floor[i][0] / 100, floor[i][1] / 100), (0.5, 0.5)], colors[i]) for i in range(7)],
+        [([0, 1, 2, 3], 0), ([4, 5, 6], 1)], ["First", "Second"], uv_channels=2, colors=True)
+    write("unreal_import/Content/Meshes/SM_Quads.uasset", ue_static_mesh(
+        "SM_Quads", [("First", mat("MI_Wall"), "MaterialInstanceConstant"), ("Second", "/Engine/EngineMaterials/WorldGridMaterial", "Material")],
+        quads, sections=[(0, 1), (1, 0)]))
+
+    triangle = ue_mesh_description([(0, 0, 0), (0, 100, 0), (100, 0, 0)], [(i, (0, 0, 1), [(0, 0)], None) for i in range(3)],
+                                   [([0, 1, 2], 0)], ["Only"])
+    write("unreal_import/Content/Meshes/SM_Stale.uasset", ue_static_mesh(
+        "SM_Stale", [("Only", None, None)], triangle, import_data=source % ("0" * 32)))
+    write("unreal_import/Content/Meshes/SM_Broken.uasset", ue_static_mesh(
+        "SM_Broken", [("Only", mat("MI_Wall"), "MaterialInstanceConstant")], triangle[:len(triangle) - 9]))
+
+    write("unreal_import/mapping.json", json_bytes({
+        "masters": {"M_Master": {"variants": [{"when": {"Color Overlay": True}, "tint": "Color"}]}},
+        "materials": {"/Game/Materials/M_Leaf": {"alphaCutoff": 0.25}}}))
 
 
 def json_bytes(doc):

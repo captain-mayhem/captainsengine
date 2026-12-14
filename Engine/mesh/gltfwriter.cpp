@@ -107,7 +107,7 @@ bool isIdentity(const Matrix& m){
 
 class GltfWriter{
 public:
-  GltfWriter(const ModelFile& model, const std::string& path) : mModel(model), mPath(path){
+  GltfWriter(const ModelFile& model, const std::string& path, const ModelFile::SaveOptions& options) : mModel(model), mPath(path), mOptions(options){
     std::string ext = Filesystem::getExtension(path);
     for (char& c : ext)
       c = (char)tolower((unsigned char)c);
@@ -228,6 +228,8 @@ private:
     std::string uri;
     int view = -1;
     bool ok = false;
+    //! an image file referred to by its path (SaveOptions::referenceImageFiles), not written
+    bool referenced = false;
   };
   struct TextureRef{
     int texture = -1;
@@ -325,6 +327,15 @@ private:
 
   //! the image's file as it is if it's PNG or JPEG, otherwise the image as PNG
   void readImage(TextureEntry& entry){
+    if (!mGlb && mOptions.referenceImageFiles && isReferable(entry.path)){
+      std::string ext = Filesystem::getExtension(entry.path);
+      for (char& c : ext)
+        c = (char)tolower((unsigned char)c);
+      entry.mimeType = ext == "png" ? "image/png" : "image/jpeg";
+      entry.referenced = true;
+      entry.ok = true;
+      return;
+    }
     std::vector<uint8> bytes;
     if (!entry.path.empty() && Assets::load(entry.path, bytes)){
       entry.mimeType = imageMimeType(bytes);
@@ -498,11 +509,60 @@ private:
     mBinName = mStem+".bin";
   }
 
-  //! .gltf: the images as files next to it, named after their files or textures
+  //! a PNG or JPEG file in the file system (an absolute path), which a .gltf can refer to
+  static bool isReferable(const std::string& path){
+    if (path.empty() || !Assets::isAbsolute(path))
+      return false;
+    std::string ext = Filesystem::getExtension(path);
+    for (char& c : ext)
+      c = (char)tolower((unsigned char)c);
+    if (ext != "png" && ext != "jpg" && ext != "jpeg")
+      return false;
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::path((const char8_t*)path.c_str()), ec);
+  }
+
+  //! the image file's path relative to the model's folder, as a URI (each part percent-encoded)
+  std::string relativeUri(const std::string& path) const{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path dir = fs::absolute(fs::path((const char8_t*)(mDir.empty() ? std::string(".") : mDir).c_str()), ec);
+    fs::path file = fs::absolute(fs::path((const char8_t*)path.c_str()), ec);
+    fs::path rel = file.lexically_relative(dir);
+    // another drive: no relative path, the absolute one as a file URI
+    bool absolute = rel.empty();
+    std::u8string text = (absolute ? file : rel).generic_u8string();
+    std::string generic(text.begin(), text.end());
+    std::string uri = absolute ? "file:///" : "";
+    size_t start = 0;
+    if (absolute && !generic.empty() && generic[0] == '/')
+      start = 1;
+    while (start <= generic.size()){
+      size_t end = generic.find('/', start);
+      if (end == std::string::npos)
+        end = generic.size();
+      std::string part = generic.substr(start, end - start);
+      // a drive's colon stays as it is
+      if (absolute && start == 0 && part.size() == 2 && part[1] == ':')
+        uri += part;
+      else
+        uri += uriEncode(part);
+      if (end < generic.size())
+        uri += '/';
+      start = end + 1;
+    }
+    return uri;
+  }
+
+  //! .gltf: the images as files next to it, named after their files or textures; referred image files by their paths
   bool writeImageFiles(std::string& error){
     std::set<std::string> used;
     used.insert(mBinName);
     for (TextureEntry& tex : mTextures){
+      if (tex.referenced){
+        tex.uri = relativeUri(tex.path);
+        continue;
+      }
       std::string name = tex.path.empty() ? tex.name : Filesystem::getFileComponent(tex.path);
       //without characters file systems don't allow
       for (char& c : name){
@@ -748,6 +808,7 @@ private:
   std::string mStem;
   std::string mBinName;
   bool mGlb;
+  ModelFile::SaveOptions mOptions;
   std::vector<std::string> mWarnings;
   std::set<std::string> mWarned;
   //the entries
@@ -780,7 +841,11 @@ private:
 };
 
 bool ModelFile::save(const std::string& path, std::string* error, std::vector<std::string>* warnings) const{
-  GltfWriter writer(*this, path);
+  return save(path, SaveOptions(), error, warnings);
+}
+
+bool ModelFile::save(const std::string& path, const SaveOptions& options, std::string* error, std::vector<std::string>* warnings) const{
+  GltfWriter writer(*this, path, options);
   std::string message;
   bool ok = writer.write(message);
   if (error)

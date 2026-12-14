@@ -3,6 +3,7 @@
 
 #include <cge_export.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +27,8 @@ class RenderDevice;
     .glb), binary FBX 7.x (.fbx), and the formats Mesh reads (.obj, .off)
     as a single node. Files
     are assets (see Assets), so the same code works on every platform.
+    create makes an empty model to be filled in code (addMesh, addMaterial)
+    and written with save, as an importer does.
 
     glTF: each mesh becomes a Mesh, its primitives submeshes with their
     materials. The nodes become SceneNodes with their names and
@@ -92,6 +95,25 @@ public:
   ModelFile& operator=(const ModelFile&) = delete;
   //! loads a model file (an asset); nullptr if it can't, with the reason in error
   static std::unique_ptr<ModelFile> load(const std::string& path, std::string* error = nullptr);
+  //! reads a model file from its bytes (glTF, GLB or FBX; e.g. read from an archive); nullptr if it can't, with the reason in error
+  /*! path is the file's asset path: it gives the type, names the file in
+      messages, and the files a model names (a .gltf's buffers and images,
+      an FBX's textures) are looked up next to it. */
+  static std::unique_ptr<ModelFile> load(const std::string& path, std::vector<uint8_t> bytes, std::string* error = nullptr);
+  //! an empty model file (the root without children), to be filled (addMesh, addMaterial, nodes below the root) and saved, e.g. by an importer
+  static std::unique_ptr<ModelFile> create();
+  //! takes over a mesh, for the nodes below the root to show; returns it
+  Mesh* addMesh(std::unique_ptr<Mesh> mesh);
+  //! takes over a material, for the meshes to use (Mesh::addMaterial with owned false); returns it
+  Material* addMaterial(std::unique_ptr<Material> material);
+  //! how save writes
+  struct SaveOptions{
+    //! .gltf: images from files in the file system (an absolute MaterialTexture::getPath) are referred to by their path relative to the model, not copied next to it
+    /*! For models that share image files, e.g. a project's textures in a
+        folder of their own. Images in memory are still written next to the
+        model; a .glb holds its images in any case. */
+    bool referenceImageFiles = false;
+  };
   //! writes the model as glTF 2.0: .gltf with a .bin and image files next to it, or one .glb; false if it can't, with the reason in error
   /*! path is a file in the file system (UTF-8), not an asset; files of the
       same names are overwritten. Written are the node hierarchy (names and
@@ -110,6 +132,8 @@ public:
       animations, models' own materials (Model::setMaterial) and opacity
       texture files. warnings: what was left out, one message each. */
   bool save(const std::string& path, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr) const;
+  //! writes the model as glTF 2.0 with options (see SaveOptions and the other save)
+  bool save(const std::string& path, const SaveOptions& options, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr) const;
   //! the root: a plain node (SceneNode::GROUP) without a name, with the file's top nodes as children
   SceneNode* getRoot() const {return mRoot.get();}
   //! the first node of that name (SceneNode::findNode); nullptr if there is none
@@ -134,6 +158,8 @@ public:
   BBox getBounds() const;
 private:
   ModelFile();
+  //! load, from bytes if they are given
+  static std::unique_ptr<ModelFile> loadFrom(const std::string& path, std::vector<uint8_t>* bytes, std::string* error);
   friend class GltfReader;
   friend class FbxReader;
   std::unique_ptr<SceneNode> mRoot;
