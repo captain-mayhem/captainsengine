@@ -317,9 +317,18 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
     json.set("objectType", info->type);
   NodePose pose = NodePose::fromMatrix(node->getTrafo());
   json.set("translation", vec3(pose.translation));
-  //q and -q are the same rotation: the one with a positive w
+  //q and -q are the same rotation: the one with a positive w, or for a half turn (w 0
+  //as written) the one whose first part that isn't 0 is positive, so a save keeps it
   Quaternion q = pose.rotation;
-  if (q.w < 0)
+  float parts[4] = {tidy(q.w), tidy(q.x), tidy(q.y), tidy(q.z)};
+  float first = 0;
+  for (float part : parts){
+    if (part != 0){
+      first = part;
+      break;
+    }
+  }
+  if (first < 0)
     q = Quaternion(-q.x, -q.y, -q.z, -q.w);
   JsonValue& rotation = json.set("rotation", JsonValue::array());
   rotation.append(tidy(q.x));
@@ -974,6 +983,8 @@ JsonValue Level::materialToJson(const Material& material, const Material* base) 
   Color diffuse = material.getDiffuse();
   diffuse.a = material.getOpacity();
   json.set(pbr ? "baseColor" : "diffuse", color(diffuse, true));
+  //both shadings light with it (the light from everywhere)
+  json.set("ambient", color(material.getAmbient(), false));
   if (pbr){
     json.set("metallic", material.getMetallic());
     json.set("roughness", material.getRoughness());
@@ -983,7 +994,6 @@ JsonValue Level::materialToJson(const Material& material, const Material* base) 
     json.set("occlusionStrength", material.getOcclusionStrength());
   }
   else{
-    json.set("ambient", color(material.getAmbient(), false));
     json.set("specular", color(material.getSpecular(), false));
     json.set("shininess", material.getPower());
   }

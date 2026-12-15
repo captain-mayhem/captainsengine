@@ -8,7 +8,9 @@
 // along their parents to the master material (parameters and properties);
 // the materials name the textures they use, each in a variant (as it is,
 // as a normal map, converted to sRGB, or with another texture's alpha);
-// the textures are converted in threads; then each model is written.
+// the textures are converted in threads; then each model is written. The
+// levels come after the meshes: their copies name the meshes' models, and
+// the materials they put in place of a mesh's are made as the meshes' are.
 
 #include "importer.h"
 
@@ -19,12 +21,14 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <thread>
 
+#include "levelimport.h"
 #include "meshdescription.h"
 #include "package.h"
 #include "../../image/image.h"
@@ -234,6 +238,16 @@ public:
   std::vector<std::string> packages() const{
     std::vector<std::string> out;
     for (const std::string& f : files_.getFiles({".uasset"})){
+      if (f.compare(0, content_.size(), content_) == 0)
+        out.push_back(f);
+    }
+    return out;
+  }
+
+  //! the content's levels (.umap), sorted
+  std::vector<std::string> levels() const{
+    std::vector<std::string> out;
+    for (const std::string& f : files_.getFiles({".umap"})){
       if (f.compare(0, content_.size(), content_) == 0)
         out.push_back(f);
     }
@@ -577,11 +591,15 @@ Color4 colorOf(const Value& v, const Color4& def = {0, 0, 0, 0}){
 }
 
 //! The import: the project, the caches and the report
-class Importer{
+class Importer : public LevelAssets{
 public:
   Importer(const ImportOptions& options, ImportReport& report) : options_(options), report_(report) {}
 
   bool run(const std::string& source, const std::string& target, std::string& error);
+
+  // what the levels need (LevelAssets)
+  bool model(const std::string& mesh, LevelModel& out, std::string& why) override;
+  JsonValue material(const std::string& material) override;
 
 private:
   void note(const std::string& asset, const std::string& text){
@@ -616,6 +634,12 @@ private:
     std::string material;
   };
   void importMesh(const std::string& file);
+  //! Unreal's basic shape (/Engine/BasicShapes/Cube) as a model; false if it isn't one
+  bool basicShape(const std::string& asset);
+  //! a model to be written: its file below the target, its slots for the levels
+  void addPending(const std::string& asset, std::unique_ptr<ModelFile> model, const std::string& file,
+                  const std::vector<std::string>& slotMaterials, const std::vector<int>& levelSlots);
+  void importLevel(const std::string& file);
 
   const ImportOptions& options_;
   ImportReport& report_;
@@ -637,6 +661,12 @@ private:
     fs::path path;
   };
   std::vector<Pending> pending_;
+  //! the meshes' models as the levels name them
+  std::map<std::string, LevelModel> levelModels_;
+  //! the folder of the target as the levels name it, with '/' at the end (or empty)
+  std::string assetFolder_;
+  //! the levels, written last
+  std::vector<std::pair<fs::path, JsonValue>> levels_;
 };
 
 }
@@ -1723,6 +1753,10 @@ void Importer::importMesh(const std::string& file){
     }
     materials.push_back(model->addMaterial(std::move(material)));
   }
+  std::vector<int> levelSlots;
+  int used = 0;
+  for (size_t s = 0; s < slots; ++s)
+    levelSlots.push_back(builder.triangles(s) > 0 ? used++ : -1);
   std::unique_ptr<Mesh> mesh = builder.build(name, materials);
   if (mesh->getNumTriangles() == 0){
     fail(asset, "has no triangles");
@@ -1733,13 +1767,242 @@ void Importer::importMesh(const std::string& file){
   node->setName(name);
   model->getRoot()->addChild(node);
   std::string out = project_.fileOf(asset, ".gltf");
-  out = out.substr(out.find("Content/") + 8);
+  addPending(asset, std::move(model), out.substr(out.find("Content/") + 8), slotMaterials, levelSlots);
+}
+
+void Importer::addPending(const std::string& asset, std::unique_ptr<ModelFile> model, const std::string& file,
+                          const std::vector<std::string>& slotMaterials, const std::vector<int>& levelSlots){
   // written once the textures it names are (run)
   Pending pending;
   pending.asset = asset;
   pending.model = std::move(model);
-  pending.path = target_ / utf8Path(out);
+  pending.path = target_ / utf8Path(file);
   pending_.push_back(std::move(pending));
+  LevelModel& levelModel = levelModels_[asset];
+  levelModel.file = assetFolder_ + file;
+  levelModel.slotMaterials = slotMaterials;
+  levelModel.levelSlots = levelSlots;
+}
+
+// --- Unreal's basic shapes ---
+
+namespace{
+
+//! a triangle facing outward (its corners turned if they don't)
+void addFacing(MeshBuilder& builder, Corner a, Corner b, Corner c, const float outward[3]){
+  float n[3];
+  faceNormal(a.p, b.p, c.p, n);
+  if (n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2] < 0)
+    std::swap(b, c);
+  builder.add(0, a, b, c);
+}
+
+Corner cornerAt(float x, float y, float z, const float n[3], float u, float v){
+  Corner c;
+  memset(&c, 0, sizeof(c));
+  c.p[0] = x;
+  c.p[1] = y;
+  c.p[2] = z;
+  memcpy(c.n, n, sizeof(c.n));
+  c.uv[0] = u;
+  c.uv[1] = v;
+  for (float& k : c.c)
+    k = 1;
+  return c;
+}
+
+//! a round shape's corner on a ring (radius r at height y) at angle a, with its normal
+Corner ringCorner(float r, float y, float a, float ny, float u, float v){
+  float n[3] = {std::cos(a), ny, std::sin(a)};
+  normalize(n);
+  return cornerAt(r * std::cos(a), y, r * std::sin(a), n, u, v);
+}
+
+}
+
+bool Importer::basicShape(const std::string& asset){
+  // made in the engine's space (metres, y up) as Unreal shows them: 1 m wide, the pivot in the middle
+  std::string name = nameOf(asset);
+  if (asset.compare(0, 20, "/Engine/BasicShapes/") != 0)
+    return false;
+  MeshBuilder builder(1);
+  const float kTwoPi = 6.28318530718f;
+  const int segments = 32, rings = 16;
+  if (name == "Plane"){
+    float up[3] = {0, 1, 0};
+    // u along Unreal's x, v along its y (the engine's z)
+    Corner c[4] = {cornerAt(-0.5f, 0, -0.5f, up, 0, 0), cornerAt(0.5f, 0, -0.5f, up, 1, 0),
+                   cornerAt(0.5f, 0, 0.5f, up, 1, 1), cornerAt(-0.5f, 0, 0.5f, up, 0, 1)};
+    addFacing(builder, c[0], c[1], c[2], up);
+    addFacing(builder, c[0], c[2], c[3], up);
+  }
+  else if (name == "Cube"){
+    for (int axis = 0; axis < 3; ++axis){
+      for (int side = -1; side <= 1; side += 2){
+        float n[3] = {0, 0, 0};
+        n[axis] = (float)side;
+        int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+        Corner c[4];
+        for (int k = 0; k < 4; ++k){
+          float p[3];
+          float s = (k == 1 || k == 2) ? 0.5f : -0.5f, t = k >= 2 ? 0.5f : -0.5f;
+          p[axis] = 0.5f * side;
+          p[a1] = s;
+          p[a2] = t;
+          c[k] = cornerAt(p[0], p[1], p[2], n, s + 0.5f, t + 0.5f);
+        }
+        addFacing(builder, c[0], c[1], c[2], n);
+        addFacing(builder, c[0], c[2], c[3], n);
+      }
+    }
+  }
+  else if (name == "Sphere"){
+    for (int i = 0; i < rings; ++i){
+      for (int j = 0; j < segments; ++j){
+        Corner c[4];
+        for (int k = 0; k < 4; ++k){
+          int ri = i + (k >= 2 ? 1 : 0), sj = j + ((k == 1 || k == 2) ? 1 : 0);
+          float lat = 3.14159265f * ri / rings - 1.57079633f, lon = kTwoPi * sj / segments;
+          float n[3] = {std::cos(lat) * std::cos(lon), std::sin(lat), std::cos(lat) * std::sin(lon)};
+          c[k] = cornerAt(0.5f * n[0], 0.5f * n[1], 0.5f * n[2], n, (float)sj / segments, 1 - (float)ri / rings);
+        }
+        float out[3] = {c[0].n[0] + c[2].n[0], c[0].n[1] + c[2].n[1], c[0].n[2] + c[2].n[2]};
+        if (i > 0)
+          addFacing(builder, c[0], c[1], c[2], out);
+        if (i < rings - 1)
+          addFacing(builder, c[0], c[2], c[3], out);
+      }
+    }
+  }
+  else if (name == "Cylinder" || name == "Cone"){
+    bool cone = name == "Cone";
+    // the side's normal leans up on the cone (its slope: 0.5 out for 1 up)
+    float ny = cone ? 0.5f : 0;
+    for (int j = 0; j < segments; ++j){
+      float a0 = kTwoPi * j / segments, a1 = kTwoPi * (j + 1) / segments;
+      float u0 = (float)j / segments, u1 = (float)(j + 1) / segments;
+      Corner b0 = ringCorner(0.5f, -0.5f, a0, ny, u0, 1), b1 = ringCorner(0.5f, -0.5f, a1, ny, u1, 1);
+      Corner t0 = ringCorner(cone ? 0 : 0.5f, 0.5f, a0, ny, u0, 0), t1 = ringCorner(cone ? 0 : 0.5f, 0.5f, a1, ny, u1, 0);
+      float mid = (a0 + a1) / 2;
+      float out[3] = {std::cos(mid), 0, std::sin(mid)};
+      addFacing(builder, b0, b1, t1, out);
+      if (!cone)
+        addFacing(builder, b0, t1, t0, out);
+      // the caps
+      float down[3] = {0, -1, 0}, up[3] = {0, 1, 0};
+      Corner bc = cornerAt(0, -0.5f, 0, down, 0.5f, 0.5f);
+      addFacing(builder, bc, cornerAt(b0.p[0], b0.p[1], b0.p[2], down, 0.5f + b0.p[0], 0.5f + b0.p[2]),
+                cornerAt(b1.p[0], b1.p[1], b1.p[2], down, 0.5f + b1.p[0], 0.5f + b1.p[2]), down);
+      if (!cone){
+        Corner tc = cornerAt(0, 0.5f, 0, up, 0.5f, 0.5f);
+        addFacing(builder, tc, cornerAt(t0.p[0], t0.p[1], t0.p[2], up, 0.5f + t0.p[0], 0.5f + t0.p[2]),
+                  cornerAt(t1.p[0], t1.p[1], t1.p[2], up, 0.5f + t1.p[0], 0.5f + t1.p[2]), up);
+      }
+    }
+  }
+  else
+    return false;
+  std::string slotMaterial = "/Engine/BasicShapes/BasicShapeMaterial";
+  std::unique_ptr<ModelFile> model = ModelFile::create();
+  Material* material = model->addMaterial(makeMaterial(slotMaterial));
+  std::unique_ptr<Mesh> mesh = builder.build(name, {material});
+  Model* node = new Model(model->addMesh(std::move(mesh)));
+  node->setName(name);
+  model->getRoot()->addChild(node);
+  note(asset, "Unreal's basic shape, made by the importer");
+  addPending(asset, std::move(model), "Engine/BasicShapes/" + name + ".gltf", {slotMaterial}, {0});
+  return true;
+}
+
+// --- levels ---
+
+bool Importer::model(const std::string& mesh, LevelModel& out, std::string& why){
+  auto found = levelModels_.find(mesh);
+  if (found == levelModels_.end() && basicShape(mesh))
+    found = levelModels_.find(mesh);
+  if (found == levelModels_.end()){
+    if (project_.fileOf(mesh, "").empty())
+      why = "it is outside the project's content";
+    else if (errors_.count(mesh))
+      why = "it couldn't be imported";
+    else
+      why = "it isn't in the project";
+    return false;
+  }
+  out = found->second;
+  return true;
+}
+
+JsonValue Importer::material(const std::string& asset){
+  std::unique_ptr<Material> m = makeMaterial(asset);
+  // as Level::materialToJson writes it
+  auto color = [](const Color& c, bool alpha, float a){
+    JsonValue json = JsonValue::array();
+    json.append(c.r);
+    json.append(c.g);
+    json.append(c.b);
+    if (alpha)
+      json.append(a);
+    return json;
+  };
+  JsonValue json = JsonValue::object();
+  json.set("name", m->getName());
+  json.set("shading", "metallicRoughness");
+  json.set("baseColor", color(m->getDiffuse(), true, m->getOpacity()));
+  json.set("ambient", color(m->getAmbient(), false, 1));
+  json.set("metallic", m->getMetallic());
+  json.set("roughness", m->getRoughness());
+  json.set("emissive", color(m->getEmissive(), false, 1));
+  json.set("emissiveStrength", m->getEmissiveStrength());
+  json.set("normalScale", m->getNormalScale());
+  json.set("occlusionStrength", m->getOcclusionStrength());
+  Material::AlphaMode mode = m->getAlphaMode();
+  json.set("alphaMode", mode == Material::AlphaMode::Mask ? "mask" : mode == Material::AlphaMode::Blend ? "blend" : "opaque");
+  if (mode == Material::AlphaMode::Mask)
+    json.set("alphaCutoff", m->getAlphaCutoff());
+  json.set("doubleSided", m->isDoubleSided());
+  JsonValue textures = JsonValue::object();
+  const std::pair<const char*, const std::shared_ptr<MaterialTexture>*> kinds[] = {
+    {"baseColor", &m->getDiffuseTexture()}, {"metallicRoughness", &m->getMetallicRoughnessTexture()},
+    {"normal", &m->getNormalTexture()}, {"occlusion", &m->getOcclusionTexture()}, {"emissive", &m->getEmissiveTexture()}};
+  for (const auto& kind : kinds){
+    if (!*kind.second)
+      continue;
+    for (const auto& entry : variants_){
+      if (entry.second == *kind.second){
+        textures.set(kind.first, assetFolder_ + variantFile(entry.first));
+        break;
+      }
+    }
+  }
+  if (textures.size() > 0)
+    json.set("textures", textures);
+  return json;
+}
+
+void Importer::importLevel(const std::string& file){
+  std::string asset = project_.assetOfFile(file);
+  std::vector<uint8_t> data;
+  Package package;
+  if (!project_.read(file, data)){
+    fail(asset, "can't be read");
+    return;
+  }
+  if (!package.load(std::move(data), file)){
+    fail(asset, package.getError());
+    return;
+  }
+  JsonValue level;
+  LevelReport levelReport;
+  std::string error;
+  if (!Unreal::importLevel(package, *this, options_, level, levelReport, error)){
+    fail(asset, error);
+    return;
+  }
+  for (const std::string& n : levelReport.notes)
+    note(asset, n);
+  std::string out = project_.fileOf(asset, ".json");
+  levels_.push_back({target_ / utf8Path(out.substr(out.find("Content/") + 8)), level});
 }
 
 bool Importer::run(const std::string& source, const std::string& target, std::string& error){
@@ -1753,6 +2016,12 @@ bool Importer::run(const std::string& source, const std::string& target, std::st
     return false;
   }
   target_ = fs::absolute(target_, ec);
+  assetFolder_ = options_.assetFolder.empty() ? target : options_.assetFolder;
+  std::replace(assetFolder_.begin(), assetFolder_.end(), '\\', '/');
+  while (!assetFolder_.empty() && assetFolder_.back() == '/')
+    assetFolder_.pop_back();
+  if (!assetFolder_.empty())
+    assetFolder_ += '/';
 
   // the static meshes (each package is read; the asset's class says what it is)
   for (const std::string& file : project_.packages()){
@@ -1767,6 +2036,9 @@ bool Importer::run(const std::string& source, const std::string& target, std::st
   }
   for (const std::string& file : meshes_)
     importMesh(file);
+  std::vector<std::string> levelFiles = project_.levels();
+  for (const std::string& file : levelFiles)
+    importLevel(file);
 
   // the textures, in threads (reading the project is serialised in Project::read)
   std::vector<TextureVariant> todo;
@@ -1817,6 +2089,17 @@ bool Importer::run(const std::string& source, const std::string& target, std::st
       note(p.asset, w);
     ++report_.models;
   }
+  // the levels
+  for (const auto& level : levels_){
+    fs::create_directories(level.first.parent_path(), ec);
+    std::ofstream out(level.first, std::ios::binary);
+    out << level.second.write(2);
+    out.close();
+    if (!out)
+      fail(utf8String(level.first), "can't be written");
+    else
+      ++report_.levels;
+  }
   report_.materials = (int)materialsWritten_.size();
   for (const auto& entry : notes_){
     for (const std::string& text : entry.second)
@@ -1826,8 +2109,8 @@ bool Importer::run(const std::string& source, const std::string& target, std::st
     for (const std::string& text : entry.second)
       report_.errors.push_back(entry.first + ": " + text);
   }
-  if (meshes_.empty())
-    report_.notes.push_back(source + ": has no static meshes");
+  if (meshes_.empty() && levelFiles.empty())
+    report_.notes.push_back(source + ": has no static meshes and no levels");
   error.clear();
   return true;
 }

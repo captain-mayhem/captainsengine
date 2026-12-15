@@ -3,6 +3,8 @@ SET(PRE import)
 # readers of other engines' project files, for the editor's import
 SET(Engine_import_SRCS
 	${PRE}/unreal/importer.cpp
+	${PRE}/unreal/levelimport.cpp
+	${PRE}/unreal/levelimport.h
 	${PRE}/unreal/meshdescription.cpp
 	${PRE}/unreal/package.cpp)
 

@@ -22,6 +22,10 @@ struct ImportOptions{
   bool meshDescriptionsOnly = false;
   //! the threads that convert textures (0: as many as the machine has)
   int threads = 0;
+  //! the target folder as the game's assets name it ("levels/house"): the levels name their models and textures by it; empty: the target as given
+  std::string assetFolder;
+  //! the brightness of a lux in the engine's light colours (a lit white surface): Unreal's light units to the engine's colours and falloff
+  double lightScale = 0.1;
 };
 
 //! What an import did
@@ -30,13 +34,14 @@ struct ImportReport{
   int models = 0;
   int materials = 0;
   int textures = 0;
+  int levels = 0;
   //! what was approximated or left out, one line each ("asset: what"), sorted by asset
   std::vector<std::string> notes;
   //! what couldn't be imported, one line each, sorted by asset
   std::vector<std::string> errors;
 };
 
-//! imports an Unreal Engine 4 project's static meshes, with their materials and textures, as glTF models and PNG textures
+//! imports an Unreal Engine 4 project's static meshes, with their materials and textures, as glTF models and PNG textures, and its levels as CGE levels
 /*! source is the project: its folder or a zip of it (ProjectFiles), with
     the .uproject and the Content folder. target is a folder in the file
     system; the files are written below it at their paths in the project's
@@ -107,7 +112,37 @@ struct ImportReport{
     another way than its own gets a file of its own: one that isn't sRGB as
     a base colour (converted to sRGB, _srgb), a base colour with the alpha
     of another texture (_alpha_<texture>_<channel>). Textures not used by
-    the imported materials aren't written. */
+    the imported materials aren't written.
+
+    Levels: each level (.umap) of the content becomes a CGE level (Level's
+    JSON) at its path with ".json" ("/Game/Maps/Hall" becomes Maps/Hall.json),
+    naming the models and textures by options.assetFolder. Its static mesh
+    actors become copies of their models, in the place, turn and size of
+    their component (along the components they are attached to; a negative
+    scale mirrors, and is noted); materials put in place of a mesh's
+    (OverrideMaterials) become the level's materials, assigned to the copy's
+    slots. Each foliage instance becomes a copy, below a plain node per
+    foliage mesh. Unreal's own basic shapes (/Engine/BasicShapes: Plane,
+    Cube, Sphere, Cylinder, Cone) are written as models of their own
+    (Engine/BasicShapes/Plane.gltf, ...). Lights: point, spot and
+    directional lights as they are, rect lights as spot lights (the barn
+    doors' angle, else the half space before them); the colour is the
+    light's colour (and its temperature's), its brightness options.lightScale
+    times its lux (directional) or, for the others, the engine's falloff
+    1/(1 + a d^2) with a = 1/(lightScale * candelas), so the light falls off
+    with the inverse square of the distance in metres. Each light keeps
+    Unreal's values as properties: "mobility" (static, stationary,
+    movable), "castShadows", "intensity" (candelas, or lux), "radius"
+    (metres), and a rect light's "sourceWidth" and "sourceHeight". The sky
+    light is a plain node with its "light" (sky), "intensity", "color" and
+    "mobility" (the engine has no light from the sky). Cine cameras and
+    cameras become the level's cameras with their vertical field of view,
+    the first one the start camera. The outliner's folders (FolderPath) are
+    plain nodes, an actor attached to another is below it, and markers
+    (PlayerStart, TargetPoint, Note) are plain nodes. The other actors
+    (decals, fog, reflection captures, volumes, emitters, sequences,
+    blueprints, brushes) and the baked lighting are left out and counted in
+    the notes. */
 CGE_API bool importProject(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report, std::string& error);
 
 }

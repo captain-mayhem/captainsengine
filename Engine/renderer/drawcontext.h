@@ -129,6 +129,9 @@ public:
   void setColorWrite(bool write);
   void setCull(CullMode cull);
   CullMode getCull() const;
+  //! the winding of the triangles seen from the front; counter-clockwise by default
+  void setFrontFace(FrontFace face);
+  FrontFace getFrontFace() const;
 
   // --- drawing, inside a pass ---
 

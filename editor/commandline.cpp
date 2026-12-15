@@ -10,13 +10,18 @@
 // --max-array <n> (before --dump): arrays are cut after n elements
 //   (default 64; 0 writes them whole)
 // --import <project folder or zip> <output folder> [--mapping <file>]
-//     [--max-texture <n>] [--mesh-descriptions]
+//     [--max-texture <n>] [--mesh-descriptions] [--asset-folder <path>]
+//     [--light-scale <x>]
 //   imports an Unreal project's static meshes with their materials and
-//   textures as glTF models and PNG textures into the output folder, and
-//   prints what was approximated or left out (Unreal::importProject);
-//   --mapping names a JSON file that maps master materials and materials,
-//   --max-texture halves textures larger than n, --mesh-descriptions reads
-//   every mesh from its package (not from its FBX file)
+//   textures as glTF models and PNG textures, and its levels as CGE levels,
+//   into the output folder, and prints what was approximated or left out
+//   (Unreal::importProject); --mapping names a JSON file that maps master
+//   materials and materials, --max-texture halves textures larger than n,
+//   --mesh-descriptions reads every mesh from its package (not from its FBX
+//   file), --asset-folder is the output folder as the game's assets name it
+//   (the levels name their models and textures by it; the output folder as
+//   given by default), --light-scale the engine's brightness of a lux
+//   (0.1 by default)
 
 #include "commandline.h"
 
@@ -134,7 +139,7 @@ bool readText(const std::string& path, std::string& text){
 
 int importProject(int argc, char** argv, int at){
   if (at + 2 >= argc){
-    fprintf(stderr, "usage: CGEditor --import <project folder or zip> <output folder> [--mapping <file>] [--max-texture <n>] [--mesh-descriptions]\n");
+    fprintf(stderr, "usage: CGEditor --import <project folder or zip> <output folder> [--mapping <file>] [--max-texture <n>] [--mesh-descriptions] [--asset-folder <path>] [--light-scale <x>]\n");
     return 2;
   }
   std::string source = argv[at+1];
@@ -159,6 +164,14 @@ int importProject(int argc, char** argv, int at){
     }
     else if (strcmp(argv[i], "--mesh-descriptions") == 0)
       options.meshDescriptionsOnly = true;
+    else if (strcmp(argv[i], "--asset-folder") == 0 && i + 1 < argc){
+      options.assetFolder = argv[i+1];
+      ++i;
+    }
+    else if (strcmp(argv[i], "--light-scale") == 0 && i + 1 < argc){
+      options.lightScale = strtod(argv[i+1], nullptr);
+      ++i;
+    }
     else{
       fprintf(stderr, "unknown option %s\n", argv[i]);
       return 2;
@@ -174,8 +187,8 @@ int importProject(int argc, char** argv, int at){
     printf("%s\n", line.c_str());
   for (const std::string& line : report.errors)
     printf("not imported: %s\n", line.c_str());
-  printf("%d models, %d materials, %d textures written; %zu notes, %zu not imported\n",
-    report.models, report.materials, report.textures, report.notes.size(), report.errors.size());
+  printf("%d models, %d materials, %d textures, %d levels written; %zu notes, %zu not imported\n",
+    report.models, report.materials, report.textures, report.levels, report.notes.size(), report.errors.size());
   return report.errors.empty() ? 0 : 1;
 }
 

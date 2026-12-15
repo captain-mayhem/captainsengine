@@ -1935,7 +1935,7 @@ def ue_import_project():
     root = os.path.join(HERE, "unreal_import")
     if os.path.isdir(root):
         shutil.rmtree(root)
-    for folder in ("Textures", "Materials", "Meshes"):
+    for folder in ("Textures", "Materials", "Meshes", "Maps"):
         os.makedirs(os.path.join(root, "Content", folder))
     write("unreal_import/Test.uproject", b'{ "EngineAssociation": "4.22" }\n')
 
@@ -2012,9 +2012,128 @@ def ue_import_project():
     write("unreal_import/Content/Meshes/SM_Broken.uasset", ue_static_mesh(
         "SM_Broken", [("Only", mat("MI_Wall"), "MaterialInstanceConstant")], triangle[:len(triangle) - 9]))
 
+    write("unreal_import/Content/Maps/L_Test.umap", ue_level())
+
     write("unreal_import/mapping.json", json_bytes({
         "masters": {"M_Master": {"variants": [{"when": {"Color Overlay": True}, "tint": "Color"}]}},
         "materials": {"/Game/Materials/M_Leaf": {"alphaCutoff": 0.25}}}))
+
+
+def ue_level():
+    """A level (Content/Maps/L_Test.umap) of the import project, for the level import.
+    Unreal's units: centimetres, x forward, y right, z up. The actors, in this order:
+    Panel (SM_Panel at (100, 200, 50), turned 90 degrees (yaw), scaled (1, 2, 1), in
+    the folder Props/Small; MI_Wall in place of its slot 0, its own M_Leaf again in
+    slot 1); Lamp (SM_Quads attached to Panel's component, 100 above it, in the folder
+    Elsewhere); Mirror (SM_Quads scaled (-1, 1, 1)); Sheet (Unreal's basic Plane, its
+    material MI_Wall); Floor (a mesh of the engine's map templates); Bulb (a point
+    light: 20 candelas, radius 500, orange, movable, no shadows, at (0, 0, 300)); Spot
+    (a spot light of 6250 unitless pointing down, a cone of 30 degrees); Window (a
+    rect light of 5 candelas, barn doors at 45 degrees, 100 x 50); Sun (a directional
+    light, its default intensity, LightColor (255, 128, 0), pitch -45); Sky (a sky
+    light, intensity 2); Shot (a cine camera in the folder Cameras: the actor's scene
+    component at (-500, 0, 170), the camera attached to it, 90 degrees across at an
+    aspect of 2); Other (a camera, 60 degrees across); the foliage (two instances of
+    SM_Panel, at (100, 0, 0) and (0, 100, 0), in the component's own data); Start (a
+    PlayerStart); Dirt (a DecalActor, left out)."""
+    pkg = UPackage()
+    cls = ue_engine_imports(pkg)
+    names = ["World", "Level", "StaticMeshActor", "StaticMeshComponent", "PointLight", "PointLightComponent",
+             "SpotLight", "SpotLightComponent", "RectLight", "RectLightComponent", "DirectionalLight",
+             "DirectionalLightComponent", "SkyLight", "SkyLightComponent", "CineCameraActor", "CineCameraComponent",
+             "SceneComponent", "CameraActor", "CameraComponent", "InstancedFoliageActor",
+             "FoliageInstancedStaticMeshComponent", "PlayerStart", "CapsuleComponent", "DecalActor", "DecalComponent"]
+    c = {n: cls(n) for n in names}
+    panel = ue_asset_import(pkg, "/Game/Meshes/SM_Panel", "StaticMesh")
+    quads = ue_asset_import(pkg, "/Game/Meshes/SM_Quads", "StaticMesh")
+    plane = ue_asset_import(pkg, "/Engine/BasicShapes/Plane", "StaticMesh")
+    floor = ue_asset_import(pkg, "/Engine/MapTemplates/SM_Template_Map_Floor", "StaticMesh")
+    wall = ue_asset_import(pkg, "/Game/Materials/MI_Wall", "MaterialInstanceConstant")
+    leaf = ue_asset_import(pkg, "/Game/Materials/M_Leaf", "Material")
+    vec = lambda p, name, x, y, z: p.p_struct(name, "Vector", ue_vector(x, y, z))
+    rot = lambda p, name, pitch, yaw, roll: p.p_struct(name, "Rotator", struct.pack("<fff", pitch, yaw, roll))
+    color = lambda p, name, r, g, b: p.p_struct(name, "Color", bytes([b, g, r, 255]))
+    exports = {}
+
+    def export(kind, outer, name, body, native=b""):
+        index = pkg.add_export(c[kind], outer, name, lambda p, offset: body(p) + p.none() + struct.pack("<i", 0) + native)
+        exports[name] = index
+        return index
+
+    world = export("World", 0, "L_Test", lambda p: b"")
+    level = export("Level", world, "PersistentLevel", lambda p: b"")
+
+    def actor(kind, name, label, components, folder=None, root=None):
+        """components: (kind, name, body); the actor's member for each is named by the first's kind"""
+        index = len(pkg.exports) + 1
+        refs = {}
+        def body(p):
+            b = b""
+            for kind_, cname, _ in components:
+                member = {"StaticMeshComponent": "StaticMeshComponent", "PointLightComponent": "LightComponent",
+                          "SpotLightComponent": "LightComponent", "RectLightComponent": "LightComponent",
+                          "DirectionalLightComponent": "LightComponent", "SkyLightComponent": "LightComponent",
+                          "CineCameraComponent": "CameraComponent", "CameraComponent": "CameraComponent"}.get(kind_)
+                if member:
+                    b += p.p_object(member, refs[cname])
+            b += p.p_object("RootComponent", refs[root or components[0][1]])
+            b += p.p_str("ActorLabel", label)
+            if folder:
+                b += p.p_name("FolderPath", folder)
+            return b
+        export(kind, level, name, body)
+        for kind_, cname, cbody in components:
+            native = b""
+            if isinstance(cbody, tuple):
+                cbody, native = cbody
+            refs[cname] = export(kind_, index, cname, cbody, native)
+        return refs
+
+    panel_refs = actor("StaticMeshActor", "StaticMeshActor_0", "Panel", [("StaticMeshComponent", "PanelMesh", lambda p:
+        p.p_object("StaticMesh", panel) + p.p_array("OverrideMaterials", "ObjectProperty", 2, struct.pack("<ii", wall, leaf))
+        + vec(p, "RelativeLocation", 100, 200, 50) + rot(p, "RelativeRotation", 0, 90, 0) + vec(p, "RelativeScale3D", 1, 2, 1))],
+        folder="Props/Small")
+    actor("StaticMeshActor", "StaticMeshActor_1", "Lamp", [("StaticMeshComponent", "LampMesh", lambda p:
+        p.p_object("StaticMesh", quads) + vec(p, "RelativeLocation", 0, 0, 100) + p.p_object("AttachParent", panel_refs["PanelMesh"]))],
+        folder="Elsewhere")
+    actor("StaticMeshActor", "StaticMeshActor_2", "Mirror", [("StaticMeshComponent", "MirrorMesh", lambda p:
+        p.p_object("StaticMesh", quads) + vec(p, "RelativeLocation", 0, -300, 0) + vec(p, "RelativeScale3D", -1, 1, 1))])
+    actor("StaticMeshActor", "StaticMeshActor_3", "Sheet", [("StaticMeshComponent", "SheetMesh", lambda p:
+        p.p_object("StaticMesh", plane) + p.p_array("OverrideMaterials", "ObjectProperty", 1, struct.pack("<i", wall)))])
+    actor("StaticMeshActor", "StaticMeshActor_4", "Floor", [("StaticMeshComponent", "FloorMesh", lambda p:
+        p.p_object("StaticMesh", floor))])
+    actor("PointLight", "PointLight_0", "Bulb", [("PointLightComponent", "BulbLight", lambda p:
+        p.p_enum("IntensityUnits", "ELightUnits", "ELightUnits::Candelas") + p.p_float("Intensity", 20)
+        + p.p_float("AttenuationRadius", 500) + color(p, "LightColor", 255, 128, 0) + p.p_bool("CastShadows", False)
+        + p.p_enum("Mobility", "EComponentMobility", "EComponentMobility::Movable") + vec(p, "RelativeLocation", 0, 0, 300))])
+    actor("SpotLight", "SpotLight_0", "Spot", [("SpotLightComponent", "SpotLight", lambda p:
+        p.p_float("Intensity", 6250) + p.p_float("OuterConeAngle", 30) + vec(p, "RelativeLocation", 0, 0, 400)
+        + rot(p, "RelativeRotation", -90, 0, 0))])
+    actor("RectLight", "RectLight_0", "Window", [("RectLightComponent", "WindowLight", lambda p:
+        p.p_enum("IntensityUnits", "ELightUnits", "ELightUnits::Candelas") + p.p_float("Intensity", 5)
+        + p.p_float("BarnDoorAngle", 45) + p.p_float("SourceWidth", 100) + p.p_float("SourceHeight", 50))])
+    actor("DirectionalLight", "DirectionalLight_0", "Sun", [("DirectionalLightComponent", "SunLight", lambda p:
+        color(p, "LightColor", 255, 128, 0) + rot(p, "RelativeRotation", -45, 0, 0) + vec(p, "RelativeScale3D", 5, 5, 5))])
+    actor("SkyLight", "SkyLight_0", "Sky", [("SkyLightComponent", "SkyLight", lambda p:
+        p.p_float("Intensity", 2) + p.p_enum("Mobility", "EComponentMobility", "EComponentMobility::Static"))])
+    shot = {}
+    def shot_camera(p):
+        return (p.p_float("CurrentHorizontalFOV", 90) + p.p_float("AspectRatio", 2)
+                + p.p_object("AttachParent", shot["ShotRoot"]))
+    shot.update(actor("CineCameraActor", "CineCameraActor_0", "Shot", [("SceneComponent", "ShotRoot", lambda p:
+        vec(p, "RelativeLocation", -500, 0, 170)), ("CineCameraComponent", "ShotCamera", shot_camera)], folder="Cameras"))
+    actor("CameraActor", "CameraActor_0", "Other", [("CameraComponent", "OtherCamera", lambda p:
+        p.p_float("FieldOfView", 60) + vec(p, "RelativeLocation", 0, 500, 100))])
+    # the instances: before them other data of the class, then the element size, the count and the matrices
+    matrices = b"".join(struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1) for x, y in ((100, 0), (0, 100)))
+    foliage_native = struct.pack("<i", 2) + b"\x07" * 13 + struct.pack("<ii", 64, 2) + matrices + struct.pack("<i", 0) * 3
+    actor("InstancedFoliageActor", "InstancedFoliageActor_0", "Foliage", [("SceneComponent", "FoliageRoot", lambda p: b""),
+        ("FoliageInstancedStaticMeshComponent", "FoliageOfPanel", (lambda p: p.p_object("StaticMesh", panel)
+         + p.p_int("NumBuiltInstances", 2) + p.p_object("AttachParent", exports["FoliageRoot"]), foliage_native))])
+    actor("PlayerStart", "PlayerStart_0", "Start", [("CapsuleComponent", "StartCapsule", lambda p:
+        vec(p, "RelativeLocation", 0, 0, 90))])
+    actor("DecalActor", "DecalActor_0", "Dirt", [("DecalComponent", "DirtDecal", lambda p: b"")])
+    return pkg.bytes()
 
 
 def json_bytes(doc):

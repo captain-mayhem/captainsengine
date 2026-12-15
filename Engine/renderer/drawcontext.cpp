@@ -34,11 +34,12 @@ struct PipelineKey{
   CompareFunc depthCompare;
   bool colorWrite;
   CullMode cull;
+  FrontFace frontFace;
 
   bool operator<(const PipelineKey& other) const{
-    return std::tie(shader, layout, primitive, blend, depthTest, depthWrite, depthCompare, colorWrite, cull) <
+    return std::tie(shader, layout, primitive, blend, depthTest, depthWrite, depthCompare, colorWrite, cull, frontFace) <
       std::tie(other.shader, other.layout, other.primitive, other.blend, other.depthTest, other.depthWrite,
-        other.depthCompare, other.colorWrite, other.cull);
+        other.depthCompare, other.colorWrite, other.cull, other.frontFace);
   }
 };
 
@@ -143,6 +144,7 @@ struct DrawContext::Impl{
   CompareFunc depthCompare = CompareFunc::LessEqual;
   bool colorWrite = true;
   CullMode cull = CullMode::Off;
+  FrontFace frontFace = FrontFace::CounterClockwise;
 
   std::unique_ptr<Shader> builtins[BUILTIN_COUNT];
   std::map<PipelineKey, std::unique_ptr<Pipeline>> pipelines;
@@ -350,6 +352,14 @@ CullMode DrawContext::getCull() const{
   return impl_->cull;
 }
 
+void DrawContext::setFrontFace(FrontFace face){
+  impl_->frontFace = face;
+}
+
+FrontFace DrawContext::getFrontFace() const{
+  return impl_->frontFace;
+}
+
 Shader* DrawContext::getShader(BuiltinShader shader){
   //the replacements of the skinned variants, or else of the unskinned ones
   if (impl_->litShader){
@@ -379,7 +389,7 @@ Pipeline* DrawContext::getPipeline(Shader* shader, const VertexLayout& layout, P
   if (!shader)
     return nullptr;
   Impl& d = *impl_;
-  PipelineKey key{shader, layoutKey(layout), primitive, d.blend, d.depthTest, d.depthWrite, d.depthCompare, d.colorWrite, d.cull};
+  PipelineKey key{shader, layoutKey(layout), primitive, d.blend, d.depthTest, d.depthWrite, d.depthCompare, d.colorWrite, d.cull, d.frontFace};
   auto iter = d.pipelines.find(key);
   if (iter != d.pipelines.end())
     return iter->second.get();
@@ -417,6 +427,7 @@ Pipeline* DrawContext::getPipeline(Shader* shader, const VertexLayout& layout, P
   desc.depth.write = d.depthWrite;
   desc.depth.compare = d.depthCompare;
   desc.raster.cull = d.cull;
+  desc.raster.frontFace = d.frontFace;
   desc.name = "DrawContext " + shader->getName();
   std::unique_ptr<Pipeline> pipeline = d.device.createPipeline(desc);
   //a failed pipeline is cached too, so the error is reported once

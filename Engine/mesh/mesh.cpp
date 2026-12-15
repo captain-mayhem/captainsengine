@@ -19,6 +19,7 @@
 #include "skin.h"
 #include "../renderer/renderdevice.h"
 #include "../renderer/textureloader.h"
+#include "../math/matrixstack.h"
 #include "../math/ray.h"
 #include "../system/file.h"
 
@@ -591,6 +592,12 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part, const std::vector<Material
   Gfx::Texture* texture = ctx.getTexture();
   Gfx::Sampler* sampler = ctx.getSampler();
   Gfx::CullMode cull = ctx.getCull();
+  //a mirroring model matrix turns the triangles round: their front is the clockwise side
+  Gfx::FrontFace frontFace = ctx.getFrontFace();
+  const Matrix& m = ctx.model().top();
+  float det = m.at(0)*(m.at(5)*m.at(10)-m.at(9)*m.at(6)) - m.at(4)*(m.at(1)*m.at(10)-m.at(9)*m.at(2)) + m.at(8)*(m.at(1)*m.at(6)-m.at(5)*m.at(2));
+  if (det < 0)
+    ctx.setFrontFace(frontFace == Gfx::FrontFace::Clockwise ? Gfx::FrontFace::CounterClockwise : Gfx::FrontFace::Clockwise);
   //without joint matrices, a skinned mesh is drawn in its bind pose
   bool skinned = !mJoints.empty() && ctx.getNumJoints() > 0;
   Gfx::RenderDevice& device = ctx.getDevice();
@@ -645,6 +652,7 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part, const std::vector<Material
   ctx.setTexture(texture, sampler);
   ctx.setMaterialTextures(nullptr, nullptr, nullptr, nullptr);
   ctx.setCull(cull);
+  ctx.setFrontFace(frontFace);
 }
 
 //! intersects a ray and a triangle

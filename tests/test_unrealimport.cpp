@@ -4,8 +4,10 @@
 // description, converted to the engine's axes and metres), the material
 // slots, the materials (the parameters along an instance chain, the
 // mapping), the textures (channels, normal maps, 16 bits, the size cap,
-// alpha from another texture), the report; and readMeshDescription on good
-// and damaged data. CGE_UNREAL_SAMPLES (a project folder or zip) imports a
+// alpha from another texture), the report, the level (L_Test.umap: actors,
+// folders, attachments, materials put in place of a mesh's, Unreal's basic
+// shapes, lights, cameras, foliage, read back by Level); and
+// readMeshDescription on good and damaged data. CGE_UNREAL_SAMPLES (a project folder or zip) imports a
 // real project both ways and compares the geometry.
 
 #include <algorithm>
@@ -31,7 +33,12 @@
 #include <mesh/mesh.h>
 #include <mesh/model.h>
 #include <mesh/modelfile.h>
+#include <math/vector.h>
+#include <mesh/animation.h>
+#include <renderer/level.h>
+#include <renderer/light.h>
 #include <renderer/material.h>
+#include <renderer/scenenode.h>
 
 #include "testenv.h"
 
@@ -286,7 +293,8 @@ TEST(UnrealImport, ModelsTexturesAndTheReport){
   ImportOptions options;
   ImportReport report;
   fs::path dir = imported("plain", options, report);
-  EXPECT_EQ(report.models, 3);
+  // the three meshes and Unreal's basic plane, which the level uses
+  EXPECT_EQ(report.models, 4);
   EXPECT_EQ(report.materials, 3);
   EXPECT_EQ(report.textures, 5);
   ASSERT_EQ(report.errors.size(), 1u);
@@ -488,9 +496,187 @@ TEST(UnrealImport, TheMappingAndTheTextureCap){
   EXPECT_EQ(base->getWidth(), 4);
 }
 
+//! the first node of that name in a level's JSON, depth first; nullptr if there is none
+const JsonValue* nodeNamed(const JsonValue& nodes, const std::string& name){
+  for (const JsonValue& node : nodes.getElements()){
+    if (node["name"].getString() == name)
+      return &node;
+    if (const JsonValue* found = nodeNamed(node["children"], name))
+      return found;
+  }
+  return nullptr;
+}
+
+std::vector<float> numbers(const JsonValue& array){
+  std::vector<float> out;
+  for (const JsonValue& v : array.getElements())
+    out.push_back(v.getFloat());
+  return out;
+}
+
+void expectNumbers(const JsonValue& array, const std::vector<float>& expected, const std::string& what){
+  std::vector<float> got = numbers(array);
+  ASSERT_EQ(got.size(), expected.size()) << what;
+  for (size_t i = 0; i < got.size(); ++i)
+    EXPECT_NEAR(got[i], expected[i], 1e-5f) << what << " [" << i << "]";
+}
+
+//! where a level node's -z axis points in the level (lights shine and cameras look along it)
+Vec3f forwardOf(const SceneNode* node){
+  Matrix m = node->getWorldTrafo();
+  Vec3f a = m * Vec3f(0, 0, 0);
+  Vec3f b = m * Vec3f(0, 0, -1);
+  return b - a;
+}
+
+void expectNear(const Vec3f& got, const Vec3f& expected, const std::string& what){
+  EXPECT_NEAR(got.x, expected.x, 1e-4f) << what;
+  EXPECT_NEAR(got.y, expected.y, 1e-4f) << what;
+  EXPECT_NEAR(got.z, expected.z, 1e-4f) << what;
+}
+
+TEST(UnrealImport, LevelsBecomeCgeLevels){
+  fs::path dir = freshDir("level");
+  ImportOptions options;
+  // the models and textures by their paths in the file system, so Level loads them
+  options.assetFolder = utf8(dir);
+  ImportReport report;
+  std::string error;
+  ASSERT_TRUE(importProject(project(), utf8(dir), options, report, error)) << error;
+  EXPECT_EQ(report.levels, 1);
+  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: copies mirrored by a negative scale: 1"));
+  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: rect lights made spot lights: 1"));
+  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: its mesh /Engine/MapTemplates/SM_Template_Map_Floor is left out: it is outside the project's content"));
+  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: left out: DecalActor (1), copies of meshes that aren't imported (1)"));
+  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: the sky light Sky is a plain node"));
+  EXPECT_TRUE(has(report.notes, "/Engine/BasicShapes/Plane: Unreal's basic shape, made by the importer"));
+  EXPECT_TRUE(fs::exists(dir/"Engine/BasicShapes/Plane.gltf"));
+
+  std::ifstream in(dir/"Maps/L_Test.json", std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  JsonValue json;
+  ASSERT_TRUE(JsonValue::parse(text, json));
+  EXPECT_EQ(json["format"].getString(), "CGE level");
+  const JsonValue& nodes = json["nodes"];
+  // the top: the folders and the actors in the level's order; Floor (its mesh isn't
+  // imported), Dirt (a decal) left out, Lamp below the actor it is attached to
+  std::vector<std::string> top;
+  for (const JsonValue& node : nodes.getElements())
+    top.push_back(node["name"].getString());
+  EXPECT_EQ(top, (std::vector<std::string>{"Props", "Mirror", "Sheet", "Bulb", "Spot", "Window", "Sun", "Sky", "Cameras", "Other", "Foliage", "Start"}));
+  std::string root = utf8(dir) + "/";
+
+  // a copy: (100, 200, 50) cm is (1, 0.5, 2) m, a turn of 90 degrees about Unreal's z (from
+  // x to y) one of -90 about y, Unreal's (1, 2, 1) scale (1, 1, 2)
+  const JsonValue& smallFolder = nodes[0]["children"][0];
+  EXPECT_EQ(smallFolder["name"].getString(), "Small");
+  const JsonValue& panel = smallFolder["children"][0];
+  EXPECT_EQ(panel["name"].getString(), "Panel");
+  EXPECT_EQ(panel["type"].getString(), "model");
+  EXPECT_EQ(panel["model"].getString(), root + "Meshes/SM_Panel.gltf");
+  expectNumbers(panel["translation"], {1, 0.5f, 2}, "Panel");
+  expectNumbers(panel["rotation"], {0, -0.707107f, 0, 0.707107f}, "Panel");
+  expectNumbers(panel["scale"], {1, 1, 2}, "Panel");
+  // MI_Wall in its slot 0; its own M_Leaf in slot 1 isn't a change
+  ASSERT_EQ(panel["materials"].size(), 1u);
+  EXPECT_EQ(panel["materials"][0]["slot"].getInt(), 0);
+  EXPECT_EQ(panel["materials"][0]["material"].getString(), "MI_Wall");
+  // attached 100 cm above Panel's component: 1 m along Panel's y
+  const JsonValue& lamp = panel["children"][0];
+  EXPECT_EQ(lamp["name"].getString(), "Lamp");
+  expectNumbers(lamp["translation"], {0, 1, 0}, "Lamp");
+  expectNumbers(nodeNamed(nodes, "Mirror")->operator[]("scale"), {-1, 1, 1}, "Mirror");
+  const JsonValue* sheet = nodeNamed(nodes, "Sheet");
+  EXPECT_EQ((*sheet)["model"].getString(), root + "Engine/BasicShapes/Plane.gltf");
+  EXPECT_EQ((*sheet)["materials"][0]["material"].getString(), "MI_Wall");
+
+  // the level's material, MI_Wall as the meshes have it
+  ASSERT_EQ(json["materials"].size(), 1u);
+  const JsonValue& wall = json["materials"][0];
+  EXPECT_EQ(wall["name"].getString(), "MI_Wall");
+  EXPECT_EQ(wall["shading"].getString(), "metallicRoughness");
+  EXPECT_EQ(wall["textures"]["baseColor"].getString(), root + "Textures/T_Wall_B.png");
+  EXPECT_EQ(wall["textures"]["normal"].getString(), root + "Textures/T_Wall_N.png");
+
+  // lights: 20 candelas at 0.1 per lux reach 2: a falloff of 1/(1 + 0.5 d^2); orange
+  const JsonValue& bulb = *nodeNamed(nodes, "Bulb");
+  EXPECT_EQ(bulb["light"]["type"].getString(), "point");
+  expectNumbers(bulb["light"]["color"], {1, 0.501961f, 0}, "Bulb");
+  EXPECT_NEAR(bulb["light"]["attenuation"].getFloat(), 0.5f, 1e-6f);
+  expectNumbers(bulb["translation"], {0, 3, 0}, "Bulb");
+  EXPECT_EQ(bulb["properties"]["intensity"].getString(), "20");
+  EXPECT_EQ(bulb["properties"]["radius"].getString(), "5");
+  EXPECT_EQ(bulb["properties"]["mobility"].getString(), "movable");
+  EXPECT_EQ(bulb["properties"]["castShadows"].getString(), "false");
+  // 6250 unitless are 10 candelas; Unreal's defaults: stationary, casting shadows
+  const JsonValue& spot = *nodeNamed(nodes, "Spot");
+  EXPECT_EQ(spot["light"]["type"].getString(), "spot");
+  EXPECT_NEAR(spot["light"]["attenuation"].getFloat(), 1.0f, 1e-6f);
+  EXPECT_NEAR(spot["light"]["cutoff"].getFloat(), 30.0f, 1e-6f);
+  EXPECT_EQ(spot["properties"]["intensity"].getString(), "10");
+  EXPECT_EQ(spot["properties"]["mobility"].getString(), "stationary");
+  EXPECT_EQ(spot["properties"]["castShadows"].getString(), "true");
+  const JsonValue& window = *nodeNamed(nodes, "Window");
+  EXPECT_EQ(window["light"]["type"].getString(), "spot");
+  EXPECT_NEAR(window["light"]["cutoff"].getFloat(), 45.0f, 1e-6f);
+  EXPECT_NEAR(window["light"]["attenuation"].getFloat(), 2.0f, 1e-6f);
+  EXPECT_EQ(window["properties"]["sourceWidth"].getString(), "1");
+  EXPECT_EQ(window["properties"]["sourceHeight"].getString(), "0.5");
+  // the sun: Unreal's default 10 lux at 0.1 per lux, its colour; its scale left out
+  const JsonValue& sun = *nodeNamed(nodes, "Sun");
+  EXPECT_EQ(sun["light"]["type"].getString(), "directional");
+  expectNumbers(sun["light"]["color"], {1, 0.501961f, 0}, "Sun");
+  expectNumbers(sun["scale"], {1, 1, 1}, "Sun");
+  const JsonValue& sky = *nodeNamed(nodes, "Sky");
+  EXPECT_EQ(sky["type"].getString(), "empty");
+  EXPECT_EQ(sky["properties"]["light"].getString(), "sky");
+  EXPECT_EQ(sky["properties"]["intensity"].getString(), "2");
+  EXPECT_EQ(sky["properties"]["mobility"].getString(), "static");
+
+  // cameras: 90 degrees across at an aspect of 2 are 2 atan(1/2) up; the first the start camera
+  const JsonValue& shot = *nodeNamed(nodes, "Shot");
+  EXPECT_EQ(shot["type"].getString(), "camera");
+  EXPECT_NEAR(shot["camera"]["fov"].getFloat(), 53.1301f, 1e-3f);
+  EXPECT_TRUE(shot["camera"]["start"].getBool());
+  expectNumbers(shot["translation"], {-5, 1.7f, 0}, "Shot");
+  const JsonValue& other = *nodeNamed(nodes, "Other");
+  EXPECT_NEAR(other["camera"]["fov"].getFloat(), 35.9834f, 1e-3f);
+  EXPECT_FALSE(other["camera"].has("start"));
+
+  // the foliage's instances below a node of their mesh
+  const JsonValue& foliage = *nodeNamed(nodes, "Foliage");
+  ASSERT_EQ(foliage["children"].size(), 1u);
+  const JsonValue& instances = foliage["children"][0];
+  EXPECT_EQ(instances["name"].getString(), "SM_Panel");
+  ASSERT_EQ(instances["children"].size(), 2u);
+  expectNumbers(instances["children"][0]["translation"], {1, 0, 0}, "instance 0");
+  expectNumbers(instances["children"][1]["translation"], {0, 0, 1}, "instance 1");
+  expectNumbers(nodeNamed(nodes, "Start")->operator[]("translation"), {0, 0.9f, 0}, "Start");
+
+  // Level reads it and writes it as it is
+  Level level;
+  ASSERT_TRUE(level.load(utf8(dir/"Maps/L_Test.json"), &error)) << error;
+  EXPECT_TRUE(level.getWarnings().empty()) << level.getWarnings()[0];
+  EXPECT_EQ(level.toJson().write(2), text);
+  EXPECT_EQ(level.getModelFile(level.findNode("Panel"))->getMaterials().size(), 2u);
+  EXPECT_EQ(level.getMaterial(level.findNode("Panel"), 0)->getName(), "MI_Wall");
+  EXPECT_EQ(level.getMaterial(level.findNode("Panel"), 1)->getName(), "M_Leaf");
+  EXPECT_NE(level.getMaterial(level.findNode("Sheet"), 0)->getDiffuseTexture(), nullptr);
+  // where the lights shine and the cameras look: Unreal's x is the engine's x, its z the engine's y
+  expectNear(forwardOf(level.findNode("Spot")), Vec3f(0, -1, 0), "Spot, pitched down");
+  expectNear(forwardOf(level.findNode("Sun")), Vec3f(0.707107f, -0.707107f, 0), "Sun, 45 degrees down");
+  expectNear(forwardOf(level.findNode("Shot")), Vec3f(1, 0, 0), "Shot, along x");
+  expectNear(forwardOf(level.findNode("Window")), Vec3f(1, 0, 0), "Window, along x");
+  Light* spotLight = level.getInfo(level.findNode("Spot"))->light;
+  expectNear(spotLight->getDirection(), Vec3f(0, -1, 0), "the spot light's direction");
+  EXPECT_EQ(level.getStartCamera(), level.findNode("Shot"));
+}
+
 TEST(UnrealImport, TheSameProjectGivesTheSameFiles){
   ImportOptions options;
   options.threads = 1;
+  // the levels name the models by this folder, not by the target
+  options.assetFolder = "imported";
   ImportReport ra, rb;
   fs::path a = imported("same_a", options, ra);
   options.threads = 4;
@@ -508,7 +694,8 @@ TEST(UnrealImport, TheSameProjectGivesTheSameFiles){
     std::string db((std::istreambuf_iterator<char>(fb)), std::istreambuf_iterator<char>());
     EXPECT_TRUE(da == db) << utf8(entry.path());
   }
-  EXPECT_EQ(files, 3u * 2 + 5);
+  // the models (with Unreal's plane) with their .bin, the textures, the level
+  EXPECT_EQ(files, 4u * 2 + 5 + 1);
 }
 
 TEST(UnrealImport, WhatCantBeImportedIsSaid){
