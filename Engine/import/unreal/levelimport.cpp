@@ -566,6 +566,8 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
       desc.set("color", vec3(srgbOf(color[0]), srgbOf(color[1]), srgbOf(color[2])));
       desc.set("attenuation", tidy(1 / reach));
     }
+    // where it ends, with Unreal's window on the falloff
+    desc.set("radius", tidy(c["AttenuationRadius"].getFloat(1000) * 0.01));
     if (spot)
       desc.set("cutoff", tidy(c["OuterConeAngle"].getFloat(44)));
     else if (rect){
@@ -575,7 +577,6 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
       ++rectLights_;
     }
     properties.set("intensity", numberText(candelas));
-    properties.set("radius", numberText(c["AttenuationRadius"].getFloat(1000) * 0.01));
     if (rect){
       properties.set("sourceWidth", numberText(c["SourceWidth"].getFloat(64) * 0.01));
       properties.set("sourceHeight", numberText(c["SourceHeight"].getFloat(64) * 0.01));

@@ -40,6 +40,17 @@ void Script::initEnv(){
   lua_pop(L, 1);
   luaL_requiref(L, "math", luaopen_math, 1);
   lua_pop(L, 1);
+  //engine.ini can choose settings by platform
+#if defined(__EMSCRIPTEN__)
+  lua_pushstring(L, "web");
+#elif defined(ANDROID)
+  lua_pushstring(L, "android");
+#elif defined(WIN32)
+  lua_pushstring(L, "windows");
+#else
+  lua_pushstring(L, "linux");
+#endif
+  lua_setglobal(L, "platform");
 
   //engine.ini is an asset (in the APK on Android)
   std::string ini;
@@ -61,14 +72,20 @@ void Script::initEnv(){
   }
 }
 
-int Script::getNumberSetting(const string& name){
+int Script::getNumberSetting(const string& name, bool* exists){
   TR_USE(CGE_Script);
   lua_getglobal(L, name.c_str());
   if (!lua_isnumber(L,-1)){
-    TR_WARN("Lua_Error: %s is no number.", name.c_str());
+    //a caller that asks whether it exists has a default for a missing setting
+    if (!exists || !lua_isnil(L,-1))
+      TR_WARN("Lua_Error: %s is no number.", name.c_str());
+    if (exists)
+      *exists = false;
     lua_pop(L, 1);
     return 0;
   }
+  if (exists)
+    *exists = true;
   int ret = (int)lua_tonumber(L,-1);
   lua_pop(L, 1);
   return ret;

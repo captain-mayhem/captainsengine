@@ -7,6 +7,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+#include <thread>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -14,6 +20,7 @@
 
 #include "system/engine.h"
 #include "system/file.h"
+#include "import/importer.h"
 #include "mesh/animation.h"
 #include "mesh/mesh.h"
 #include "mesh/model.h"
@@ -78,6 +85,9 @@ enum class FileAction{
   OpenLevel,
   SaveLevel,
   AddModelFile,
+  //the import's project (a folder or a file) and its mapping file
+  ImportSource,
+  ImportMapping,
 };
 
 //! what waits for the user to throw away the level's changes
@@ -210,6 +220,60 @@ bool beginDialog(const char* title, float width, float height){
   return visible;
 }
 
+// --- the import's state (the window is further down) ---
+
+//! what a scan or an import in the background gives
+struct ImportResult{
+  bool ok = false;
+  string error;
+  CGE::ImportContents contents;
+  CGE::ImportReport report;
+};
+
+//! the import window: the project, what it holds, the options, the job in the background and its result
+struct ImportState{
+  bool show = false;
+  //the project (a folder or a file) and the importer that takes it (nullptr: none)
+  string source;
+  //the project as typed
+  string sourceText;
+  CGE::Importer* importer = nullptr;
+  //what the last scan found, and whether it was of this source
+  bool scanned = false;
+  string scanError;
+  CGE::ImportContents contents;
+  //the models and levels chosen, by name
+  std::set<string> chosen;
+  string filter;
+  //the options: the target below the working directory (the assets), the texture cap, the mapping file
+  string target;
+  int maxTexture = 0;
+  string mapping;
+  //the scan or import running in the background
+  enum class Job{None, Scan, Import};
+  Job job = Job::None;
+  std::thread worker;
+  std::atomic<bool> running{false};
+  std::unique_ptr<CGE::ImportProgress> progress;
+  std::shared_ptr<ImportResult> result;
+  //the last import's result
+  bool imported = false;
+  string importError;
+  CGE::ImportReport report;
+  string reportTarget;
+};
+
+ImportState importState;
+
+//! a file the import takes as a project (zip archives, Unreal's .uproject)
+bool isImportFile(const string& file){
+  string ext = file.substr(file.find_last_of('.') == string::npos ? file.size() : file.find_last_of('.'));
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){return (char)tolower(c);});
+  return ext == ".zip" || ext == ".uproject";
+}
+
+void chooseImportSource(const string& source);
+
 // --- file dialog ---
 
 void listDirectory(){
@@ -221,8 +285,10 @@ void listDirectory(){
     bool fits = true;
     if (state.fileAction == FileAction::AddModelFile)
       fits = Graphic::isModelFile(file);
-    else if (state.fileAction == FileAction::OpenLevel || state.fileAction == FileAction::SaveLevel)
+    else if (state.fileAction == FileAction::OpenLevel || state.fileAction == FileAction::SaveLevel || state.fileAction == FileAction::ImportMapping)
       fits = Graphic::isLevelFile(file);
+    else if (state.fileAction == FileAction::ImportSource)
+      fits = isImportFile(file);
     if (fits)
       files.push_back(file);
   }
@@ -332,6 +398,12 @@ void acceptFile(){
     case FileAction::AddModelFile:
       gfx()->addModelFile(assetPathOf(relFile));
       break;
+    case FileAction::ImportSource:
+      chooseImportSource(absoluteDir()+SEPARATOR+state.filename);
+      break;
+    case FileAction::ImportMapping:
+      importState.mapping = absoluteDir()+SEPARATOR+state.filename;
+      break;
   }
   close();
 }
@@ -374,6 +446,16 @@ void fileDialog(){
     ImGui::SameLine();
     if (ImGui::Button("Abort", ImVec2(6*ImGui::GetFontSize(), 0)))
       close();
+    //a project is often a folder
+    if (state.fileAction == FileAction::ImportSource){
+      ImGui::SameLine();
+      if (ImGui::Button("This folder")){
+        chooseImportSource(absoluteDir());
+        close();
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Import the folder shown (a project's folder)");
+    }
     if (accept && state.filename[0] != '\0')
       acceptFile();
   }
@@ -1077,6 +1159,7 @@ void lightEditor(Light& light){
     changedLight.setColor(light.getColor());
     changedLight.setAttenuation(type == Light::Directional ? 0.0f : (light.getAttenuation() > 0 ? light.getAttenuation() : 0.05f));
     changedLight.setCutoff(light.getCutoff() < 180 ? light.getCutoff() : 30);
+    changedLight.setRadius(light.getRadius());
     light = changedLight;
     level().updateLights();
     changed();
@@ -1094,6 +1177,13 @@ void lightEditor(Light& light){
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("The light falls off as 1/(1+a*d*d) with the distance d");
+    float radius = light.getRadius();
+    if (ImGui::DragFloat("Radius", &radius, 0.05f, 0, 10000, radius > 0 ? "%.2f" : "none")){
+      light.setRadius(radius);
+      changed();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Where the light ends: its falloff goes to zero there (0: it reaches everywhere)");
   }
   if (light.getType() == Light::Spot){
     float cutoff = light.getCutoff();
@@ -1815,6 +1905,330 @@ void view(){
   }
 }
 
+// --- the import ---
+
+//! starts a scan or an import in the background; its result is taken in by finishImportJob
+void startImportJob(ImportState::Job job){
+  ImportState& imp = importState;
+  if (imp.running || !imp.importer)
+    return;
+  imp.job = job;
+  imp.progress.reset(new CGE::ImportProgress());
+  imp.result = std::make_shared<ImportResult>();
+  imp.running = true;
+  CGE::Importer* importer = imp.importer;
+  CGE::ImportProgress* progress = imp.progress.get();
+  std::shared_ptr<ImportResult> result = imp.result;
+  string source = imp.source;
+  if (job == ImportState::Job::Scan){
+    imp.worker = std::thread([importer, progress, result, source](){
+      result->ok = importer->scan(source, result->contents, result->error, progress);
+      importState.running = false;
+    });
+    return;
+  }
+  //the import: the levels name the models by the target as the assets do (relative to the working directory)
+  CGE::ImportOptions options;
+  options.maxTextureSize = imp.maxTexture;
+  options.assetFolder = assetPathOf(imp.target);
+  //all chosen is the same as no choice, which also imports what a scan doesn't list
+  if (imp.chosen.size() < imp.contents.models.size() + imp.contents.levels.size())
+    options.selection.assign(imp.chosen.begin(), imp.chosen.end());
+  string target = imp.target;
+  imp.reportTarget = assetPathOf(imp.target);
+  if (!imp.mapping.empty()){
+    std::ifstream in(imp.mapping, std::ios::binary);
+    string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    string error;
+    if (!in.good() && text.empty())
+      error = "can't read "+imp.mapping;
+    else if (!CGE::JsonValue::parse(text, options.mapping, &error))
+      error = imp.mapping+": "+error;
+    if (!error.empty()){
+      imp.running = false;
+      imp.job = ImportState::Job::None;
+      imp.imported = true;
+      imp.importError = error;
+      imp.report = CGE::ImportReport();
+      return;
+    }
+  }
+  imp.worker = std::thread([importer, progress, result, source, target, options](){
+    result->ok = importer->run(source, target, options, result->report, result->error, progress);
+    importState.running = false;
+  });
+}
+
+//! takes in the result of the job in the background once it is done
+void finishImportJob(){
+  ImportState& imp = importState;
+  if (imp.running || !imp.worker.joinable())
+    return;
+  imp.worker.join();
+  ImportResult& result = *imp.result;
+  if (imp.job == ImportState::Job::Scan){
+    imp.scanned = result.ok;
+    imp.scanError = result.ok ? string() : result.error;
+    imp.contents = result.contents;
+    imp.chosen.clear();
+    //everything chosen at first
+    imp.chosen.insert(imp.contents.models.begin(), imp.contents.models.end());
+    imp.chosen.insert(imp.contents.levels.begin(), imp.contents.levels.end());
+  }
+  else{
+    imp.imported = true;
+    imp.importError = result.ok ? string() : result.error;
+    imp.report = result.report;
+    //the new files in the assets
+    state.assetsListed = false;
+  }
+  imp.job = ImportState::Job::None;
+  imp.result.reset();
+}
+
+//! stops the job in the background and waits for it (when the editor ends)
+void stopImportJob(){
+  ImportState& imp = importState;
+  if (imp.progress)
+    imp.progress->cancel();
+  if (imp.worker.joinable())
+    imp.worker.join();
+  imp.running = false;
+}
+
+void chooseImportSource(const string& source){
+  ImportState& imp = importState;
+  if (imp.running)
+    return;
+  imp.source = source;
+  imp.sourceText = source;
+  imp.importer = CGE::findImporter(source);
+  imp.scanned = false;
+  imp.scanError.clear();
+  imp.contents = CGE::ImportContents();
+  imp.chosen.clear();
+  imp.imported = false;
+  //the target: imported/<the project's name>, below the working directory
+  string name = source;
+  while (!name.empty() && (name.back() == '/' || name.back() == '\\'))
+    name.pop_back();
+  name = name.substr(name.find_last_of("/\\") == string::npos ? 0 : name.find_last_of("/\\")+1);
+  if (name.find('.') != string::npos && name.find('.') > 0)
+    name = name.substr(0, name.find_last_of('.'));
+  imp.target = "imported/"+(name.empty() ? string("project") : name);
+  if (imp.importer)
+    startImportJob(ImportState::Job::Scan);
+}
+
+void openImport(){
+  importState.show = true;
+  ImGui::SetWindowFocus("Import");
+}
+
+//! the models or levels to choose from, with a check box each
+void importChoice(const char* label, const vector<string>& names){
+  ImportState& imp = importState;
+  size_t chosen = 0;
+  for (const string& name : names)
+    chosen += imp.chosen.count(name);
+  if (!ImGui::TreeNodeEx(label, ImGuiTreeNodeFlags_DefaultOpen, "%s (%zu of %zu chosen)", label, chosen, names.size()))
+    return;
+  ImGui::PushID(label);
+  bool all = ImGui::SmallButton("All");
+  ImGui::SameLine();
+  bool none = ImGui::SmallButton("None");
+  if (!imp.filter.empty()){
+    ImGui::SameLine();
+    ImGui::TextDisabled("(those shown)");
+  }
+  string filter = imp.filter;
+  std::transform(filter.begin(), filter.end(), filter.begin(), [](unsigned char c){return (char)tolower(c);});
+  for (const string& name : names){
+    string low = name;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c){return (char)tolower(c);});
+    if (!filter.empty() && low.find(filter) == string::npos)
+      continue;
+    if (all)
+      imp.chosen.insert(name);
+    if (none)
+      imp.chosen.erase(name);
+    bool on = imp.chosen.count(name) > 0;
+    if (ImGui::Checkbox(name.c_str(), &on)){
+      if (on)
+        imp.chosen.insert(name);
+      else
+        imp.chosen.erase(name);
+    }
+  }
+  ImGui::PopID();
+  ImGui::TreePop();
+}
+
+void importWindow(){
+  ImportState& imp = importState;
+  finishImportJob();
+  if (!imp.show)
+    return;
+  const float size = ImGui::GetFontSize();
+  ImGui::SetNextWindowSize(ImVec2(46*size, 40*size), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+  if (!ImGui::Begin("Import", &imp.show, ImGuiWindowFlags_NoDocking)){
+    ImGui::End();
+    return;
+  }
+  const bool busy = imp.running;
+  const float buttonWidth = 7*size;
+
+  //the project
+  ImGui::BeginDisabled(busy);
+  ImGui::TextUnformatted("Project");
+  ImGui::SetNextItemWidth(-buttonWidth-ImGui::GetStyle().ItemSpacing.x);
+  if (inputString("##source", imp.sourceText, ImGuiInputTextFlags_EnterReturnsTrue))
+    chooseImportSource(imp.sourceText);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("A project's folder or file; Enter reads it");
+  ImGui::SameLine();
+  if (ImGui::Button("Choose...", ImVec2(buttonWidth, 0)))
+    openFile(FileAction::ImportSource);
+  ImGui::EndDisabled();
+  if (imp.source.empty()){
+    ImGui::TextWrapped("Choose a project to import. The editor imports:");
+    for (CGE::Importer* importer : CGE::getImporters())
+      ImGui::BulletText("%s", importer->getSourceDescription().c_str());
+  }
+  else if (!imp.importer)
+    ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "No importer takes this. It must be a project's folder or file that the editor imports.");
+  else if (!imp.scanError.empty())
+    ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", imp.scanError.c_str());
+  else if (imp.scanned){
+    const CGE::ImportContents& c = imp.contents;
+    ImGui::Text("%s: %zu models, %zu materials, %zu textures, %zu levels", c.kind.c_str(), c.models.size(), c.materials.size(),
+                c.textures.size(), c.levels.size());
+    if (!c.notes.empty()){
+      ImGui::SameLine();
+      ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "(%zu files not read)", c.notes.size());
+      if (ImGui::IsItemHovered()){
+        string text;
+        for (size_t i = 0; i < c.notes.size() && i < 20; ++i)
+          text += c.notes[i]+"\n";
+        ImGui::SetTooltip("%s", text.c_str());
+      }
+    }
+  }
+
+  //what to import
+  if (imp.scanned && !busy){
+    ImGui::Separator();
+    ImGui::SetNextItemWidth(14*size);
+    inputString("Filter", imp.filter);
+    const float listHeight = (std::max)(6*size, ImGui::GetContentRegionAvail().y-13*ImGui::GetFrameHeightWithSpacing());
+    if (ImGui::BeginChild("##choice", ImVec2(0, listHeight), ImGuiChildFlags_Borders)){
+      importChoice("Levels", imp.contents.levels);
+      importChoice("Models", imp.contents.models);
+    }
+    ImGui::EndChild();
+    ImGui::TextDisabled("A level brings the models it places; the materials and textures come with the models that use them.");
+
+    //the options
+    ImGui::Separator();
+    ImGui::SetNextItemWidth(-12*size);
+    inputString("Target folder", imp.target);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Below the working directory, where the assets are; the levels name the models by it");
+    const char* caps[] = {"no limit", "4096", "2048", "1024", "512", "256"};
+    const int capSizes[] = {0, 4096, 2048, 1024, 512, 256};
+    int cap = 0;
+    for (int i = 0; i < IM_ARRAYSIZE(capSizes); ++i){
+      if (capSizes[i] == imp.maxTexture)
+        cap = i;
+    }
+    ImGui::SetNextItemWidth(8*size);
+    if (ImGui::Combo("Largest texture", &cap, caps, IM_ARRAYSIZE(caps)))
+      imp.maxTexture = capSizes[cap];
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Larger textures are halved until they fit");
+    ImGui::SetNextItemWidth(-buttonWidth-12*size);
+    inputString("##mapping", imp.mapping);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("A JSON file that maps the project's materials onto the engine's (optional)");
+    ImGui::SameLine();
+    if (ImGui::Button("Choose...##mapping", ImVec2(buttonWidth, 0)))
+      openFile(FileAction::ImportMapping);
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Mapping file");
+    bool nothing = imp.chosen.empty();
+    bool noTarget = assetPathOf(imp.target).empty();
+    ImGui::BeginDisabled(nothing || noTarget);
+    if (ImGui::Button("Import", ImVec2(buttonWidth, 0)))
+      startImportJob(ImportState::Job::Import);
+    ImGui::EndDisabled();
+    if (nothing || noTarget){
+      ImGui::SameLine();
+      ImGui::TextDisabled(nothing ? "Choose a model or a level" : "Give the target folder");
+    }
+  }
+
+  //the job in the background
+  if (busy && imp.progress){
+    CGE::ImportProgress::State p = imp.progress->get();
+    ImGui::Separator();
+    ImGui::TextUnformatted(imp.job == ImportState::Job::Scan ? "Reading the project..." : "Importing...");
+    char overlay[128];
+    //a stage whose steps aren't known before (total 0) shows its count
+    if (p.total > 0)
+      snprintf(overlay, sizeof(overlay), "%s: %zu of %zu", p.stage.c_str(), p.done, p.total);
+    else
+      snprintf(overlay, sizeof(overlay), "%s: %zu", p.stage.c_str(), p.done);
+    ImGui::ProgressBar(p.total > 0 ? (float)p.done/p.total : 0.0f, ImVec2(-buttonWidth-ImGui::GetStyle().ItemSpacing.x, 0), overlay);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(imp.progress->cancelled());
+    if (ImGui::Button("Cancel", ImVec2(buttonWidth, 0)))
+      imp.progress->cancel();
+    ImGui::EndDisabled();
+  }
+
+  //the report
+  if (imp.imported && !busy){
+    ImGui::Separator();
+    const CGE::ImportReport& r = imp.report;
+    if (!imp.importError.empty())
+      ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "Not imported: %s", imp.importError.c_str());
+    else{
+      ImGui::Text("%s%d models, %d materials, %d textures, %d levels written into %s", r.cancelled ? "Cancelled: " : "",
+                  r.models, r.materials, r.textures, r.levels, imp.reportTarget.c_str());
+      if (r.cancelled)
+        ImGui::TextDisabled("The files written until then are there.");
+      for (const string& file : r.files){
+        if (!Graphic::isLevelFile(file))
+          continue;
+        ImGui::PushID(file.c_str());
+        if (ImGui::SmallButton("Open"))
+          ask(Pending::Open, imp.reportTarget+"/"+file);
+        ImGui::PopID();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(file.c_str());
+      }
+      if (!r.errors.empty() && ImGui::TreeNode("##errors", "Not imported (%zu)", r.errors.size())){
+        for (const string& line : r.errors)
+          ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", line.c_str());
+        ImGui::TreePop();
+      }
+      if (!r.notes.empty() && ImGui::TreeNode("##notes", "Notes: what was approximated or left out (%zu)", r.notes.size())){
+        for (const string& line : r.notes)
+          ImGui::TextWrapped("%s", line.c_str());
+        ImGui::TreePop();
+      }
+    }
+  }
+
+  ImGui::Separator();
+  ImGui::PushTextWrapPos(0);
+  ImGui::TextDisabled("Whether an asset may be used outside the program it was made for is a matter of its licence. "
+                      "The editor isn't affiliated with Epic Games; product names only say what is imported.");
+  ImGui::PopTextWrapPos();
+  ImGui::End();
+}
+
 // --- the menus ---
 
 bool shortcut(ImGuiKeyChord chord){
@@ -1839,6 +2253,11 @@ void mainMenu(){
       }
       if (ImGui::MenuItem("Save level as...", "Ctrl+Shift+S"))
         openFile(FileAction::SaveLevel);
+      ImGui::Separator();
+      if (ImGui::MenuItem("Import..."))
+        openImport();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Another program's project as models, textures and levels");
       ImGui::Separator();
       if (ImGui::MenuItem("Quit"))
         EXIT();
@@ -2058,6 +2477,7 @@ void Menu::render(){
   levelWindow();
   assetsWindow();
   messageWindow();
+  importWindow();
   if (state.showDemo)
     ImGui::ShowDemoWindow(&state.showDemo);
   switch (state.dialog){
@@ -2079,5 +2499,6 @@ void Menu::render(){
 }
 
 void Menu::release(){
+  stopImportJob();
   thumbnails.clear();
 }

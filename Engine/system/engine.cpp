@@ -13,6 +13,7 @@
 #include "../renderer/screentext.h"
 #include "../renderer/forms.h"
 #include "../renderer/spritebatch.h"
+#include "../renderer/textureloader.h"
 #include "../math/matrixstack.h"
 #include "../io/Tracing.h"
 #include "../io/TraceManager.h"
@@ -138,6 +139,8 @@ void Engine::startup(int argc, char** argv){
   if (virtualWidth > 0 && virtualHeight > 0)
     virtual_.setSize(virtualWidth, virtualHeight);
   bool exists;
+  //the largest textures of models and levels, e.g. smaller ones on the web
+  Gfx::setMaterialTextureLimit(Script::instance()->getNumberSetting("maxMaterialTextureSize", &exists));
   graphics_ = Script::instance()->getBoolSetting("graphics", &exists);
   if (!exists)
     graphics_ = true;

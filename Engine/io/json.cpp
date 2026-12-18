@@ -1,5 +1,8 @@
 #include "json.h"
 
+#include <algorithm>
+#include <charconv>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +11,47 @@
 #include <sstream>
 
 namespace CGE{
+
+namespace{
+
+//! a number as JSON writes it (a point as the decimal separator), independent of the C locale
+/*! strtod, with the point turned into the C locale's decimal separator;
+    much faster than a stream with the classic locale. */
+double readNumber(const char* text, size_t length){
+  char buffer[64];
+  if (length >= sizeof(buffer)){
+    std::istringstream in(std::string(text, length));
+    in.imbue(std::locale::classic());
+    double number = 0;
+    in >> number;
+    return number;
+  }
+  memcpy(buffer, text, length);
+  buffer[length] = 0;
+  char point = *localeconv()->decimal_point;
+  if (point != '.'){
+    for (char* c = buffer; *c; ++c){
+      if (*c == '.')
+        *c = point;
+    }
+  }
+  return strtod(buffer, nullptr);
+}
+
+//! the significant digits of the shortest decimal that reads back as the number (to_chars' own); at least 1
+template<typename T>
+int shortestDigits(T number){
+  char text[64];
+  std::to_chars_result result = std::to_chars(text, text+sizeof(text), number, std::chars_format::scientific);
+  int digits = 0;
+  for (const char* c = text; c != result.ptr && *c != 'e'; ++c){
+    if (*c >= '0' && *c <= '9')
+      ++digits;
+  }
+  return (std::max)(digits, 1);
+}
+
+}
 
 //! a recursive descent parser for JsonValue::parse
 class JsonParser{
@@ -265,13 +309,8 @@ private:
       while (isDigit(peek()))
         ++pos_;
     }
-    //independent of the C locale's decimal separator
-    std::istringstream in(text_.substr(start, pos_-start));
-    in.imbue(std::locale::classic());
-    double number = 0;
-    in >> number;
     value.type_ = JsonValue::Number;
-    value.number_ = number;
+    value.number_ = readNumber(text_.data()+start, pos_-start);
     return true;
   }
 
@@ -288,21 +327,11 @@ const JsonValue& nullValue(){
   return null;
 }
 
-//! the number in the C locale with that many significant digits
+//! the number in the C locale with that many significant digits (as printf's %.*g)
 std::string formatNumber(double number, int precision){
-  std::ostringstream out;
-  out.imbue(std::locale::classic());
-  out.precision(precision);
-  out << number;
-  return out.str();
-}
-
-double readNumber(const std::string& text){
-  std::istringstream in(text);
-  in.imbue(std::locale::classic());
-  double number = 0;
-  in >> number;
-  return number;
+  char text[64];
+  std::to_chars_result result = std::to_chars(text, text+sizeof(text), number, std::chars_format::general, precision);
+  return std::string(text, result.ptr);
 }
 
 //! the shortest text that reads back as the same double
@@ -313,9 +342,10 @@ std::string shortestNumber(double number){
     snprintf(text, sizeof(text), "%.0f", number);
     return strcmp(text, "-0") == 0 ? "0" : text;
   }
-  for (int precision = 1; precision < 17; ++precision){
+  //no fewer digits than the shortest form that reads back can do
+  for (int precision = shortestDigits(number); precision < 17; ++precision){
     std::string text = formatNumber(number, precision);
-    if (readNumber(text) == number)
+    if (readNumber(text.data(), text.size()) == number)
       return text;
   }
   return formatNumber(number, 17);
@@ -434,8 +464,9 @@ JsonValue::JsonValue(float value) : type_(Number), bool_(false), number_(value){
   //the shortest decimal that is the same float, kept as that decimal
   if (std::isnan(value) || std::isinf(value))
     return;
-  for (int precision = 1; precision <= 9; ++precision){
-    double number = readNumber(formatNumber(value, precision));
+  for (int precision = shortestDigits(value); precision <= 9; ++precision){
+    std::string text = formatNumber(value, precision);
+    double number = readNumber(text.data(), text.size());
     if ((float)number == value){
       number_ = number;
       return;
@@ -468,6 +499,13 @@ JsonValue& JsonValue::append(const JsonValue& value){
   return elements_.back();
 }
 
+JsonValue& JsonValue::append(JsonValue&& value){
+  if (type_ == Null)
+    type_ = Array;
+  elements_.push_back(std::move(value));
+  return elements_.back();
+}
+
 JsonValue& JsonValue::set(const std::string& key, const JsonValue& value){
   if (type_ == Null)
     type_ = Object;
@@ -478,6 +516,19 @@ JsonValue& JsonValue::set(const std::string& key, const JsonValue& value){
     }
   }
   members_.emplace_back(key, value);
+  return members_.back().second;
+}
+
+JsonValue& JsonValue::set(const std::string& key, JsonValue&& value){
+  if (type_ == Null)
+    type_ = Object;
+  for (auto& member : members_){
+    if (member.first == key){
+      member.second = std::move(value);
+      return member.second;
+    }
+  }
+  members_.emplace_back(key, std::move(value));
   return members_.back().second;
 }
 

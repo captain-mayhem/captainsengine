@@ -34,7 +34,7 @@ layout(std140) uniform CGE_Lights{
   // xyz: the spot direction, w: the cutoff angle in radians
   vec4 cge_lightDirection[CGE_MAX_LIGHTS];
   vec4 cge_lightColor[CGE_MAX_LIGHTS];
-  // x: the quadratic attenuation
+  // x: the quadratic attenuation, y: the radius where the light ends (0: none)
   vec4 cge_lightAttenuation[CGE_MAX_LIGHTS];
 };
 
@@ -69,8 +69,10 @@ vec3 cge_surfaceNormal(vec3 normal){
 }
 
 // a light's direction from position (normalised) and its attenuation
-// (0 outside a spot light's cone)
-vec3 cge_lightVector(vec4 lightPos, vec4 spot, float attenuation, vec3 position, out float att){
+// (0 outside a spot light's cone); attenuation: x the quadratic
+// attenuation, y the radius where the light ends (0: none), with Unreal's
+// window saturate(1 - (d/r)^4)^2 on the falloff
+vec3 cge_lightVector(vec4 lightPos, vec4 spot, vec4 attenuation, vec3 position, out float att){
   att = 1.0;
   if (lightPos.w == 0.0)
     return normalize(lightPos.xyz);
@@ -80,9 +82,20 @@ vec3 cge_lightVector(vec4 lightPos, vec4 spot, float attenuation, vec3 position,
     att = 0.0;
   else{
     float dist = length(lightPos.xyz - position);
-    att = 1.0/(1.0 + attenuation*dist*dist);
+    att = 1.0/(1.0 + attenuation.x*dist*dist);
+    if (attenuation.y > 0.0){
+      float q = dist/attenuation.y;
+      q *= q;
+      float window = clamp(1.0 - q*q, 0.0, 1.0);
+      att *= window*window;
+    }
   }
   return lightvec;
+}
+
+// the same without a radius
+vec3 cge_lightVector(vec4 lightPos, vec4 spot, float attenuation, vec3 position, out float att){
+  return cge_lightVector(lightPos, spot, vec4(attenuation, 0.0, 0.0, 0.0), position, att);
 }
 
 // colour lit by the lights (Phong, per pixel); normal and position in view space
@@ -96,7 +109,7 @@ vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
   vec3 ambient = vec3(0.0);
   for (int i = 0; i < count; ++i){
     float att;
-    vec3 lightvec = cge_lightVector(cge_lightPosition[i], cge_lightDirection[i], cge_lightAttenuation[i].x, position, att);
+    vec3 lightvec = cge_lightVector(cge_lightPosition[i], cge_lightDirection[i], cge_lightAttenuation[i], position, att);
     vec3 refl = normalize(reflect(-lightvec, normal));
     float NL = max(dot(normal, lightvec), 0.0);
     float spec = 0.0;

@@ -1,3 +1,4 @@
+#include <clocale>
 #include <cmath>
 #include <string>
 
@@ -133,4 +134,60 @@ TEST(Json, WritesWhatItReadsBack){
   EXPECT_NE(text.find("\"vec\": [1.5, -2]"), std::string::npos) << text;
   EXPECT_EQ(JsonValue::array().write(0), "[]");
   EXPECT_EQ(JsonValue(std::nan("")).write(0), "null");
+}
+
+TEST(Json, WritesNumbersInTheirShortestForm){
+  //printf's %g with the fewest digits that read back as the same number
+  struct Case{double number; const char* text;};
+  const Case cases[] = {
+    {2.5e-7, "2.5e-07"}, {0.0001, "0.0001"}, {1e20, "1e+20"}, {123456.789, "123456.789"},
+    {1.0/3, "0.3333333333333333"}, {-0.1, "-0.1"}, {0.1+0.2, "0.30000000000000004"},
+    {5e-324, "5e-324"}, {1.7976931348623157e308, "1.7976931348623157e+308"}, {12, "12"}, {-0.0, "0"},
+  };
+  for (const Case& c : cases)
+    EXPECT_EQ(JsonValue(c.number).write(0), c.text);
+  //floats as the shortest decimal that is the same float
+  EXPECT_EQ(JsonValue(0.1f).write(0), "0.1");
+  EXPECT_EQ(JsonValue(3.14159f).write(0), "3.14159");
+  EXPECT_EQ(JsonValue(1e-7f).write(0), "1e-07");
+  EXPECT_EQ(JsonValue(16777216.5f).write(0), "16777216");
+}
+
+TEST(Json, ReadsAndWritesNumbersWithACommaLocale){
+  //a locale whose decimal separator is a comma, if the system has one
+  std::string before = setlocale(LC_NUMERIC, nullptr);
+  const char* names[] = {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "German_Germany.1252", "de-DE"};
+  bool comma = false;
+  for (const char* name : names){
+    if (setlocale(LC_NUMERIC, name) && *localeconv()->decimal_point == ','){
+      comma = true;
+      break;
+    }
+  }
+  if (!comma){
+    setlocale(LC_NUMERIC, before.c_str());
+    GTEST_SKIP() << "no locale with a decimal comma";
+  }
+  JsonValue v;
+  bool parsed = JsonValue::parse("[0.5, 1.25e2, -3.75]", v);
+  std::string text = JsonValue(2.5).write(0) + " " + JsonValue(0.1f).write(0);
+  setlocale(LC_NUMERIC, before.c_str());
+  ASSERT_TRUE(parsed);
+  EXPECT_DOUBLE_EQ(v[0].getNumber(), 0.5);
+  EXPECT_DOUBLE_EQ(v[1].getNumber(), 125);
+  EXPECT_DOUBLE_EQ(v[2].getNumber(), -3.75);
+  EXPECT_EQ(text, "2.5 0.1");
+}
+
+TEST(Json, MovesValuesIn){
+  JsonValue inner = JsonValue::object();
+  inner.set("k", "v");
+  JsonValue list = JsonValue::array();
+  list.append(std::move(inner));
+  JsonValue doc;
+  doc.set("list", std::move(list));
+  //set with a moved value replaces a member of the same name too
+  doc.set("list", JsonValue(1));
+  doc.set("other", JsonValue::array()).append(JsonValue("x"));
+  EXPECT_EQ(doc.write(0), "{\"list\":1,\"other\":[\"x\"]}");
 }

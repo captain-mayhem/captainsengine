@@ -232,3 +232,45 @@ TEST(Images, PngSavedAsAFile){
   EXPECT_FALSE(Image().savePng(std::string(path.begin(), path.end())));
   EXPECT_FALSE(img->savePng((dir/"missing"/"saved.png").string()));
 }
+
+//! a grey image whose pixel (x, y) is value(x, y)
+template<typename F>
+Image greyImage(int width, int height, F value){
+  Image image(1, width, height);
+  image.allocateData();
+  for (int y = 0; y < height; ++y){
+    for (int x = 0; x < width; ++x)
+      image.getData()[y*width + x] = (unsigned char)value(x, y);
+  }
+  return image;
+}
+
+TEST(Images, HalvedAveragesEachTwoByTwo){
+  Image image = greyImage(5, 3, [](int x, int y){return 10*x + 100*y;});
+  std::unique_ptr<Image> half = image.halved();
+  ASSERT_EQ(half->getWidth(), 2u);
+  ASSERT_EQ(half->getHeight(), 1u);
+  ASSERT_EQ(half->getNumChannels(), 1u);
+  //(0 + 10 + 100 + 110)/4 and (20 + 30 + 120 + 130)/4; the odd column and row are left out
+  EXPECT_EQ(half->getData()[0], 55);
+  EXPECT_EQ(half->getData()[1], 75);
+  //a side of 1 stays 1
+  Image column = greyImage(1, 4, [](int, int y){return 40*y;});
+  half = column.halved();
+  ASSERT_EQ(half->getWidth(), 1u);
+  ASSERT_EQ(half->getHeight(), 2u);
+  EXPECT_EQ(half->getData()[0], 20);
+  EXPECT_EQ(half->getData()[1], 100);
+}
+
+TEST(Images, FittedToHalvesUntilBothSidesFit){
+  Image image = greyImage(9, 3, [](int, int){return 7;});
+  std::unique_ptr<Image> fitted = image.fittedTo(4);
+  ASSERT_NE(fitted, nullptr);
+  EXPECT_EQ(fitted->getWidth(), 4u);
+  EXPECT_EQ(fitted->getHeight(), 1u);
+  EXPECT_EQ(fitted->getData()[0], 7);
+  //an image that fits, or no limit: nothing new
+  EXPECT_EQ(image.fittedTo(9), nullptr);
+  EXPECT_EQ(image.fittedTo(0), nullptr);
+}

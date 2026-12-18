@@ -91,15 +91,28 @@ struct DrawContext::Impl{
     return true;
   }
 
-  //! the lights in view space
+  //! the chosen lights in view space
   void updateLightData(){
     lightData = LightUniforms();
-    int count = (int)lights.size();
-    if (count > MAX_LIGHTS)
-      count = MAX_LIGHTS;
+    int count = (int)chosen.size();
     lightData.count[0] = count;
     for (int i = 0; i < count; ++i)
-      DrawContext::setLightUniforms(lightData, i, lights[i], frame.view);
+      DrawContext::setLightUniforms(lightData, i, lights[chosen[i]], frame.view);
+  }
+
+  //! chooses the lights of the next draw; true if they changed
+  bool chooseLights(){
+    std::vector<int> next;
+    if ((int)lights.size() > MAX_LIGHTS)
+      next = CGE::chooseLights(lights, boundsCenter, boundsRadius, MAX_LIGHTS);
+    else{
+      for (int i = 0; i < (int)lights.size(); ++i)
+        next.push_back(i);
+    }
+    if (next == chosen)
+      return false;
+    chosen.swap(next);
+    return true;
   }
 
   RenderDevice& device;
@@ -117,6 +130,11 @@ struct DrawContext::Impl{
   Bound materialBound;
 
   std::vector<Light> lights;
+  //! the lights the draws use: all, or the MAX_LIGHTS that reach the draw's bounds most
+  std::vector<int> chosen;
+  //! the next draws' bounds in world space (a radius below 0: none)
+  Vec3f boundsCenter;
+  float boundsRadius = -1;
   LightUniforms lightData;
   //! the lights or the view changed
   bool lightsDirty = true;
@@ -249,21 +267,35 @@ void DrawContext::setMaterialTextures(Texture* metallicRoughness, Texture* norma
 
 void DrawContext::setLights(const std::vector<Light*>& lights){
   impl_->lights.clear();
-  for (Light* light : lights){
-    if ((int)impl_->lights.size() == MAX_LIGHTS)
-      break;
+  for (Light* light : lights)
     impl_->lights.push_back(*light);
-  }
+  impl_->chosen.clear();
   impl_->lightsDirty = true;
 }
 
 void DrawContext::clearLights(){
   impl_->lights.clear();
+  impl_->chosen.clear();
   impl_->lightsDirty = true;
 }
 
 int DrawContext::getNumLights() const{
   return (int)impl_->lights.size();
+}
+
+void DrawContext::setDrawBounds(const Vec3f& center, float radius){
+  impl_->boundsCenter = center;
+  impl_->boundsRadius = radius;
+}
+
+void DrawContext::clearDrawBounds(){
+  impl_->boundsRadius = -1;
+}
+
+std::vector<int> DrawContext::getChosenLights(){
+  if (impl_->chooseLights())
+    impl_->lightsDirty = true;
+  return impl_->chosen;
 }
 
 void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Light& light, const Matrix& view){
@@ -283,7 +315,7 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   copy4(uniforms.direction[index], viewDir.x, viewDir.y, viewDir.z, light.getCutoff()/180.0f*3.14159265358979f);
   const Color& col = light.getColor();
   copy4(uniforms.color[index], col.r, col.g, col.b, col.a);
-  copy4(uniforms.attenuation[index], light.getAttenuation(), 0, 0, 0);
+  copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), 0, 0);
 }
 
 void DrawContext::setLitShader(Shader* shader, Shader* vertexColorShader, Shader* skinnedShader,
@@ -485,6 +517,8 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
   d.material.flags[1] = materialBits;
   if (!d.bind(SLOT_MATERIAL, &d.material, sizeof(d.material), d.materialDirty, d.materialBound))
     return false;
+  if (d.chooseLights())
+    d.lightsDirty = true;
   if (d.lightsDirty)
     d.updateLightData();
   if (!d.bind(SLOT_LIGHTS, &d.lightData, sizeof(d.lightData), d.lightsDirty, d.lightsBound))

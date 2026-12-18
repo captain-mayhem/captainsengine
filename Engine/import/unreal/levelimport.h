@@ -10,10 +10,12 @@
 #include "../../io/json.h"
 
 namespace CGE{
+
+struct ImportOptions;
+
 namespace Unreal{
 
 class Package;
-struct ImportOptions;
 
 //! A static mesh's model, as a level names it
 struct LevelModel{

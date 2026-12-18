@@ -6,44 +6,18 @@
 #include <string>
 #include <vector>
 
-#include "../../io/json.h"
+#include "../importer.h"
 
 namespace CGE{
 
 namespace Unreal{
 
-//! How a project is imported (importProject)
-struct ImportOptions{
-  //! the largest width and height of a texture: larger ones are halved until they fit (0: no limit)
-  int maxTextureSize = 0;
-  //! the mapping of master materials and materials (see importProject); a null value for none
-  JsonValue mapping;
-  //! every mesh from its package's source geometry, also where an FBX file of it is there (to compare the two)
-  bool meshDescriptionsOnly = false;
-  //! the threads that convert textures (0: as many as the machine has)
-  int threads = 0;
-  //! the target folder as the game's assets name it ("levels/house"): the levels name their models and textures by it; empty: the target as given
-  std::string assetFolder;
-  //! the brightness of a lux in the engine's light colours (a lit white surface): Unreal's light units to the engine's colours and falloff
-  double lightScale = 0.1;
-};
-
-//! What an import did
-struct ImportReport{
-  //! the files written
-  int models = 0;
-  int materials = 0;
-  int textures = 0;
-  int levels = 0;
-  //! what was approximated or left out, one line each ("asset: what"), sorted by asset
-  std::vector<std::string> notes;
-  //! what couldn't be imported, one line each, sorted by asset
-  std::vector<std::string> errors;
-};
-
 //! imports an Unreal Engine 4 project's static meshes, with their materials and textures, as glTF models and PNG textures, and its levels as CGE levels
 /*! source is the project: its folder or a zip of it (ProjectFiles), with
-    the .uproject and the Content folder. target is a folder in the file
+    the .uproject and the Content folder, or its .uproject file (its folder
+    is the project). options.selection chooses static meshes and levels by
+    their asset paths ("/Game/Maps/Hall"); a chosen level brings the meshes
+    it places. Without a selection, all are imported. target is a folder in the file
     system; the files are written below it at their paths in the project's
     content ("/Game/Meshes/SM_Bed" becomes Meshes/SM_Bed.gltf with
     Meshes/SM_Bed.bin). The same project gives the same files (sorted, no
@@ -130,10 +104,12 @@ struct ImportReport{
     light's colour (and its temperature's), its brightness options.lightScale
     times its lux (directional) or, for the others, the engine's falloff
     1/(1 + a d^2) with a = 1/(lightScale * candelas), so the light falls off
-    with the inverse square of the distance in metres. Each light keeps
-    Unreal's values as properties: "mobility" (static, stationary,
-    movable), "castShadows", "intensity" (candelas, or lux), "radius"
-    (metres), and a rect light's "sourceWidth" and "sourceHeight". The sky
+    with the inverse square of the distance in metres, and the light's
+    radius is Unreal's attenuation radius (metres), where the falloff is
+    windowed to zero as in Unreal. Each light keeps Unreal's values as
+    properties: "mobility" (static, stationary, movable), "castShadows",
+    "intensity" (candelas, or lux), and a rect light's "sourceWidth" and
+    "sourceHeight". The sky
     light is a plain node with its "light" (sky), "intensity", "color" and
     "mobility" (the engine has no light from the sky). Cine cameras and
     cameras become the level's cameras with their vertical field of view,
@@ -143,7 +119,25 @@ struct ImportReport{
     (decals, fog, reflection captures, volumes, emitters, sequences,
     blueprints, brushes) and the baked lighting are left out and counted in
     the notes. */
-CGE_API bool importProject(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report, std::string& error);
+CGE_API bool importProject(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report, std::string& error,
+                           ImportProgress* progress = nullptr);
+
+//! The importer of Unreal Engine 4 projects (importProject) for the editor's import
+/*! It takes a project's folder (with its .uproject or Content folder at the
+    top), its .uproject file, or a zip of the project. scan lists the static
+    meshes (models), the materials and material instances, the textures and
+    the levels of the content. */
+class CGE_API ProjectImporter : public Importer{
+public:
+  std::string getName() const override {return "Unreal Engine 4";}
+  std::string getSourceDescription() const override {return "an Unreal Engine 4 project: its folder, its .uproject or a zip of it";}
+  bool canImport(const std::string& source) const override;
+  bool scan(const std::string& source, ImportContents& contents, std::string& error, ImportProgress* progress = nullptr) override;
+  bool run(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report,
+           std::string& error, ImportProgress* progress = nullptr) override{
+    return importProject(source, target, options, report, error, progress);
+  }
+};
 
 }
 

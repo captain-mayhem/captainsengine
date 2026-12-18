@@ -7,7 +7,9 @@
 // alpha from another texture), the report, the level (L_Test.umap: actors,
 // folders, attachments, materials put in place of a mesh's, Unreal's basic
 // shapes, lights, cameras, foliage, read back by Level); and
-// readMeshDescription on good and damaged data. CGE_UNREAL_SAMPLES (a project folder or zip) imports a
+// readMeshDescription on good and damaged data; the Importer interface
+// (finding it by the source, the scan, the selection, the progress and
+// cancelling, the files in the report). CGE_UNREAL_SAMPLES (a project folder or zip) imports a
 // real project both ways and compares the geometry.
 
 #include <algorithm>
@@ -605,7 +607,8 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   EXPECT_NEAR(bulb["light"]["attenuation"].getFloat(), 0.5f, 1e-6f);
   expectNumbers(bulb["translation"], {0, 3, 0}, "Bulb");
   EXPECT_EQ(bulb["properties"]["intensity"].getString(), "20");
-  EXPECT_EQ(bulb["properties"]["radius"].getString(), "5");
+  EXPECT_NEAR(bulb["light"]["radius"].getFloat(), 5.0f, 1e-6f);
+  EXPECT_TRUE(bulb["properties"]["radius"].isNull());
   EXPECT_EQ(bulb["properties"]["mobility"].getString(), "movable");
   EXPECT_EQ(bulb["properties"]["castShadows"].getString(), "false");
   // 6250 unitless are 10 candelas; Unreal's defaults: stationary, casting shadows
@@ -704,6 +707,145 @@ TEST(UnrealImport, WhatCantBeImportedIsSaid){
   std::string error;
   EXPECT_FALSE(importProject(TestEnv::dataFile("unreal_import/nothing-here"), utf8(freshDir("missing")), options, report, error));
   EXPECT_FALSE(error.empty());
+}
+
+namespace{
+
+std::string fileText(const fs::path& file){
+  std::ifstream in(file, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+//! the files below a folder, relative to it, with '/', sorted
+std::vector<std::string> filesBelow(const fs::path& dir){
+  std::vector<std::string> files;
+  for (const auto& entry : fs::recursive_directory_iterator(dir)){
+    if (entry.is_regular_file())
+      files.push_back(utf8(fs::relative(entry.path(), dir)));
+  }
+  std::sort(files.begin(), files.end());
+  return files;
+}
+
+}
+
+TEST(Importers, TheImporterIsFoundByTheSource){
+  // the project's folder, its .uproject, a zip of a project
+  Importer* importer = findImporter(project());
+  ASSERT_NE(importer, nullptr);
+  EXPECT_EQ(importer->getName(), "Unreal Engine 4");
+  EXPECT_EQ(findImporter(TestEnv::dataFile("unreal_import/Test.uproject")), importer);
+  EXPECT_EQ(findImporter(TestEnv::dataFile("unreal/project.zip")), importer);
+  // not a project
+  EXPECT_EQ(findImporter(TestEnv::dataFile("gltf")), nullptr);
+  EXPECT_EQ(findImporter(TestEnv::dataFile("archive.zip")), nullptr);
+  EXPECT_EQ(findImporter(TestEnv::dataFile("unreal_import/mapping.json")), nullptr);
+  EXPECT_EQ(findImporter(TestEnv::dataFile("unreal_import/nothing-here")), nullptr);
+  ASSERT_FALSE(getImporters().empty());
+  EXPECT_EQ(getImporters()[0], importer);
+}
+
+TEST(UnrealImport, TheScanListsWhatTheProjectHolds){
+  Importer* importer = findImporter(project());
+  ASSERT_NE(importer, nullptr);
+  ImportContents contents;
+  ImportProgress progress;
+  std::string error;
+  ASSERT_TRUE(importer->scan(project(), contents, error, &progress)) << error;
+  EXPECT_EQ(contents.kind, "Unreal Engine 4 project");
+  EXPECT_EQ(contents.models, (std::vector<std::string>{"/Game/Meshes/SM_Broken", "/Game/Meshes/SM_Panel", "/Game/Meshes/SM_Quads",
+                                                       "/Game/Meshes/SM_Stale"}));
+  EXPECT_EQ(contents.materials, (std::vector<std::string>{"/Game/Materials/MI_Wall", "/Game/Materials/MI_WallChild",
+                                                          "/Game/Materials/M_Leaf", "/Game/Materials/M_Master"}));
+  EXPECT_EQ(contents.textures, (std::vector<std::string>{"/Game/Textures/T_Big_B", "/Game/Textures/T_Leaf_A", "/Game/Textures/T_Unused_B",
+                                                         "/Game/Textures/T_Wall_B", "/Game/Textures/T_Wall_N", "/Game/Textures/T_Wall_ORM"}));
+  EXPECT_EQ(contents.levels, (std::vector<std::string>{"/Game/Maps/L_Test"}));
+  EXPECT_TRUE(contents.notes.empty());
+  ImportProgress::State state = progress.get();
+  EXPECT_EQ(state.done, state.total);
+  EXPECT_EQ(state.total, 14u);
+
+  // the .uproject gives the same
+  ImportContents fromFile;
+  ASSERT_TRUE(importer->scan(TestEnv::dataFile("unreal_import/Test.uproject"), fromFile, error)) << error;
+  EXPECT_EQ(fromFile.models, contents.models);
+  EXPECT_EQ(fromFile.levels, contents.levels);
+  EXPECT_FALSE(importer->scan(TestEnv::dataFile("unreal_import/nothing-here"), fromFile, error));
+  EXPECT_FALSE(error.empty());
+}
+
+TEST(UnrealImport, TheReportListsTheFilesWritten){
+  ImportOptions options;
+  ImportReport report;
+  ImportProgress progress;
+  fs::path dir = freshDir("files");
+  std::string error;
+  ASSERT_TRUE(findImporter(project())->run(project(), utf8(dir), options, report, error, &progress)) << error;
+  EXPECT_FALSE(report.cancelled);
+  EXPECT_EQ(report.files, filesBelow(dir));
+  EXPECT_EQ(report.files.size(), (size_t)(report.models * 2 + report.textures + report.levels));
+  ImportProgress::State state = progress.get();
+  EXPECT_EQ(state.stage, "Writing the levels");
+  EXPECT_EQ(state.done, 1u);
+  EXPECT_EQ(state.total, 1u);
+}
+
+TEST(UnrealImport, TheSelectionChoosesModelsAndLevels){
+  ImportOptions options;
+  options.assetFolder = "imported";
+  ImportReport all;
+  fs::path full = imported("selection_all", options, all);
+
+  // one model: with its materials' textures, without the level
+  options.selection = {"/Game/Meshes/SM_Panel"};
+  ImportReport one;
+  fs::path dir = imported("selection_model", options, one);
+  EXPECT_EQ(one.models, 1);
+  EXPECT_EQ(one.levels, 0);
+  EXPECT_TRUE(one.errors.empty());
+  EXPECT_EQ(one.files, filesBelow(dir));
+  EXPECT_TRUE(fs::exists(dir/"Meshes/SM_Panel.gltf"));
+  EXPECT_FALSE(fs::exists(dir/"Meshes/SM_Quads.gltf"));
+  EXPECT_FALSE(fs::exists(dir/"Maps/L_Test.json"));
+  for (const std::string& file : one.files)
+    EXPECT_TRUE(fileText(dir/file) == fileText(full/file)) << file;
+
+  // the level: with the models it places (SM_Panel, SM_Quads, Unreal's plane), not SM_Stale; the same level as from the whole project
+  options.selection = {"/Game/Maps/L_Test"};
+  ImportReport level;
+  dir = imported("selection_level", options, level);
+  EXPECT_EQ(level.levels, 1);
+  EXPECT_EQ(level.models, 3);
+  EXPECT_TRUE(fs::exists(dir/"Meshes/SM_Panel.gltf"));
+  EXPECT_TRUE(fs::exists(dir/"Meshes/SM_Quads.gltf"));
+  EXPECT_TRUE(fs::exists(dir/"Engine/BasicShapes/Plane.gltf"));
+  EXPECT_FALSE(fs::exists(dir/"Meshes/SM_Stale.gltf"));
+  EXPECT_EQ(level.files, filesBelow(dir));
+  for (const std::string& file : level.files)
+    EXPECT_TRUE(fileText(dir/file) == fileText(full/file)) << file;
+
+  // what isn't a model or level of the project is said
+  options.selection = {"/Game/Materials/MI_Wall", "/Game/Meshes/SM_Missing", "/Game/Meshes/SM_Stale"};
+  ImportReport wrong;
+  dir = imported("selection_wrong", options, wrong);
+  EXPECT_EQ(wrong.models, 1);
+  EXPECT_TRUE(has(wrong.errors, "/Game/Materials/MI_Wall: isn't a static mesh (MaterialInstanceConstant)"));
+  EXPECT_TRUE(has(wrong.errors, "/Game/Meshes/SM_Missing: isn't in the project"));
+}
+
+TEST(UnrealImport, ACancelledImportStops){
+  ImportOptions options;
+  ImportReport report;
+  ImportProgress progress;
+  progress.cancel();
+  fs::path dir = freshDir("cancelled");
+  std::string error;
+  ASSERT_TRUE(importProject(project(), utf8(dir), options, report, error, &progress)) << error;
+  EXPECT_TRUE(report.cancelled);
+  EXPECT_EQ(report.models, 0);
+  EXPECT_EQ(report.materials, 0);
+  EXPECT_TRUE(report.files.empty());
+  EXPECT_TRUE(filesBelow(dir).empty());
 }
 
 TEST(UnrealImport, SamplesImportOrSayWhy){

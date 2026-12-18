@@ -140,6 +140,8 @@ protected:
     std::vector<int> selection;
   };
   Snapshot snapshot() const;
+  //! the way to the selection: the indices of the level nodes from the top; empty for none
+  std::vector<int> selectionPath() const;
   void restore(const Snapshot& snapshot);
   //! the place in front of the camera, on the grid
   CGE::Vec3f placeInFront() const;

@@ -28,9 +28,11 @@ public:
   inline static void init() {scr_ = new Script();}
   inline static void kill(){delete scr_;}
 	//! init scripting environment
+	/*! Runs engine.ini with the global platform set to "windows", "linux",
+	    "web" or "android", so a setting can differ by platform. */
 	void initEnv();
-  //! get a setting as integer
-  int getNumberSetting(const std::string& name);
+  //! get a setting as integer; a missing one is only traced without exists
+  int getNumberSetting(const std::string& name, bool* exists = nullptr);
   //! get a setting as boolean; a missing one is only traced without exists
   bool getBoolSetting(const std::string& name, bool* exists = nullptr);
   //! get a setting as string

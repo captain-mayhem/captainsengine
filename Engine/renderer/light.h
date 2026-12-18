@@ -3,11 +3,18 @@
 
 #include <cge_export.h>
 
+#include <vector>
+
 #include "../math/vector.h"
 #include "material.h"
 
 namespace CGE{
 
+//! A directional, point or spot light
+/*! Point and spot lights fall off with the distance d as 1/(1 + a d^2), a
+    the attenuation; with a radius r, that is also windowed to zero at the
+    radius by saturate(1 - (d/r)^4)^2, as Unreal's lights do (a radius of 0:
+    no window, the light reaches everywhere). */
 class CGE_API Light{
 public:
   enum Type{
@@ -27,16 +34,34 @@ public:
   float getCutoff() const { return mSpotCutoff; }
   void setAttenuation(float att) { mAttenuation = att; }
   float getAttenuation() const { return mAttenuation; }
+  //! the distance where a point or spot light ends (its falloff windowed to zero); 0 for none
+  void setRadius(float radius) { mRadius = radius > 0 ? radius : 0; }
+  float getRadius() const { return mRadius; }
   void setColor(Color const& col) { mColor = col; }
   Color const& getColor() const { return mColor; }
+  //! the falloff at distance d (1 at the light): the attenuation and the radius' window
+  float falloff(float distance) const;
+  //! how much of the light reaches a sphere (in world space): its brightest colour channel times the falloff at the sphere's nearest point
+  /*! 0 where it doesn't reach (beyond the radius, outside a spot light's
+      cone); a directional light reaches everything, as kDirectionalReach. */
+  float reach(const Vec3f& center, float radius) const;
+  //! the reach of directional lights, above any point or spot light's
+  static constexpr float kDirectionalReach = 1e30f;
 protected:
   Type mType;
   Vec4f mPosition;
   Vec3f mSpotDirection;
   float mSpotCutoff;
   float mAttenuation;
+  float mRadius = 0;
   Color mColor;
 };
+
+//! the lights (at most max) that reach a sphere most (Light::reach), by their indices, in their order
+/*! Lights that don't reach it aren't taken; equal reaches keep the
+    lights' order. A negative sphere radius: no bounds known, the first max
+    lights. */
+CGE_API std::vector<int> chooseLights(const std::vector<Light>& lights, const Vec3f& center, float radius, int max);
 
 }
 

@@ -572,7 +572,7 @@ bool Mesh::createDeviceResources(Gfx::RenderDevice& device, const std::vector<fl
       continue;
     std::string key = (opacity ? "opacity:" : "diffuse:")+file;
     if (loaded.find(key) == loaded.end()){
-      std::unique_ptr<Gfx::Texture> texture = Gfx::loadTexture(device, file, opacity);
+      std::unique_ptr<Gfx::Texture> texture = Gfx::loadTexture(device, file, opacity, Gfx::getMaterialTextureLimit());
       loaded[key] = texture.get();
       if (texture)
         mDeviceTextures.push_back(std::move(texture));

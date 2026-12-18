@@ -482,15 +482,18 @@ void Graphic::deleteSelection(){
 Graphic::Snapshot Graphic::snapshot() const{
   Snapshot snap;
   snap.level = mLevel.toJson().write(0);
-  //the way to the selection
+  snap.selection = selectionPath();
+  return snap;
+}
+
+std::vector<int> Graphic::selectionPath() const{
   std::vector<int> path;
   for (SceneNode* node = mLevel.isLevelNode(currNode_) ? currNode_ : nullptr; node; node = node->getParent()){
     std::vector<SceneNode*> siblings = mLevel.getChildren(node->getParent());
     auto found = std::find(siblings.begin(), siblings.end(), node);
     path.insert(path.begin(), (int)(found-siblings.begin()));
   }
-  snap.selection = path;
-  return snap;
+  return path;
 }
 
 void Graphic::restore(const Snapshot& snap){
@@ -526,8 +529,12 @@ void Graphic::commit(){
     return;
   }
   mHistory.push_back(snap);
-  //at most 200 steps back
-  if (mHistory.size() > 200){
+  //at most 200 steps back, and at most 256 MB of them (a large level's step is its whole JSON)
+  size_t bytes = 0;
+  for (const Snapshot& step : mHistory)
+    bytes += step.level.size();
+  while (mHistory.size() > 1 && (mHistory.size() > 200 || bytes > 256*1024*1024)){
+    bytes -= mHistory.front().level.size();
     mHistory.erase(mHistory.begin());
     if (mSavedPos >= 0)
       --mSavedPos;
@@ -539,7 +546,7 @@ void Graphic::undo(){
   if (!canUndo())
     return;
   //the selection now goes back with it
-  mHistory[mHistoryPos].selection = snapshot().selection;
+  mHistory[mHistoryPos].selection = selectionPath();
   --mHistoryPos;
   restore(mHistory[mHistoryPos]);
 }

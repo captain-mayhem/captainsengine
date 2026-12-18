@@ -1,5 +1,6 @@
 #include "textureloader.h"
 
+#include <atomic>
 #include <vector>
 
 #include "renderdevice.h"
@@ -12,18 +13,34 @@ TR_CHANNEL(CGE_TextureLoader);
 namespace CGE{
 namespace Gfx{
 
-std::unique_ptr<Texture> loadTexture(RenderDevice& device, const std::string& file, bool opacity){
+namespace{
+
+std::atomic<int> materialTextureLimit{0};
+
+}
+
+void setMaterialTextureLimit(int size){
+  materialTextureLimit = size > 0 ? size : 0;
+}
+
+int getMaterialTextureLimit(){
+  return materialTextureLimit;
+}
+
+std::unique_ptr<Texture> loadTexture(RenderDevice& device, const std::string& file, bool opacity, int maxSize){
   TR_USE(CGE_TextureLoader);
   std::unique_ptr<Image> image(ImageLoader::load(file.c_str()));
   if (!image){
     TR_ERROR("cannot load texture %s", file.c_str());
     return nullptr;
   }
-  return createTexture(device, *image, opacity, file);
+  return createTexture(device, *image, opacity, file, maxSize);
 }
 
-std::unique_ptr<Texture> createTexture(RenderDevice& device, Image& image, bool opacity, const std::string& name){
+std::unique_ptr<Texture> createTexture(RenderDevice& device, Image& source, bool opacity, const std::string& name, int maxSize){
   TR_USE(CGE_TextureLoader);
+  std::unique_ptr<Image> fitted = source.fittedTo(maxSize);
+  Image& image = fitted ? *fitted : source;
   TextureDesc desc;
   desc.width = (int)image.getWidth();
   desc.height = (int)image.getHeight();

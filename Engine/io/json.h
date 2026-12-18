@@ -73,8 +73,10 @@ public:
 
   //! appends an element (to an array; a null value becomes an array first); returns it
   JsonValue& append(const JsonValue& value);
+  JsonValue& append(JsonValue&& value);
   //! sets a member (of an object; a null value becomes an object first), replacing one of that name; returns it
   JsonValue& set(const std::string& key, const JsonValue& value);
+  JsonValue& set(const std::string& key, JsonValue&& value);
   //! the value as JSON text: indented by indent spaces per level, or on one line for 0
   /*! Numbers are written independent of the C locale, in the shortest form
       that reads back as the same number; NaN and infinities as null. */

@@ -109,7 +109,7 @@ struct LightUniforms{
   //! xyz: the spot direction, w: the cutoff angle in radians
   float direction[MAX_LIGHTS][4] = {};
   float color[MAX_LIGHTS][4] = {};
-  //! x: the quadratic attenuation
+  //! x: the quadratic attenuation, y: the radius where the light ends (0: none)
   float attenuation[MAX_LIGHTS][4] = {};
 };
 static_assert(sizeof(LightUniforms) == 16+4*MAX_LIGHTS*16, "LightUniforms must match CGE_Lights");

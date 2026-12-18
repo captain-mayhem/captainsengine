@@ -522,6 +522,97 @@ TEST_F(Drawing, ShapesAreLitByTheLights){
   EXPECT_TRUE(isNear(pixels[6*8+6], 128, 64, 255));
 }
 
+TEST(Lights, FallOffWindowedToZeroAtTheirRadius){
+  Light light(Light::Point, Vec3f(0, 0, 0));
+  light.setAttenuation(0.5f);
+  //1/(1 + a d^2) without a radius
+  EXPECT_FLOAT_EQ(light.falloff(0), 1);
+  EXPECT_FLOAT_EQ(light.falloff(2), 1.0f/3);
+  EXPECT_FLOAT_EQ(light.falloff(100), 1.0f/5001);
+  //times Unreal's window saturate(1 - (d/r)^4)^2
+  light.setRadius(4);
+  EXPECT_FLOAT_EQ(light.falloff(0), 1);
+  EXPECT_FLOAT_EQ(light.falloff(2), 1.0f/3*(15.0f/16)*(15.0f/16));
+  EXPECT_FLOAT_EQ(light.falloff(4), 0);
+  EXPECT_FLOAT_EQ(light.falloff(5), 0);
+  light.setRadius(-1);
+  EXPECT_EQ(light.getRadius(), 0);
+}
+
+TEST(Lights, TheLightsThatReachASphereMostAreChosen){
+  //ten white point lights along x, 10 apart
+  std::vector<Light> lights;
+  for (int i = 0; i < 10; ++i){
+    lights.push_back(Light(Light::Point, Vec3f(10.0f*i, 0, 0)));
+    lights.back().setColor(Color(1, 1, 1, 1));
+  }
+  //the eight nearest to a sphere at the last one, in their order
+  EXPECT_EQ(chooseLights(lights, Vec3f(90, 0, 0), 1, 8), (std::vector<int>{2, 3, 4, 5, 6, 7, 8, 9}));
+  //without bounds the first ones
+  EXPECT_EQ(chooseLights(lights, Vec3f(90, 0, 0), -1, 8), (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7}));
+  //a light that doesn't reach so far isn't taken, even with room for it
+  lights[5].setRadius(5);
+  EXPECT_EQ(chooseLights(lights, Vec3f(90, 0, 0), 1, 20), (std::vector<int>{0, 1, 2, 3, 4, 6, 7, 8, 9}));
+  //it reaches a sphere it touches
+  EXPECT_GT(lights[5].reach(Vec3f(55.5f, 0, 0), 1), 0);
+  //nor does a black one, nor a spot light turned away; a directional light is always taken
+  lights[6].setColor(Color(0, 0, 0, 1));
+  lights[7] = Light(Vec3f(70, 0, 0), Vec3f(-1, 0, 0), 30);
+  lights[7].setColor(Color(1, 1, 1, 1));
+  Light sun(Light::Directional, Vec3f(0, 1, 0));
+  sun.setColor(Color(0.1f, 0.1f, 0.1f, 1));
+  lights.push_back(sun);
+  EXPECT_EQ(chooseLights(lights, Vec3f(90, 0, 0), 1, 3), (std::vector<int>{8, 9, 10}));
+  EXPECT_EQ(lights[10].reach(Vec3f(1000, 0, 0), 1), Light::kDirectionalReach);
+  //turned towards the sphere, the spot light reaches it
+  lights[7].setDirection(Vec3f(1, 0, 0));
+  EXPECT_GT(lights[7].reach(Vec3f(90, 0, 0), 1), 0);
+}
+
+TEST_F(Drawing, ModelsAreLitByTheLightsThatReachThemMost){
+  //two white quads side by side, without ambient or specular light; eight
+  //dim red lights over the left one (radius 2), then a green one over the
+  //right one (radius 1.2), which the left one is beyond. The right quad
+  //takes the green light in place of a red one; the first eight lights
+  //alone would leave it without
+  const char* white = "Kd 1 1 1\nKa 0 0 0\nKs 0 0 0\n";
+  Mesh left, right;
+  ASSERT_TRUE(left.loadFromFile(writeQuadObj("left", 0, 0, 1, 1, 0, white)));
+  ASSERT_TRUE(right.loadFromFile(writeQuadObj("right", 1, 0, 2, 1, 0, white)));
+  ASSERT_TRUE(left.buildBuffers(*device_));
+  ASSERT_TRUE(right.buildBuffers(*device_));
+  Model leftModel(&left), rightModel(&right);
+  std::vector<Light> lights;
+  for (int i = 0; i < 8; ++i){
+    lights.push_back(Light(Light::Point, Vec3f(0.5f, 0.5f, 1)));
+    lights.back().setColor(Color(0.1f, 0, 0, 1));
+    lights.back().setRadius(2);
+  }
+  lights.push_back(Light(Light::Point, Vec3f(1.5f, 0.5f, 1)));
+  lights.back().setColor(Color(0, 1, 0, 1));
+  lights.back().setRadius(1.2f);
+  std::vector<Light*> pointers;
+  for (Light& light : lights){
+    light.setAttenuation(0);
+    pointers.push_back(&light);
+  }
+  auto rt = target(2, 1);
+  begin(rt.get());
+  ctx_->setLights(pointers);
+  EXPECT_EQ(ctx_->getNumLights(), 9);
+  leftModel.render(*ctx_, Mesh::DRAW_ALL);
+  rightModel.render(*ctx_, Mesh::DRAW_ALL);
+  ctx_->clearLights();
+  end();
+  std::vector<Pixel> pixels = read(rt.get());
+  //by hand, the window saturate(1 - (d/r)^4)^2: on the left seven reds
+  //straight above at 1 (the green one is beyond its radius), 7*0.1*0.879;
+  //on the right the green one straight above at 1, 0.268, and seven reds
+  //at 1.41, 45 degrees, 7*0.1*0.707*0.5625
+  EXPECT_TRUE(isNear(pixels[0], 157, 0, 0, 3));
+  EXPECT_TRUE(isNear(pixels[1], 71, 68, 0, 3));
+}
+
 TEST_F(Drawing, MeshesShowTheirMaterialsTextures){
   Mesh mesh;
   ASSERT_TRUE(mesh.loadFromFile(writeQuadObj("picture", 0, 0, 3, 2, 0)));

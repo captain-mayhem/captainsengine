@@ -6,6 +6,7 @@
 
 #include <platform/settings.h>
 #include <platform/userdirs.h>
+#include <system/script.h>
 
 using CGE::Settings;
 
@@ -205,4 +206,24 @@ TEST(Settings, UserStoreIsSavedInTheConfigFolder){
   Settings t;
   ASSERT_TRUE(t.load(CGE::UserDirs::getConfigDir() + "/settings.ini"));
   EXPECT_EQ(t.getString("test/value"), "x");
+}
+
+TEST(Script, EngineIniKnowsThePlatform){
+  CGE::Script::init();
+  CGE::Script::instance()->initEnv();
+#if defined(__EMSCRIPTEN__)
+  const char* expected = "web";
+#elif defined(ANDROID)
+  const char* expected = "android";
+#elif defined(WIN32)
+  const char* expected = "windows";
+#else
+  const char* expected = "linux";
+#endif
+  EXPECT_EQ(CGE::Script::instance()->getStringSetting("platform"), expected);
+  //a number that isn't set, for a caller with a default
+  bool exists = true;
+  EXPECT_EQ(CGE::Script::instance()->getNumberSetting("maxMaterialTextureSize", &exists), 0);
+  EXPECT_FALSE(exists);
+  CGE::Script::kill();
 }

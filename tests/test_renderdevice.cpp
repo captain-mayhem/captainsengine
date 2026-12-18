@@ -3,6 +3,11 @@
 #include <math/matrix.h>
 #include <math/vector.h>
 #include <renderer/nulldevice.h>
+#include <renderer/material.h>
+#include <renderer/textureloader.h>
+#include <image/image.h>
+
+#include <algorithm>
 
 using namespace CGE;
 using namespace CGE::Gfx;
@@ -416,4 +421,41 @@ TEST(RenderDevice, TimersRunOneAtATime){
   EXPECT_TRUE(device->getTimerResult(second.get(), ms));
   device->endTimer(second.get());
   EXPECT_FALSE(device->getTimerResult(nullptr, ms));
+}
+
+TEST(TextureLoader, ImagesAreHalvedToFitTheLimit){
+  auto device = makeDevice();
+  Image image(3, 8, 4);
+  image.allocateData();
+  std::fill(image.getData(), image.getData() + image.getImageSize(), (unsigned char)90);
+  std::unique_ptr<Texture> full = createTexture(*device, image, false, "full");
+  ASSERT_NE(full, nullptr);
+  EXPECT_EQ(full->getDesc().width, 8);
+  EXPECT_EQ(full->getDesc().height, 4);
+  std::unique_ptr<Texture> capped = createTexture(*device, image, false, "capped", 2);
+  ASSERT_NE(capped, nullptr);
+  EXPECT_EQ(capped->getDesc().width, 2);
+  EXPECT_EQ(capped->getDesc().height, 1);
+  //image.png is 3 by 2
+  std::unique_ptr<Texture> loaded = loadTexture(*device, "image.png", false, 1);
+  ASSERT_NE(loaded, nullptr);
+  EXPECT_EQ(loaded->getDesc().width, 1);
+  EXPECT_EQ(loaded->getDesc().height, 1);
+}
+
+TEST(TextureLoader, MaterialTexturesFollowTheLimit){
+  auto device = makeDevice();
+  EXPECT_EQ(getMaterialTextureLimit(), 0);
+  setMaterialTextureLimit(4);
+  EXPECT_EQ(getMaterialTextureLimit(), 4);
+  std::unique_ptr<Image> image(new Image(4, 16, 8));
+  image->allocateData();
+  std::fill(image->getData(), image->getData() + image->getImageSize(), (unsigned char)200);
+  MaterialTexture texture(std::move(image), "big");
+  Texture* drawn = texture.getTexture(*device);
+  setMaterialTextureLimit(-3);
+  EXPECT_EQ(getMaterialTextureLimit(), 0);
+  ASSERT_NE(drawn, nullptr);
+  EXPECT_EQ(drawn->getDesc().width, 4);
+  EXPECT_EQ(drawn->getDesc().height, 2);
 }

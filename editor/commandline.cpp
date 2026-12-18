@@ -9,19 +9,25 @@
 //   couldn't be read and the properties that couldn't be read
 // --max-array <n> (before --dump): arrays are cut after n elements
 //   (default 64; 0 writes them whole)
-// --import <project folder or zip> <output folder> [--mapping <file>]
+// --scan <project>
+//   lists what a project holds (the models, materials, textures and levels)
+//   as the importer that takes it finds it
+// --import <project> <output folder> [--mapping <file>]
 //     [--max-texture <n>] [--mesh-descriptions] [--asset-folder <path>]
-//     [--light-scale <x>]
-//   imports an Unreal project's static meshes with their materials and
-//   textures as glTF models and PNG textures, and its levels as CGE levels,
-//   into the output folder, and prints what was approximated or left out
-//   (Unreal::importProject); --mapping names a JSON file that maps master
+//     [--light-scale <x>] [--only <asset>]...
+//   imports a project with the importer that takes it (for an Unreal
+//   project's folder, .uproject or zip: its static meshes with their
+//   materials and textures as glTF models and PNG textures, and its levels
+//   as CGE levels, Unreal::importProject) into the output folder, and prints
+//   what was approximated or left out; --mapping names a JSON file that maps master
 //   materials and materials, --max-texture halves textures larger than n,
 //   --mesh-descriptions reads every mesh from its package (not from its FBX
 //   file), --asset-folder is the output folder as the game's assets name it
 //   (the levels name their models and textures by it; the output folder as
 //   given by default), --light-scale the engine's brightness of a lux
-//   (0.1 by default)
+//   (0.1 by default), --only chooses a model or level (by its name in the
+//   project, as --scan lists it; more than one --only for more; a level
+//   brings the models it places)
 
 #include "commandline.h"
 
@@ -37,7 +43,7 @@
 #include <fstream>
 #include <string>
 
-#include "import/unreal/importer.h"
+#include "import/importer.h"
 #include "import/unreal/package.h"
 
 namespace{
@@ -139,12 +145,17 @@ bool readText(const std::string& path, std::string& text){
 
 int importProject(int argc, char** argv, int at){
   if (at + 2 >= argc){
-    fprintf(stderr, "usage: CGEditor --import <project folder or zip> <output folder> [--mapping <file>] [--max-texture <n>] [--mesh-descriptions] [--asset-folder <path>] [--light-scale <x>]\n");
+    fprintf(stderr, "usage: CGEditor --import <project> <output folder> [--mapping <file>] [--max-texture <n>] [--mesh-descriptions] [--asset-folder <path>] [--light-scale <x>] [--only <asset>]...\n");
     return 2;
   }
   std::string source = argv[at+1];
   std::string target = argv[at+2];
-  CGE::Unreal::ImportOptions options;
+  CGE::Importer* importer = CGE::findImporter(source);
+  if (!importer){
+    fprintf(stderr, "%s isn't a project that can be imported\n", source.c_str());
+    return 1;
+  }
+  CGE::ImportOptions options;
   for (int i = at + 3; i < argc; ++i){
     if (strcmp(argv[i], "--mapping") == 0 && i + 1 < argc){
       std::string text, error;
@@ -172,14 +183,18 @@ int importProject(int argc, char** argv, int at){
       options.lightScale = strtod(argv[i+1], nullptr);
       ++i;
     }
+    else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc){
+      options.selection.push_back(argv[i+1]);
+      ++i;
+    }
     else{
       fprintf(stderr, "unknown option %s\n", argv[i]);
       return 2;
     }
   }
-  CGE::Unreal::ImportReport report;
+  CGE::ImportReport report;
   std::string error;
-  if (!CGE::Unreal::importProject(source, target, options, report, error)){
+  if (!importer->run(source, target, options, report, error)){
     fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -190,6 +205,33 @@ int importProject(int argc, char** argv, int at){
   printf("%d models, %d materials, %d textures, %d levels written; %zu notes, %zu not imported\n",
     report.models, report.materials, report.textures, report.levels, report.notes.size(), report.errors.size());
   return report.errors.empty() ? 0 : 1;
+}
+
+int scanProject(const std::string& source){
+  CGE::Importer* importer = CGE::findImporter(source);
+  if (!importer){
+    fprintf(stderr, "%s isn't a project that can be imported\n", source.c_str());
+    return 1;
+  }
+  CGE::ImportContents contents;
+  std::string error;
+  if (!importer->scan(source, contents, error)){
+    fprintf(stderr, "%s\n", error.c_str());
+    return 1;
+  }
+  auto list = [](const char* kind, const std::vector<std::string>& names){
+    for (const std::string& name : names)
+      printf("%s %s\n", kind, name.c_str());
+  };
+  list("model", contents.models);
+  list("level", contents.levels);
+  list("material", contents.materials);
+  list("texture", contents.textures);
+  for (const std::string& line : contents.notes)
+    printf("not read: %s\n", line.c_str());
+  printf("%s: %zu models, %zu materials, %zu textures, %zu levels; %zu not read\n", contents.kind.c_str(), contents.models.size(),
+    contents.materials.size(), contents.textures.size(), contents.levels.size(), contents.notes.size());
+  return 0;
 }
 
 #ifdef WIN32
@@ -221,6 +263,20 @@ bool runCommandLine(int argc, char** argv, int& exitCode){
       attachConsole();
 #endif
       exitCode = importProject(argc, argv, i);
+      fflush(stdout);
+      fflush(stderr);
+      return true;
+    }
+    if (strcmp(argv[i], "--scan") == 0){
+#ifdef WIN32
+      attachConsole();
+#endif
+      if (i + 1 >= argc){
+        fprintf(stderr, "usage: CGEditor --scan <project>\n");
+        exitCode = 2;
+      }
+      else
+        exitCode = scanProject(argv[i+1]);
       fflush(stdout);
       fflush(stderr);
       return true;

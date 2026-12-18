@@ -118,6 +118,23 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   if (skinned)
     ctx.setJointMatrices(joints.data(), (int)joints.size());
   const std::vector<Material*>* materials = mMaterials.empty() ? nullptr : &mMaterials;
+  //the bounds in world space choose the lights when there are more than a draw takes
+  bool bounded = ctx.getNumLights() > Gfx::MAX_LIGHTS;
+  if (bounded){
+    BBox local = skinned ? mesh_->getSkinnedExtents(joints) : mesh_->getExtents();
+    const Matrix& world = ctx.model().top();
+    Vec3f lo = local.getMin(), hi = local.getMax();
+    BBox bounds;
+    for (int i = 0; i < 8; ++i){
+      Vec3f corner((i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z);
+      Vec4f p = world*Vec4f(corner.x, corner.y, corner.z, 1);
+      if (i == 0)
+        bounds = BBox(Vec3f(p.x, p.y, p.z), Vec3f(p.x, p.y, p.z));
+      else
+        bounds.addPoint(Vec3f(p.x, p.y, p.z));
+    }
+    ctx.setDrawBounds(bounds.getCenter(), bounds.getSpan().length());
+  }
   if (deviceTextures_[0]){
     Gfx::Texture* texture = ctx.getTexture();
     Gfx::Sampler* sampler = ctx.getSampler();
@@ -127,6 +144,8 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   }
   else
     mesh_->draw(ctx, part, materials);
+  if (bounded)
+    ctx.clearDrawBounds();
   if (skinned)
     ctx.setJointMatrices(nullptr, 0);
 }

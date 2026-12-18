@@ -122,7 +122,7 @@ vec3 cge_pbrShade(CGE_PbrSurface surface, vec3 position){
   vec3 lightSum = vec3(0.0);
   for (int i = 0; i < count; ++i){
     float att;
-    vec3 l = cge_lightVector(cge_lightPosition[i], cge_lightDirection[i], cge_lightAttenuation[i].x, position, att);
+    vec3 l = cge_lightVector(cge_lightPosition[i], cge_lightDirection[i], cge_lightAttenuation[i], position, att);
     vec3 lightColor = cge_srgbToLinear(cge_lightColor[i].rgb);
     lightSum += lightColor;
     float NdotL = dot(n, l);

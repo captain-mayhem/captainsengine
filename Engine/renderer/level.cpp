@@ -341,8 +341,11 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
     JsonValue& desc = json.set("light", JsonValue::object());
     desc.set("type", lightType(light.getType()));
     desc.set("color", color(light.getColor(), false));
-    if (light.getType() != Light::Directional)
+    if (light.getType() != Light::Directional){
       desc.set("attenuation", light.getAttenuation());
+      if (light.getRadius() > 0)
+        desc.set("radius", light.getRadius());
+    }
     if (light.getType() == Light::Spot)
       desc.set("cutoff", light.getCutoff());
   }
@@ -398,6 +401,7 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     Light* light = getInfo(node)->light;
     light->setColor(readColor(desc["color"], light->getColor()));
     light->setAttenuation(desc["attenuation"].getFloat(light->getAttenuation()));
+    light->setRadius(desc["radius"].getFloat(0));
     light->setCutoff(desc["cutoff"].getFloat(light->getCutoff()));
   }
   else if (type == "camera"){

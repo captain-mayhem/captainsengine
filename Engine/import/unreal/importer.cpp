@@ -188,6 +188,14 @@ std::string nameOf(const std::string& asset){
   return slash == std::string::npos ? asset : asset.substr(slash + 1);
 }
 
+//! the project of a source: a .uproject file's folder, else the source
+std::string projectFolder(const std::string& source){
+  if (lower(utf8String(utf8Path(source).extension())) != ".uproject")
+    return source;
+  fs::path folder = utf8Path(source).parent_path();
+  return folder.empty() ? std::string(".") : utf8String(folder);
+}
+
 //! A package read from the project, with its main object
 struct LoadedPackage{
   Package package;
@@ -199,7 +207,8 @@ struct LoadedPackage{
 
 class Project{
 public:
-  bool open(const std::string& source, std::string& error){
+  bool open(const std::string& path, std::string& error){
+    std::string source = projectFolder(path);
     if (!files_.open(source)){
       error = source + " is neither a folder nor a zip archive";
       return false;
@@ -291,8 +300,8 @@ public:
     return files_.read(file, data);
   }
 
-  //! reads a package and its asset's object; false with the reason in error
-  bool load(const std::string& file, LoadedPackage& out, std::string& error){
+  //! reads a package and its asset's object (or only the asset's class); false with the reason in error
+  bool load(const std::string& file, LoadedPackage& out, std::string& error, bool withObject = true){
     std::vector<uint8_t> data;
     if (!read(file, data)){
       error = "can't be read";
@@ -316,7 +325,8 @@ public:
       return false;
     }
     out.className = out.package.getClassName(exports[(size_t)out.asset]);
-    out.package.readObject((size_t)out.asset, out.object);
+    if (withObject)
+      out.package.readObject((size_t)out.asset, out.object);
     return true;
   }
 
@@ -456,32 +466,6 @@ std::unique_ptr<Image> readTextureImage(LoadedPackage& pkg, std::string& error){
   return image;
 }
 
-//! the image at half its size (each pixel the mean of four)
-std::unique_ptr<Image> halved(const Image& image){
-  int c = (int)image.getNumChannels();
-  int w = (std::max)(1, (int)image.getWidth() / 2), h = (std::max)(1, (int)image.getHeight() / 2);
-  std::unique_ptr<Image> out(new Image(c, w, h));
-  out->allocateData();
-  const unsigned char* in = image.getData();
-  unsigned char* o = out->getData();
-  int iw = (int)image.getWidth(), ih = (int)image.getHeight();
-  for (int y = 0; y < h; ++y){
-    for (int x = 0; x < w; ++x){
-      for (int k = 0; k < c; ++k){
-        int sum = 0;
-        for (int dy = 0; dy < 2; ++dy){
-          for (int dx = 0; dx < 2; ++dx){
-            int sx = (std::min)(2 * x + dx, iw - 1), sy = (std::min)(2 * y + dy, ih - 1);
-            sum += in[((size_t)sy * iw + sx) * c + k];
-          }
-        }
-        o[((size_t)y * w + x) * c + k] = (unsigned char)((sum + 2) / 4);
-      }
-    }
-  }
-  return out;
-}
-
 //! a channel of a pixel (grey images give their grey for r, g and b, 255 for a missing alpha)
 unsigned char channelAt(const Image& image, size_t pixel, int channel){
   int c = (int)image.getNumChannels();
@@ -593,7 +577,8 @@ Color4 colorOf(const Value& v, const Color4& def = {0, 0, 0, 0}){
 //! The import: the project, the caches and the report
 class Importer : public LevelAssets{
 public:
-  Importer(const ImportOptions& options, ImportReport& report) : options_(options), report_(report) {}
+  Importer(const ImportOptions& options, ImportReport& report, ImportProgress* progress)
+      : options_(options), report_(report), progress_(progress) {}
 
   bool run(const std::string& source, const std::string& target, std::string& error);
 
@@ -633,7 +618,23 @@ private:
     std::string importedName;
     std::string material;
   };
-  void importMesh(const std::string& file);
+  //! imports a static mesh's package (loaded with its object), once
+  void importMesh(const std::string& file, const LoadedPackage& pkg);
+  //! imports a static mesh a level places that wasn't chosen; false if it isn't one
+  bool importMeshOfLevel(const std::string& asset);
+  void begin(const char* stage, size_t total){
+    if (progress_)
+      progress_->begin(stage, total);
+  }
+  void advance(size_t n = 1){
+    if (progress_)
+      progress_->advance(n);
+  }
+  bool cancelled() const{
+    return progress_ && progress_->cancelled();
+  }
+  //! the written file below the target, for the report
+  void written(const fs::path& file);
   //! Unreal's basic shape (/Engine/BasicShapes/Cube) as a model; false if it isn't one
   bool basicShape(const std::string& asset);
   //! a model to be written: its file below the target, its slots for the levels
@@ -643,8 +644,12 @@ private:
 
   const ImportOptions& options_;
   ImportReport& report_;
+  ImportProgress* progress_;
   Project project_;
   fs::path target_;
+  //! the meshes imported (or tried), by asset
+  std::set<std::string> meshesDone_;
+  std::mutex writtenMutex_;
   std::map<std::string, MaterialParams> params_;
   std::map<std::string, MaterialDesc> descs_;
   std::map<std::string, TextureInfo> textures_;
@@ -1302,9 +1307,8 @@ bool Importer::writeTexture(const TextureVariant& v, std::string& error){
     return false;
   pkg = LoadedPackage();
   const TextureInfo& info = textures_.at(v.texture);
-  int maxSize = options_.maxTextureSize;
-  while (maxSize > 0 && ((int)image->getWidth() > maxSize || (int)image->getHeight() > maxSize))
-    image = halved(*image);
+  if (std::unique_ptr<Image> fitted = image->fittedTo(options_.maxTextureSize))
+    image = std::move(fitted);
   size_t n = (size_t)image->getWidth() * image->getHeight();
   std::unique_ptr<Image> out;
   bool grey = image->getNumChannels() <= 2;
@@ -1514,15 +1518,11 @@ int slotNamed(const std::vector<std::string>& importedNames, const std::vector<s
 
 }
 
-void Importer::importMesh(const std::string& file){
+void Importer::importMesh(const std::string& file, const LoadedPackage& pkg){
   std::string asset = project_.assetOfFile(file);
   std::string name = nameOf(asset);
-  LoadedPackage pkg;
-  std::string error;
-  if (!project_.load(file, pkg, error)){
-    fail(asset, error);
+  if (!meshesDone_.insert(asset).second)
     return;
-  }
   const Object& o = pkg.object;
 
   // the material slots
@@ -1916,8 +1916,32 @@ bool Importer::basicShape(const std::string& asset){
 
 // --- levels ---
 
+bool Importer::importMeshOfLevel(const std::string& asset){
+  if (meshesDone_.count(asset))
+    return false;
+  std::string file = project_.fileOf(asset, ".uasset");
+  file = file.empty() ? file : project_.find(file);
+  if (file.empty())
+    return false;
+  LoadedPackage pkg;
+  std::string error;
+  if (!project_.load(file, pkg, error)){
+    meshesDone_.insert(asset);
+    fail(asset, error);
+    return false;
+  }
+  if (pkg.className != "StaticMesh")
+    return false;
+  importMesh(file, pkg);
+  advance();
+  return true;
+}
+
 bool Importer::model(const std::string& mesh, LevelModel& out, std::string& why){
   auto found = levelModels_.find(mesh);
+  // a mesh that wasn't chosen comes with the level
+  if (found == levelModels_.end() && importMeshOfLevel(mesh))
+    found = levelModels_.find(mesh);
   if (found == levelModels_.end() && basicShape(mesh))
     found = levelModels_.find(mesh);
   if (found == levelModels_.end()){
@@ -2005,6 +2029,13 @@ void Importer::importLevel(const std::string& file){
   levels_.push_back({target_ / utf8Path(out.substr(out.find("Content/") + 8)), level});
 }
 
+void Importer::written(const fs::path& file){
+  std::error_code ec;
+  fs::path rel = fs::relative(file, target_, ec);
+  std::lock_guard<std::mutex> lock(writtenMutex_);
+  report_.files.push_back(utf8String(ec ? file : rel));
+}
+
 bool Importer::run(const std::string& source, const std::string& target, std::string& error){
   if (!project_.open(source, error))
     return false;
@@ -2023,34 +2054,93 @@ bool Importer::run(const std::string& source, const std::string& target, std::st
   if (!assetFolder_.empty())
     assetFolder_ += '/';
 
+  // what is chosen: every package and level, or the selection's
+  std::vector<std::string> packageFiles, levelFiles;
+  if (options_.selection.empty()){
+    packageFiles = project_.packages();
+    levelFiles = project_.levels();
+  }
+  else{
+    std::set<std::string> chosen;
+    for (const std::string& asset : options_.selection){
+      std::string file = project_.fileOf(asset, ".uasset");
+      std::string present = file.empty() ? std::string() : project_.find(file);
+      if (present.empty()){
+        file = project_.fileOf(asset, ".umap");
+        present = file.empty() ? std::string() : project_.find(file);
+        if (present.empty())
+          fail(asset, "isn't in the project");
+        else
+          levelFiles.push_back(present);
+      }
+      else
+        chosen.insert(present);
+    }
+    packageFiles.assign(chosen.begin(), chosen.end());
+    std::sort(levelFiles.begin(), levelFiles.end());
+    levelFiles.erase(std::unique(levelFiles.begin(), levelFiles.end()), levelFiles.end());
+  }
+
+  // the report, also when the import is cancelled (stopped)
+  bool modelsDone = false;
+  auto finish = [&](bool stopped){
+    // the materials are written in the models: counted once all models are
+    report_.materials = modelsDone ? (int)materialsWritten_.size() : 0;
+    for (const auto& entry : notes_){
+      for (const std::string& text : entry.second)
+        report_.notes.push_back(entry.first + ": " + text);
+    }
+    for (const auto& entry : errors_){
+      for (const std::string& text : entry.second)
+        report_.errors.push_back(entry.first + ": " + text);
+    }
+    std::sort(report_.files.begin(), report_.files.end());
+    report_.cancelled = stopped;
+    error.clear();
+    return true;
+  };
   // the static meshes (each package is read; the asset's class says what it is)
-  for (const std::string& file : project_.packages()){
+  begin("Reading the packages", packageFiles.size());
+  for (const std::string& file : packageFiles){
+    if (cancelled())
+      return finish(true);
     LoadedPackage pkg;
     std::string loadError;
-    if (!project_.load(file, pkg, loadError)){
+    if (!project_.load(file, pkg, loadError))
       fail(project_.assetOfFile(file), loadError);
-      continue;
-    }
-    if (pkg.className == "StaticMesh")
+    else if (pkg.className == "StaticMesh"){
       meshes_.push_back(file);
+      importMesh(file, pkg);
+    }
+    else if (!options_.selection.empty())
+      fail(project_.assetOfFile(file), "isn't a static mesh (" + pkg.className + ")");
+    advance();
   }
-  for (const std::string& file : meshes_)
-    importMesh(file);
-  std::vector<std::string> levelFiles = project_.levels();
-  for (const std::string& file : levelFiles)
+  // each level, counting the models it brings (their number isn't known before)
+  for (const std::string& file : levelFiles){
+    if (cancelled())
+      return finish(true);
+    begin(("Reading the level " + nameOf(project_.assetOfFile(file)) + ", models brought").c_str(), 0);
     importLevel(file);
+  }
 
   // the textures, in threads (reading the project is serialised in Project::read)
   std::vector<TextureVariant> todo;
   for (const auto& entry : variants_)
     todo.push_back(entry.first);
+  begin("Writing the textures", todo.size());
   std::vector<std::string> textureErrors(todo.size());
+  std::vector<char> textureDone(todo.size(), 0);
   std::atomic<size_t> next(0);
   auto work = [&](){
-    for (size_t i = next++; i < todo.size(); i = next++){
+    for (size_t i = next++; i < todo.size() && !cancelled(); i = next++){
       std::string e;
       if (!writeTexture(todo[i], e))
         textureErrors[i] = e.empty() ? std::string("can't be written") : e;
+      else
+        written(target_ / utf8Path(variantFile(todo[i])));
+      textureDone[i] = 1;
+      advance();
     }
   };
   int threads = options_.threads > 0 ? options_.threads : (int)std::thread::hardware_concurrency();
@@ -2064,61 +2154,125 @@ bool Importer::run(const std::string& source, const std::string& target, std::st
   work();
   for (std::thread& t : pool)
     t.join();
-  std::set<std::string> failedFiles;
   for (size_t i = 0; i < todo.size(); ++i){
-    if (!textureErrors[i].empty()){
+    if (!textureDone[i])
+      continue;
+    if (!textureErrors[i].empty())
       fail(todo[i].texture, textureErrors[i]);
-      failedFiles.insert(variantFile(todo[i]));
-    }
     else
       ++report_.textures;
   }
+  if (cancelled())
+    return finish(true);
 
   // the models
   ModelFile::SaveOptions saveOptions;
   saveOptions.referenceImageFiles = true;
+  begin("Writing the models", pending_.size());
   for (Pending& p : pending_){
+    if (cancelled())
+      return finish(true);
     fs::create_directories(p.path.parent_path(), ec);
     std::string saveError;
     std::vector<std::string> warnings;
-    if (!p.model->save(utf8String(p.path), saveOptions, &saveError, &warnings)){
+    if (!p.model->save(utf8String(p.path), saveOptions, &saveError, &warnings))
       fail(p.asset, saveError);
-      continue;
+    else{
+      for (const std::string& w : warnings)
+        note(p.asset, w);
+      ++report_.models;
+      written(p.path);
+      fs::path bin = p.path;
+      bin.replace_extension(".bin");
+      if (fs::exists(bin, ec))
+        written(bin);
     }
-    for (const std::string& w : warnings)
-      note(p.asset, w);
-    ++report_.models;
+    advance();
   }
+  modelsDone = true;
   // the levels
+  begin("Writing the levels", levels_.size());
   for (const auto& level : levels_){
+    if (cancelled())
+      return finish(true);
     fs::create_directories(level.first.parent_path(), ec);
     std::ofstream out(level.first, std::ios::binary);
     out << level.second.write(2);
     out.close();
     if (!out)
       fail(utf8String(level.first), "can't be written");
-    else
+    else{
       ++report_.levels;
+      written(level.first);
+    }
+    advance();
   }
-  report_.materials = (int)materialsWritten_.size();
-  for (const auto& entry : notes_){
-    for (const std::string& text : entry.second)
-      report_.notes.push_back(entry.first + ": " + text);
-  }
-  for (const auto& entry : errors_){
-    for (const std::string& text : entry.second)
-      report_.errors.push_back(entry.first + ": " + text);
-  }
-  if (meshes_.empty() && levelFiles.empty())
-    report_.notes.push_back(source + ": has no static meshes and no levels");
-  error.clear();
-  return true;
+  if (meshes_.empty() && levelFiles.empty() && options_.selection.empty())
+    notes_[source].insert("has no static meshes and no levels");
+  return finish(false);
 }
 
-bool importProject(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report, std::string& error){
+bool importProject(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report, std::string& error,
+                   ImportProgress* progress){
   report = ImportReport();
-  Importer importer(options, report);
+  Importer importer(options, report, progress);
   return importer.run(source, target, error);
+}
+
+bool ProjectImporter::canImport(const std::string& source) const{
+  fs::path path = utf8Path(source);
+  std::error_code ec;
+  if (fs::is_directory(path, ec)){
+    // the project's folder: its .uproject or its Content folder at the top
+    if (fs::is_directory(path / "Content", ec))
+      return true;
+    for (const auto& entry : fs::directory_iterator(path, ec)){
+      if (entry.is_regular_file(ec) && lower(utf8String(entry.path().extension())) == ".uproject")
+        return true;
+    }
+    return false;
+  }
+  std::string ext = lower(utf8String(path.extension()));
+  if (ext == ".uproject")
+    return fs::is_regular_file(path, ec);
+  if (ext != ".zip")
+    return false;
+  // a zip: its list of entries says
+  Project project;
+  std::string error;
+  return project.open(source, error);
+}
+
+bool ProjectImporter::scan(const std::string& source, ImportContents& contents, std::string& error, ImportProgress* progress){
+  contents = ImportContents();
+  Project project;
+  if (!project.open(source, error))
+    return false;
+  contents.kind = "Unreal Engine 4 project";
+  std::vector<std::string> packages = project.packages();
+  if (progress)
+    progress->begin("Reading the packages", packages.size());
+  for (const std::string& file : packages){
+    if (progress && progress->cancelled())
+      break;
+    LoadedPackage pkg;
+    std::string loadError;
+    std::string asset = project.assetOfFile(file);
+    if (!project.load(file, pkg, loadError, false))
+      contents.notes.push_back(asset + ": " + loadError);
+    else if (pkg.className == "StaticMesh")
+      contents.models.push_back(asset);
+    else if (pkg.className == "Material" || pkg.className == "MaterialInstanceConstant")
+      contents.materials.push_back(asset);
+    else if (pkg.className.compare(0, 7, "Texture") == 0)
+      contents.textures.push_back(asset);
+    if (progress)
+      progress->advance();
+  }
+  for (const std::string& file : project.levels())
+    contents.levels.push_back(project.assetOfFile(file));
+  error.clear();
+  return true;
 }
 
 }

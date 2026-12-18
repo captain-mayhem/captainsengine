@@ -87,12 +87,22 @@ public:
       SLOT_EMISSIVE, with the sampler of setTexture. The base colour is the
       texture of setTexture. */
   void setMaterialTextures(Texture* metallicRoughness, Texture* normal, Texture* occlusion, Texture* emissive);
-  //! the lights in world space; the first MAX_LIGHTS are used
+  //! the lights in world space, any number of them
   /*! They're copied, and taken into view space with the view at the next
-      draw. */
+      draw. A draw uses all of them while there are at most MAX_LIGHTS;
+      with more, the MAX_LIGHTS that reach the draw's bounds most
+      (setDrawBounds, chooseLights in light.h), or the first MAX_LIGHTS
+      without bounds. The light from everywhere (the materials' ambient
+      colour times the lights' colours) is that of the lights used. */
   void setLights(const std::vector<Light*>& lights);
   void clearLights();
   int getNumLights() const;
+  //! the bounds of the next draws, a sphere in world space; Model sets its own around its draws
+  void setDrawBounds(const Vec3f& center, float radius);
+  //! the next draws have no bounds: with more than MAX_LIGHTS lights, the first ones are used
+  void clearDrawBounds();
+  //! the indices of the lights the next draw uses, in their order
+  std::vector<int> getChosenLights();
   //! writes a light into entry index of uniforms, in the view space of view
   static void setLightUniforms(LightUniforms& uniforms, int index, const Light& light, const Matrix& view);
   //! the shaders that lit draws use instead of BuiltinShader::Lit and LitVertexColor (and Pbr, PbrVertexColor); nullptr for those

@@ -62,6 +62,7 @@ TEST(Level, KeepsItsNodesThroughAFile){
   level.setScript("print(\"level loaded\")");
   SceneNode* lamp = level.addLight(Light::Point);
   level.getInfo(lamp)->light->setColor(Color(1, 0.5f, 0, 1));
+  level.getInfo(lamp)->light->setRadius(7.5f);
   lamp->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 4, 0)));
   SceneNode* sun = level.addLight(Light::Directional);
   //turned to shine straight down
@@ -112,6 +113,8 @@ TEST(Level, KeepsItsNodesThroughAFile){
   ASSERT_TRUE(light);
   EXPECT_EQ(light->getType(), Light::Point);
   EXPECT_FLOAT_EQ(light->getColor().g, 0.5f);
+  EXPECT_FLOAT_EQ(light->getRadius(), 7.5f);
+  EXPECT_FLOAT_EQ(loaded.getInfo(top[2])->light->getRadius(), 0);
   EXPECT_EQ(loaded.getInfo(top[2])->light->getType(), Light::Directional);
   Vec4f loadedSun = loaded.getInfo(top[2])->light->getPosition();
   expectNear(Vec3f(loadedSun.x, loadedSun.y, loadedSun.z), Vec3f(0, 1, 0));

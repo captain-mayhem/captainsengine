@@ -4,6 +4,7 @@
 #include <cge_export.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,11 @@ namespace CGE{
 		void crop(int x, int y, int width, int height);
     void convertFormat(int numChannels);
     CGE::Image* convertImage(int numChannels) const;
+    //! the image at half its width and height (at least 1), each pixel the mean of the 2x2 it covers
+    /*! An odd last row or column is left out; a side of 1 stays 1. */
+    std::unique_ptr<Image> halved() const;
+    //! the image halved until neither side is larger than maxSize; nullptr if it fits already or maxSize is 0 or less
+    std::unique_ptr<Image> fittedTo(int maxSize) const;
   protected:
     //! Number of channels
     //! 3 means RGB, 4 is RGBA

@@ -34,7 +34,7 @@ void main(){
   vec3 position = view.xyz/view.w;
 
   float att;
-  vec3 lightvec = cge_lightVector(cge_prepassLightPosition, cge_prepassLightDirection, cge_prepassLightAttenuation.x, position, att);
+  vec3 lightvec = cge_lightVector(cge_prepassLightPosition, cge_prepassLightDirection, cge_prepassLightAttenuation, position, att);
   vec3 refl = normalize(reflect(-lightvec, normal));
   float NL = max(dot(normal, lightvec), 0.0);
   float spec = 0.0;

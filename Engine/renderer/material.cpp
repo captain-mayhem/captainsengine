@@ -111,7 +111,7 @@ Gfx::Texture* MaterialTexture::getTexture(Gfx::RenderDevice& device){
       mImage.reset(ImageLoader::load(bytes.data(), (unsigned)bytes.size(), ImageLoader::determineType(mPath)));
   }
   if (mImage)
-    mTexture = Gfx::createTexture(device, *mImage, false, mName);
+    mTexture = Gfx::createTexture(device, *mImage, false, mName, Gfx::getMaterialTextureLimit());
   mImage.reset();
   return mTexture.get();
 }

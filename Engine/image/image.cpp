@@ -155,3 +155,40 @@ CGE::Image* Image::convertImage(int numChannels) const{
   newone->convertFormat(numChannels);
   return newone;
 }
+
+std::unique_ptr<Image> Image::halved() const{
+  int c = mChannels;
+  int w = mWidth/2 > 1 ? mWidth/2 : 1;
+  int h = mHeight/2 > 1 ? mHeight/2 : 1;
+  std::unique_ptr<Image> out(new Image(c, w, h));
+  out->allocateData();
+  unsigned char* o = out->getData();
+  for (int y = 0; y < h; ++y){
+    for (int x = 0; x < w; ++x){
+      for (int k = 0; k < c; ++k){
+        int sum = 0;
+        for (int dy = 0; dy < 2; ++dy){
+          for (int dx = 0; dx < 2; ++dx){
+            int sx = 2*x + dx < mWidth ? 2*x + dx : mWidth - 1;
+            int sy = 2*y + dy < mHeight ? 2*y + dy : mHeight - 1;
+            sum += mData[((size_t)sy*mWidth + sx)*c + k];
+          }
+        }
+        o[((size_t)y*w + x)*c + k] = (unsigned char)((sum + 2)/4);
+      }
+    }
+  }
+  return out;
+}
+
+std::unique_ptr<Image> Image::fittedTo(int maxSize) const{
+  std::unique_ptr<Image> out;
+  if (maxSize <= 0)
+    return out;
+  const Image* current = this;
+  while (current->mWidth > maxSize || current->mHeight > maxSize){
+    out = current->halved();
+    current = out.get();
+  }
+  return out;
+}
