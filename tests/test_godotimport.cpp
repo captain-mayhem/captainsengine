@@ -1,0 +1,644 @@
+// Godot::importProject: a Godot 4 project, written by these tests into a
+// temporary folder (its glTF file made with ModelFile, its scenes as text),
+// imported as glTF models and CGE levels; the same from a zip, with a
+// selection and with a texture limit; and, if CGE_GODOT_SAMPLES names a
+// Godot project, that project imported.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <image/image.h>
+#include <image/loader.h>
+#include <import/godot/importer.h>
+#include <io/json.h>
+#include <io/ZipWriter.h>
+#include <mesh/mesh.h>
+#include <mesh/model.h>
+#include <mesh/modelfile.h>
+#include <renderer/material.h>
+#include <renderer/scenenode.h>
+
+using namespace CGE;
+namespace fs = std::filesystem;
+
+namespace{
+
+std::string utf8(const fs::path& p){
+  std::u8string s = p.generic_u8string();
+  return std::string(s.begin(), s.end());
+}
+
+void writeText(const fs::path& file, const std::string& text){
+  fs::create_directories(file.parent_path());
+  std::ofstream out(file, std::ios::binary);
+  out << text;
+}
+
+std::string readText(const fs::path& file){
+  std::ifstream in(file, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+//! a mesh of one triangle per submesh, each with a material of its own
+void addMesh(ModelFile& model, const std::string& name, int submeshes){
+  std::unique_ptr<Mesh> mesh(new Mesh());
+  mesh->setName(name);
+  for (int s = 0; s < submeshes; ++s){
+    int base = mesh->getNumVertices();
+    mesh->addVertex((float)s, 0, 0);
+    mesh->addVertex((float)s + 1, 0, 0);
+    mesh->addVertex((float)s, 1, 0);
+    for (int k = 0; k < 3; ++k)
+      mesh->addNormal(0, 0, 1);
+    // v from the top
+    mesh->addTexCoord(0.25f, 1 - 0.125f);
+    mesh->addTexCoord(0.75f, 1 - 0.125f);
+    mesh->addTexCoord(0.25f, 1 - 0.875f);
+    mesh->addTriangle(base, base + 1, base + 2, base, base + 1, base + 2, base, base + 1, base + 2);
+    std::unique_ptr<Material> m(new Material("GltfMaterial" + std::to_string(s)));
+    m->setShading(Material::Shading::MetallicRoughness);
+    int index = mesh->addMaterial(model.addMaterial(std::move(m)), false);
+    mesh->addSubMesh(s, 1, index);
+  }
+  Model* node = new Model(model.addMesh(std::move(mesh)));
+  node->setName(name);
+  model.getRoot()->addChild(node);
+}
+
+//! the Godot project of these tests, in a folder below the temporary folder
+fs::path makeProject(const std::string& name){
+  fs::path dir = fs::temp_directory_path() / "cge_test_godotimport" / name;
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  writeText(dir / "project.godot",
+    "; Engine configuration file.\n"
+    "config_version=5\n"
+    "\n"
+    "[application]\n"
+    "config/name=\"Fixture\"\n"
+    "config/features=PackedStringArray(\"4.3\", \"Forward Plus\")\n");
+  // the art: a glTF file with two meshes, one that no scene uses, an image
+  {
+    std::unique_ptr<ModelFile> kit = ModelFile::create();
+    addMesh(*kit, "Rock.001", 2);
+    addMesh(*kit, "Crate", 1);
+    fs::create_directories(dir / "art");
+    EXPECT_TRUE(kit->save(utf8(dir / "art/kit.glb")));
+    std::unique_ptr<ModelFile> extra = ModelFile::create();
+    addMesh(*extra, "Extra", 1);
+    EXPECT_TRUE(extra->save(utf8(dir / "art/extra.glb")));
+  }
+  Image moss(4, 8, 8);
+  for (int i = 0; i < 8 * 8 * 4; ++i)
+    moss.getData()[i] = (unsigned char)(i % 4 == 3 ? 255 : 40 * (i % 4));
+  EXPECT_TRUE(moss.savePng(utf8(dir / "art/moss.png")));
+  writeText(dir / "art/moss.png.import", "[remap]\n\nimporter=\"texture\"\nuid=\"uid://mosspng\"\n");
+  writeText(dir / "sounds/ping.wav", "RIFF....WAVE");
+  writeText(dir / "scripts/walker.gd", "extends Node3D\n");
+  writeText(dir / ".godot/imported/kit.glb-123.scn", "binary");
+
+  writeText(dir / "materials/moss.tres",
+    "[gd_resource type=\"StandardMaterial3D\" load_steps=2 format=3 uid=\"uid://mossmat\"]\n"
+    "\n"
+    "[ext_resource type=\"Texture2D\" uid=\"uid://mosspng\" path=\"res://art/moss.png\" id=\"1_moss\"]\n"
+    "\n"
+    "[resource]\n"
+    "resource_name = \"Moss\"\n"
+    "albedo_texture = ExtResource(\"1_moss\")\n"
+    "roughness = 0.6\n"
+    "uv1_scale = Vector3(2, 2, 2)\n");
+
+  // the models: a mesh with two surfaces, one found by the mesh's name alone, one without its glTF
+  writeText(dir / "props/rock.tscn",
+    "[gd_scene load_steps=4 format=4 uid=\"uid://rock\"]\n"
+    "\n"
+    "[sub_resource type=\"StandardMaterial3D\" id=\"Mat_A\"]\n"
+    "resource_name = \"Bark\"\n"
+    "cull_mode = 2\n"
+    "albedo_color = Color(0.5, 0.25, 0.125, 1)\n"
+    "metallic = 0.2\n"
+    "roughness = 0.7\n"
+    "\n"
+    "[sub_resource type=\"StandardMaterial3D\" id=\"Mat_B\"]\n"
+    "resource_name = \"Leaves\"\n"
+    "transparency = 2\n"
+    "alpha_scissor_threshold = 0.3\n"
+    "albedo_color = Color(0.2, 0.6, 0.1, 0.5)\n"
+    "emission_enabled = true\n"
+    "emission = Color(1, 0, 0, 1)\n"
+    "emission_energy_multiplier = 2.0\n"
+    "\n"
+    "[sub_resource type=\"ArrayMesh\" id=\"ArrayMesh_1\"]\n"
+    "resource_name = \"kit_Rock_001\"\n"
+    "_surfaces = [{\n"
+    "\"format\": 34896613399,\n"
+    "\"index_count\": 3,\n"
+    "\"material\": SubResource(\"Mat_A\"),\n"
+    "\"name\": \"Bark\",\n"
+    "\"primitive\": 3,\n"
+    "\"vertex_count\": 3\n"
+    "}, {\n"
+    "\"format\": 34896613399,\n"
+    "\"index_count\": 3,\n"
+    "\"material\": SubResource(\"Mat_B\"),\n"
+    "\"name\": \"Leaves\",\n"
+    "\"primitive\": 3,\n"
+    "\"vertex_count\": 3\n"
+    "}]\n"
+    "\n"
+    "[node name=\"Rock\" type=\"MeshInstance3D\"]\n"
+    "mesh = SubResource(\"ArrayMesh_1\")\n"
+    "\n"
+    "[node name=\"Body\" type=\"StaticBody3D\" parent=\".\"]\n");
+  // the material by its uid only
+  writeText(dir / "props/crate.tscn",
+    "[gd_scene load_steps=3 format=3 uid=\"uid://crate\"]\n"
+    "\n"
+    "[ext_resource type=\"Material\" uid=\"uid://mossmat\" id=\"1_moss\"]\n"
+    "\n"
+    "[sub_resource type=\"ArrayMesh\" id=\"ArrayMesh_2\"]\n"
+    "resource_name = \"Crate\"\n"
+    "_surfaces = [{\n"
+    "\"material\": ExtResource(\"1_moss\"),\n"
+    "\"primitive\": 3\n"
+    "}]\n"
+    "\n"
+    "[node name=\"Crate\" type=\"MeshInstance3D\"]\n"
+    "mesh = SubResource(\"ArrayMesh_2\")\n");
+  writeText(dir / "props/lost.tscn",
+    "[gd_scene load_steps=2 format=3]\n"
+    "\n"
+    "[sub_resource type=\"ArrayMesh\" id=\"ArrayMesh_3\"]\n"
+    "resource_name = \"nothing_Here\"\n"
+    "\n"
+    "[node name=\"Lost\" type=\"MeshInstance3D\"]\n"
+    "mesh = SubResource(\"ArrayMesh_3\")\n");
+  writeText(dir / "ui/menu.tscn",
+    "[gd_scene format=3]\n"
+    "\n"
+    "[node name=\"Menu\" type=\"Control\"]\n");
+  // a scene that is instanced and taken in: a walker with its camera
+  writeText(dir / "actors/walker.tscn",
+    "[gd_scene load_steps=2 format=3]\n"
+    "\n"
+    "[ext_resource type=\"Script\" path=\"res://scripts/walker.gd\" id=\"1_walk\"]\n"
+    "\n"
+    "[node name=\"Walker\" type=\"CharacterBody3D\"]\n"
+    "script = ExtResource(\"1_walk\")\n"
+    "\n"
+    "[node name=\"Head\" type=\"Node3D\" parent=\".\"]\n"
+    "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 0)\n"
+    "\n"
+    "[node name=\"Camera3D\" type=\"Camera3D\" parent=\"Head\"]\n"
+    "fov = 60.0\n");
+  // the level
+  writeText(dir / "levels/main.tscn",
+    "[gd_scene load_steps=9 format=3]\n"
+    "\n"
+    "[ext_resource type=\"PackedScene\" path=\"res://props/rock.tscn\" id=\"1_rock\"]\n"
+    "[ext_resource type=\"PackedScene\" path=\"res://props/crate.tscn\" id=\"2_crate\"]\n"
+    "[ext_resource type=\"PackedScene\" path=\"res://actors/walker.tscn\" id=\"3_walker\"]\n"
+    "\n"
+    "[sub_resource type=\"StandardMaterial3D\" id=\"Water\"]\n"
+    "resource_name = \"Water\"\n"
+    "transparency = 1\n"
+    "albedo_color = Color(0.2, 0.4, 1, 0.5)\n"
+    "\n"
+    "[sub_resource type=\"PlaneMesh\" id=\"PlaneMesh_1\"]\n"
+    "material = SubResource(\"Water\")\n"
+    "size = Vector2(4, 6)\n"
+    "\n"
+    "[sub_resource type=\"BoxMesh\" id=\"BoxMesh_1\"]\n"
+    "\n"
+    "[sub_resource type=\"SphereMesh\" id=\"Sphere\"]\n"
+    "radius = 1.0\n"
+    "height = 2.0\n"
+    "radial_segments = 16\n"
+    "rings = 8\n"
+    "\n"
+    "[sub_resource type=\"CylinderMesh\" id=\"Cylinder\"]\n"
+    "top_radius = 0.25\n"
+    "radial_segments = 12\n"
+    "\n"
+    "[sub_resource type=\"CapsuleMesh\" id=\"Capsule\"]\n"
+    "radius = 0.25\n"
+    "height = 1.5\n"
+    "\n"
+    "[sub_resource type=\"Environment\" id=\"Env\"]\n"
+    "ambient_light_color = Color(0.1, 0.2, 0.3, 1)\n"
+    "\n"
+    "[node name=\"Main\" type=\"Node3D\"]\n"
+    "\n"
+    "[node name=\"Rock\" parent=\".\" instance=ExtResource(\"1_rock\")]\n"
+    "transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 1, 2, 3)\n"
+    "\n"
+    "[node name=\"Marker\" type=\"Node3D\" parent=\"Rock\"]\n"
+    "\n"
+    "[node name=\"Crate\" parent=\".\" instance=ExtResource(\"2_crate\")]\n"
+    "\n"
+    "[node name=\"Ground\" type=\"Node3D\" parent=\".\"]\n"
+    "\n"
+    "[node name=\"Floor\" type=\"MeshInstance3D\" parent=\"Ground\"]\n"
+    "mesh = SubResource(\"PlaneMesh_1\")\n"
+    "\n"
+    "[node name=\"Box\" type=\"MeshInstance3D\" parent=\".\"]\n"
+    "mesh = SubResource(\"BoxMesh_1\")\n"
+    "\n"
+    "[node name=\"Ball\" type=\"MeshInstance3D\" parent=\".\"]\n"
+    "mesh = SubResource(\"Sphere\")\n"
+    "\n"
+    "[node name=\"Pipe\" type=\"MeshInstance3D\" parent=\".\"]\n"
+    "mesh = SubResource(\"Cylinder\")\n"
+    "\n"
+    "[node name=\"Pill\" type=\"MeshInstance3D\" parent=\".\"]\n"
+    "mesh = SubResource(\"Capsule\")\n"
+    "\n"
+    "[node name=\"Sun\" type=\"DirectionalLight3D\" parent=\".\"]\n"
+    "light_color = Color(1, 0.5, 0.25, 1)\n"
+    "light_energy = 2.0\n"
+    "shadow_enabled = true\n"
+    "\n"
+    "[node name=\"Bulb\" type=\"OmniLight3D\" parent=\".\"]\n"
+    "omni_range = 8.0\n"
+    "\n"
+    "[node name=\"Spot\" type=\"SpotLight3D\" parent=\".\"]\n"
+    "spot_angle = 30.0\n"
+    "\n"
+    "[node name=\"Env\" type=\"WorldEnvironment\" parent=\".\"]\n"
+    "environment = SubResource(\"Env\")\n"
+    "\n"
+    "[node name=\"Hero\" parent=\".\" instance=ExtResource(\"3_walker\")]\n"
+    "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 0)\n"
+    "\n"
+    "[node name=\"Lamp\" type=\"Node3D\" parent=\"Hero/Head\"]\n");
+  return dir;
+}
+
+fs::path targetFolder(const std::string& name){
+  fs::path dir = fs::temp_directory_path() / "cge_test_godotimport" / ("out_" + name);
+  fs::remove_all(dir);
+  return dir;
+}
+
+bool hasLine(const std::vector<std::string>& lines, const std::string& part){
+  for (const std::string& line : lines){
+    if (line.find(part) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+std::string joined(const std::vector<std::string>& lines){
+  std::string out;
+  for (const std::string& line : lines)
+    out += line + "\n";
+  return out;
+}
+
+//! a level's node by its name, depth first; nullptr if there is none
+const JsonValue* findNode(const JsonValue& nodes, const std::string& name){
+  for (const JsonValue& node : nodes.getElements()){
+    if (node["name"].getString() == name)
+      return &node;
+    if (const JsonValue* found = findNode(node["children"], name))
+      return found;
+  }
+  return nullptr;
+}
+
+std::vector<float> numbers(const JsonValue& v){
+  std::vector<float> out;
+  for (const JsonValue& e : v.getElements())
+    out.push_back(e.getFloat());
+  return out;
+}
+
+}
+
+TEST(GodotImport, ImportsModelsAndLevels){
+  fs::path project = makeProject("full");
+  fs::path target = targetFolder("full");
+  ImportOptions options;
+  options.assetFolder = "assets/fixture";
+  ImportReport report;
+  std::string error;
+  ASSERT_TRUE(Godot::importProject(utf8(project), utf8(target), options, report, error)) << error;
+  EXPECT_FALSE(report.cancelled);
+
+  // the files: the models of the scenes and of the level's own meshes, the levels, the copies
+  std::vector<std::string> expected = {
+    "actors/walker.json", "art/extra.glb", "art/moss.png",
+    "levels/main.json", "levels/main_Box.gltf", "levels/main_Box.bin", "levels/main_Ground_Floor.gltf", "levels/main_Ground_Floor.bin",
+    "levels/main_Ball.gltf", "levels/main_Ball.bin", "levels/main_Pipe.gltf", "levels/main_Pipe.bin", "levels/main_Pill.gltf", "levels/main_Pill.bin",
+    "props/crate.bin", "props/crate.gltf", "props/rock.bin", "props/rock.gltf", "sounds/ping.wav"};
+  std::sort(expected.begin(), expected.end());
+  EXPECT_EQ(expected, report.files) << joined(report.files);
+  EXPECT_EQ(8, report.models);
+  EXPECT_EQ(2, report.levels);
+  EXPECT_EQ(1, report.textures);
+  // Bark, Leaves, Moss, Water (the box's default material isn't counted)
+  EXPECT_EQ(4, report.materials);
+
+  EXPECT_TRUE(hasLine(report.errors, "res://props/lost.tscn: the mesh nothing_Here isn't in a glTF file")) << joined(report.errors);
+  EXPECT_TRUE(hasLine(report.errors, "res://props/lost.tscn: has no mesh that can be imported")) << joined(report.errors);
+  EXPECT_EQ(2u, report.errors.size()) << joined(report.errors);
+  EXPECT_TRUE(hasLine(report.notes, "res://ui/menu.tscn: has no 3D nodes: left out")) << joined(report.notes);
+  EXPECT_TRUE(hasLine(report.notes, "res://materials/moss.tres: its UV scale and offset are left out")) << joined(report.notes);
+  EXPECT_TRUE(hasLine(report.notes, "res://props/rock.tscn: plain nodes in place of: StaticBody3D (1)")) << joined(report.notes);
+  EXPECT_TRUE(hasLine(report.notes, "res://levels/main.tscn: the light Sun is brighter than the engine's lights go")) << joined(report.notes);
+  EXPECT_TRUE(hasLine(report.notes, "res://levels/main.tscn: plain nodes with their class in place of: CharacterBody3D (1), WorldEnvironment (1)"))
+    << joined(report.notes);
+
+  // the rock: the glTF mesh's geometry with the scene's materials
+  std::string loadError;
+  std::unique_ptr<ModelFile> rock = ModelFile::load(utf8(target / "props/rock.gltf"), &loadError);
+  ASSERT_TRUE(rock) << loadError;
+  ASSERT_EQ(1u, rock->getMeshes().size());
+  const Mesh& mesh = *rock->getMeshes()[0];
+  EXPECT_EQ(2, mesh.getNumTriangles());
+  std::unique_ptr<ModelFile> kit = ModelFile::load(utf8(project / "art/kit.glb"));
+  ASSERT_TRUE(kit);
+  const Mesh& source = *kit->getMeshes()[0];
+  for (int i = 0; i < 3; ++i){
+    EXPECT_EQ(source.getVertex(i).x, mesh.getVertex(i).x);
+    EXPECT_EQ(source.getVertex(i).y, mesh.getVertex(i).y);
+    EXPECT_FLOAT_EQ(source.getTexCoord(i).x, mesh.getTexCoord(i).x);
+    EXPECT_FLOAT_EQ(source.getTexCoord(i).y, mesh.getTexCoord(i).y);
+  }
+  ASSERT_EQ(2u, mesh.getSubMeshes().size());
+  const Material* bark = mesh.getMaterials()[(size_t)mesh.getSubMeshes()[0].material];
+  const Material* leaves = mesh.getMaterials()[(size_t)mesh.getSubMeshes()[1].material];
+  EXPECT_EQ("Bark", bark->getName());
+  EXPECT_NEAR(0.5f, bark->getDiffuse().r, 0.01f);
+  EXPECT_NEAR(0.25f, bark->getDiffuse().g, 0.01f);
+  EXPECT_NEAR(0.7f, bark->getRoughness(), 1e-4f);
+  EXPECT_NEAR(0.2f, bark->getMetallic(), 1e-4f);
+  EXPECT_TRUE(bark->isDoubleSided());
+  EXPECT_EQ(Material::AlphaMode::Opaque, bark->getAlphaMode());
+  EXPECT_EQ("Leaves", leaves->getName());
+  EXPECT_EQ(Material::AlphaMode::Mask, leaves->getAlphaMode());
+  EXPECT_NEAR(0.3f, leaves->getAlphaCutoff(), 1e-4f);
+  EXPECT_NEAR(0.5f, leaves->getOpacity(), 1e-4f);
+  EXPECT_FALSE(leaves->isDoubleSided());
+  EXPECT_NEAR(1.0f, leaves->getEmissive().r, 0.01f);
+  EXPECT_NEAR(2.0f, leaves->getEmissiveStrength(), 1e-4f);
+  // Godot's default roughness
+  EXPECT_NEAR(1.0f, leaves->getRoughness(), 1e-4f);
+
+  // the crate: its material from the .tres, found by its uid, with the image
+  std::unique_ptr<ModelFile> crate = ModelFile::load(utf8(target / "props/crate.gltf"), &loadError);
+  ASSERT_TRUE(crate) << loadError;
+  const Mesh& crateMesh = *crate->getMeshes()[0];
+  const Material* moss = crateMesh.getMaterials()[(size_t)crateMesh.getSubMeshes()[0].material];
+  EXPECT_EQ("Moss", moss->getName());
+  EXPECT_NEAR(0.6f, moss->getRoughness(), 1e-4f);
+  ASSERT_TRUE(moss->getDiffuseTexture());
+  EXPECT_NE(std::string::npos, moss->getDiffuseTexture()->getPath().find("art/moss.png"));
+  EXPECT_NE(std::string::npos, readText(target / "props/crate.gltf").find("\"../art/moss.png\""));
+
+  // the floor: Godot's plane, 4 by 6, facing up
+  std::unique_ptr<ModelFile> floor = ModelFile::load(utf8(target / "levels/main_Ground_Floor.gltf"), &loadError);
+  ASSERT_TRUE(floor) << loadError;
+  BBox bounds = floor->getBounds();
+  EXPECT_NEAR(4.0f, bounds.getMax().x - bounds.getMin().x, 1e-4f);
+  EXPECT_NEAR(0.0f, bounds.getMax().y - bounds.getMin().y, 1e-4f);
+  EXPECT_NEAR(6.0f, bounds.getMax().z - bounds.getMin().z, 1e-4f);
+  ASSERT_EQ(1u, floor->getMeshes().size());
+  EXPECT_EQ(2, floor->getMeshes()[0]->getNumTriangles());
+  EXPECT_NEAR(1.0f, floor->getMeshes()[0]->getStoredNormal(0).y, 1e-4f);
+  std::unique_ptr<ModelFile> box = ModelFile::load(utf8(target / "levels/main_Box.gltf"), &loadError);
+  ASSERT_TRUE(box) << loadError;
+  EXPECT_EQ(12, box->getMeshes()[0]->getNumTriangles());
+  EXPECT_NEAR(1.0f, box->getBounds().getMax().y - box->getBounds().getMin().y, 1e-4f);
+
+  // the round shapes: their sizes, and normals facing outward
+  struct Shape{
+    const char* file;
+    float width, height;
+  };
+  for (const Shape& shape : {Shape{"levels/main_Ball.gltf", 2, 2}, Shape{"levels/main_Pipe.gltf", 1, 2}, Shape{"levels/main_Pill.gltf", 0.5f, 1.5f}}){
+    std::unique_ptr<ModelFile> round = ModelFile::load(utf8(target / shape.file), &loadError);
+    ASSERT_TRUE(round) << loadError;
+    BBox b = round->getBounds();
+    // faceted: a little narrower where no ring or segment is at the widest
+    EXPECT_NEAR(shape.width, b.getMax().x - b.getMin().x, 0.05f) << shape.file;
+    EXPECT_NEAR(shape.width, b.getMax().z - b.getMin().z, 0.05f) << shape.file;
+    EXPECT_NEAR(shape.height, b.getMax().y - b.getMin().y, 1e-4f) << shape.file;
+    const Mesh& m = *round->getMeshes()[0];
+    int inward = 0;
+    for (int t = 0; t < m.getNumTriangles(); ++t){
+      const Triangle* tri = m.getTriangleIndices(t);
+      Vec3f a = m.getVertex(tri->v0), bb = m.getVertex(tri->v1), cc = m.getVertex(tri->v2);
+      Vec3f centre = (a + bb + cc) * (1.0f / 3);
+      // the face's winding and its normal both away from the middle
+      if ((bb - a).cross(cc - a).dot(centre) <= 0 || m.getStoredNormal(tri->n0).dot(a) <= 0)
+        ++inward;
+    }
+    EXPECT_EQ(0, inward) << shape.file;
+  }
+
+  // the level
+  JsonValue level;
+  ASSERT_TRUE(JsonValue::parse(readText(target / "levels/main.json"), level, &loadError)) << loadError;
+  EXPECT_EQ("CGE level", level["format"].getString());
+  ASSERT_EQ(1u, level["nodes"].getElements().size());
+  const JsonValue& main = level["nodes"].getElements()[0];
+  EXPECT_EQ("Main", main["name"].getString());
+  EXPECT_EQ("empty", main["type"].getString());
+  const JsonValue& nodes = level["nodes"];
+
+  const JsonValue* r = findNode(nodes, "Rock");
+  ASSERT_NE(nullptr, r);
+  EXPECT_EQ("model", (*r)["type"].getString());
+  EXPECT_EQ("assets/fixture/props/rock.gltf", (*r)["model"].getString());
+  EXPECT_EQ((std::vector<float>{1, 2, 3}), numbers((*r)["translation"]));
+  // a quarter turn about y
+  std::vector<float> q = numbers((*r)["rotation"]);
+  ASSERT_EQ(4u, q.size());
+  EXPECT_NEAR(0, q[0], 1e-5f);
+  EXPECT_NEAR(0.707107f, q[1], 1e-5f);
+  EXPECT_NEAR(0, q[2], 1e-5f);
+  EXPECT_NEAR(0.707107f, q[3], 1e-5f);
+  ASSERT_EQ(1u, (*r)["children"].getElements().size());
+  EXPECT_EQ("Marker", (*r)["children"].getElements()[0]["name"].getString());
+  const JsonValue* c = findNode(nodes, "Crate");
+  ASSERT_NE(nullptr, c);
+  EXPECT_EQ("assets/fixture/props/crate.gltf", (*c)["model"].getString());
+  EXPECT_EQ((std::vector<float>{0, 0, 0}), numbers((*c)["translation"]));
+
+  const JsonValue* fl = findNode(nodes, "Floor");
+  ASSERT_NE(nullptr, fl);
+  EXPECT_EQ("assets/fixture/levels/main_Ground_Floor.gltf", (*fl)["model"].getString());
+  ASSERT_NE(nullptr, findNode(nodes, "Ground"));
+  EXPECT_EQ(1u, (*findNode(nodes, "Ground"))["children"].getElements().size());
+
+  const JsonValue* sun = findNode(nodes, "Sun");
+  ASSERT_NE(nullptr, sun);
+  EXPECT_EQ("light", (*sun)["type"].getString());
+  EXPECT_EQ("directional", (*sun)["light"]["type"].getString());
+  // light_color times light_energy, at most white
+  EXPECT_EQ((std::vector<float>{1, 0.5f, 0.25f}), numbers((*sun)["light"]["color"]));
+  EXPECT_EQ("true", (*sun)["properties"]["castShadows"].getString());
+  EXPECT_EQ("2", (*sun)["properties"]["energy"].getString());
+  const JsonValue* bulb = findNode(nodes, "Bulb");
+  ASSERT_NE(nullptr, bulb);
+  EXPECT_EQ("point", (*bulb)["light"]["type"].getString());
+  EXPECT_EQ(8.0f, (*bulb)["light"]["radius"].getFloat());
+  EXPECT_EQ(1.0f, (*bulb)["light"]["attenuation"].getFloat());
+  const JsonValue* spot = findNode(nodes, "Spot");
+  ASSERT_NE(nullptr, spot);
+  EXPECT_EQ("spot", (*spot)["light"]["type"].getString());
+  EXPECT_EQ(30.0f, (*spot)["light"]["cutoff"].getFloat());
+  EXPECT_EQ(5.0f, (*spot)["light"]["radius"].getFloat());
+
+  const JsonValue* env = findNode(nodes, "Env");
+  ASSERT_NE(nullptr, env);
+  EXPECT_EQ("empty", (*env)["type"].getString());
+  EXPECT_EQ("WorldEnvironment", (*env)["properties"]["godotClass"].getString());
+  EXPECT_EQ("0.1 0.2 0.3", (*env)["properties"]["ambientColor"].getString());
+
+  // the walker, taken in under the instancing node's name and place, with the node added below its head
+  const JsonValue* hero = findNode(nodes, "Hero");
+  ASSERT_NE(nullptr, hero);
+  EXPECT_EQ("empty", (*hero)["type"].getString());
+  EXPECT_EQ((std::vector<float>{5, 0, 0}), numbers((*hero)["translation"]));
+  EXPECT_EQ("CharacterBody3D", (*hero)["properties"]["godotClass"].getString());
+  EXPECT_EQ("res://scripts/walker.gd", (*hero)["properties"]["script"].getString());
+  const JsonValue* head = findNode((*hero)["children"], "Head");
+  ASSERT_NE(nullptr, head);
+  EXPECT_EQ((std::vector<float>{0, 1.5f, 0}), numbers((*head)["translation"]));
+  ASSERT_EQ(2u, (*head)["children"].getElements().size());
+  const JsonValue& camera = (*head)["children"].getElements()[0];
+  EXPECT_EQ("camera", camera["type"].getString());
+  EXPECT_EQ(60.0f, camera["camera"]["fov"].getFloat());
+  EXPECT_TRUE(camera["camera"]["start"].getBool(false));
+  EXPECT_EQ("Lamp", (*head)["children"].getElements()[1]["name"].getString());
+
+  // the walker on its own is a level too
+  JsonValue walker;
+  ASSERT_TRUE(JsonValue::parse(readText(target / "actors/walker.json"), walker, &loadError)) << loadError;
+  EXPECT_EQ("Walker", walker["nodes"].getElements()[0]["name"].getString());
+
+  // the same project gives the same files
+  fs::path again = targetFolder("full_again");
+  ImportReport report2;
+  ASSERT_TRUE(Godot::importProject(utf8(project), utf8(again), options, report2, error)) << error;
+  ASSERT_EQ(report.files, report2.files);
+  for (const std::string& f : report.files)
+    EXPECT_EQ(readText(target / f), readText(again / f)) << f;
+}
+
+TEST(GodotImport, ImportsAZipAndASelection){
+  fs::path project = makeProject("zip");
+  fs::path zipPath = fs::temp_directory_path() / "cge_test_godotimport" / "project.zip";
+  {
+    ZipWriter zip(utf8(zipPath));
+    ASSERT_TRUE(zip.isWorking());
+    for (const auto& entry : fs::recursive_directory_iterator(project)){
+      if (!entry.is_regular_file())
+        continue;
+      std::string data = readText(entry.path());
+      ASSERT_TRUE(zip.addEntry("fixture/" + utf8(fs::relative(entry.path(), project)), data.data(), data.size()));
+    }
+  }
+  Godot::ProjectImporter importer;
+  EXPECT_TRUE(importer.canImport(utf8(zipPath)));
+  EXPECT_TRUE(importer.canImport(utf8(project)));
+  EXPECT_TRUE(importer.canImport(utf8(project / "project.godot")));
+  EXPECT_FALSE(importer.canImport(utf8(project / "art")));
+  EXPECT_FALSE(importer.canImport(utf8(project / "art/kit.glb")));
+  EXPECT_EQ("Godot 4", findImporter(utf8(project))->getName());
+
+  // the zip gives what the folder gives
+  ImportOptions options;
+  options.assetFolder = "assets";
+  ImportReport fromZip, fromFolder;
+  std::string error;
+  fs::path zipTarget = targetFolder("zip"), folderTarget = targetFolder("folder");
+  ASSERT_TRUE(importer.run(utf8(zipPath), utf8(zipTarget), options, fromZip, error)) << error;
+  ASSERT_TRUE(importer.run(utf8(project), utf8(folderTarget), options, fromFolder, error)) << error;
+  EXPECT_EQ(fromFolder.files, fromZip.files);
+  EXPECT_EQ(fromFolder.errors, fromZip.errors);
+  for (const std::string& f : fromFolder.files)
+    EXPECT_EQ(readText(folderTarget / f), readText(zipTarget / f)) << f;
+
+  // a level chosen brings its models, no other files
+  ImportOptions chosen;
+  chosen.selection = {"res://levels/main.tscn", "res://art/extra.glb", "res://nothing.tscn"};
+  ImportReport selected;
+  fs::path selTarget = targetFolder("selection");
+  ASSERT_TRUE(importer.run(utf8(project), utf8(selTarget), chosen, selected, error)) << error;
+  std::vector<std::string> expected = {
+    "art/extra.glb", "art/moss.png", "levels/main.json", "levels/main_Ball.bin", "levels/main_Ball.gltf", "levels/main_Box.bin",
+    "levels/main_Box.gltf", "levels/main_Ground_Floor.bin", "levels/main_Ground_Floor.gltf", "levels/main_Pill.bin", "levels/main_Pill.gltf",
+    "levels/main_Pipe.bin", "levels/main_Pipe.gltf",
+    "props/crate.bin", "props/crate.gltf", "props/rock.bin", "props/rock.gltf"};
+  EXPECT_EQ(expected, selected.files) << joined(selected.files);
+  EXPECT_EQ((std::vector<std::string>{"res://nothing.tscn: isn't in the project"}), selected.errors);
+
+  // the scan
+  ImportContents contents;
+  ASSERT_TRUE(importer.scan(utf8(zipPath), contents, error)) << error;
+  EXPECT_EQ("Godot 4.3 project", contents.kind);
+  EXPECT_EQ((std::vector<std::string>{"res://art/extra.glb", "res://art/kit.glb", "res://props/crate.tscn", "res://props/lost.tscn",
+                                      "res://props/rock.tscn"}), contents.models);
+  EXPECT_EQ((std::vector<std::string>{"res://actors/walker.tscn", "res://levels/main.tscn"}), contents.levels);
+  EXPECT_EQ((std::vector<std::string>{"res://levels/main.tscn::Water", "res://materials/moss.tres", "res://props/rock.tscn::Bark",
+                                      "res://props/rock.tscn::Leaves"}), contents.materials);
+  EXPECT_EQ((std::vector<std::string>{"res://art/moss.png"}), contents.textures);
+  EXPECT_TRUE(contents.notes.empty()) << joined(contents.notes);
+
+  EXPECT_FALSE(importer.scan(utf8(project / "art"), contents, error));
+  EXPECT_NE(std::string::npos, error.find("no Godot project")) << error;
+}
+
+TEST(GodotImport, HalvesTexturesToTheLimit){
+  fs::path project = makeProject("limit");
+  fs::path target = targetFolder("limit");
+  ImportOptions options;
+  options.maxTextureSize = 4;
+  ImportReport report;
+  std::string error;
+  ASSERT_TRUE(Godot::importProject(utf8(project), utf8(target), options, report, error)) << error;
+  std::unique_ptr<Image> image(ImageLoader::load(utf8(target / "art/moss.png").c_str()));
+  ASSERT_TRUE(image);
+  EXPECT_EQ(4u, image->getWidth());
+  EXPECT_EQ(4u, image->getHeight());
+}
+
+TEST(GodotImport, RefusesWhatIsntAProject){
+  fs::path dir = fs::temp_directory_path() / "cge_test_godotimport" / "empty";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  ImportOptions options;
+  ImportReport report;
+  std::string error;
+  EXPECT_FALSE(Godot::importProject(utf8(dir), utf8(targetFolder("empty")), options, report, error));
+  EXPECT_NE(std::string::npos, error.find("no Godot project")) << error;
+  EXPECT_FALSE(Godot::importProject(utf8(dir / "missing"), utf8(targetFolder("empty")), options, report, error));
+}
+
+//! the Godot project in the environment variable CGE_GODOT_SAMPLES, imported into a temporary folder
+TEST(GodotImport, SamplesImportOrSayWhy){
+  const char* samples = getenv("CGE_GODOT_SAMPLES");
+  if (!samples)
+    GTEST_SKIP() << "CGE_GODOT_SAMPLES isn't set";
+  ImportOptions options;
+  ImportReport report;
+  std::string error;
+  ASSERT_TRUE(Godot::importProject(samples, utf8(targetFolder("samples")), options, report, error)) << error;
+  for (const std::string& line : report.notes)
+    std::cout << "note    " << line << "\n";
+  for (const std::string& line : report.errors)
+    std::cout << "ERROR   " << line << "\n";
+  std::cout << report.models << " models, " << report.materials << " materials, " << report.textures << " textures, " << report.levels
+            << " levels; " << report.files.size() << " files\n";
+}

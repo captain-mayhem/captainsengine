@@ -2,6 +2,7 @@
 
 #include "importer.h"
 
+#include "godot/importer.h"
 #include "unreal/importer.h"
 
 namespace CGE{
@@ -25,7 +26,8 @@ ImportProgress::State ImportProgress::get() const{
 
 const std::vector<Importer*>& getImporters(){
   static Unreal::ProjectImporter unreal;
-  static const std::vector<Importer*> all = {&unreal};
+  static Godot::ProjectImporter godot;
+  static const std::vector<Importer*> all = {&unreal, &godot};
   return all;
 }
 
