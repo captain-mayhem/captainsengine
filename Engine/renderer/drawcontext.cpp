@@ -338,7 +338,9 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   copy4(uniforms.position[index], pos.x, pos.y, pos.z, pos.w);
   Vec3f dir = light.getDirection();
   Vec4f viewDir = normalView*Vec4f(dir.x, dir.y, dir.z, 0);
-  copy4(uniforms.direction[index], viewDir.x, viewDir.y, viewDir.z, light.getCutoff()/180.0f*3.14159265358979f);
+  //only a spot light has a cone (a point light's cutoff is left from a spot light it was, or Level::addLight's)
+  float cutoff = light.getType() == Light::Spot ? light.getCutoff() : 180.0f;
+  copy4(uniforms.direction[index], viewDir.x, viewDir.y, viewDir.z, cutoff/180.0f*3.14159265358979f);
   const Color& col = light.getColor();
   copy4(uniforms.color[index], col.r, col.g, col.b, col.a);
   copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), light.getMobility() == Light::Static ? 1.0f : 0.0f, 0);

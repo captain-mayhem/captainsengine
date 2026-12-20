@@ -31,6 +31,13 @@
 //   (0.1 by default), --only chooses a model or level (by its name in the
 //   project, as --scan lists it; more than one --only for more; a level
 //   brings the models it places)
+// --bake <level.json> [--density <n>] [--samples <n>] [--max-atlas <n>]
+//     [--threads <n>] [--seed <n>]
+//   bakes the level's lightmaps (CGE::bakeLevel: its static copies lit by
+//   its static lights) next to it as <level>_lightmap0.png, ..., writes
+//   model files that got lightmap coordinates again, and saves the level;
+//   --density is the texels per world unit (10), --samples the shadow rays
+//   per texel and light (16), --max-atlas the atlases' largest size (2048)
 
 #include "commandline.h"
 
@@ -48,6 +55,8 @@
 
 #include "import/importer.h"
 #include "import/unreal/package.h"
+#include "renderer/level.h"
+#include "renderer/lightbaker.h"
 
 namespace{
 
@@ -255,6 +264,82 @@ void attachConsole(){
 
 }
 
+namespace{
+
+int bakeLevel(int argc, char** argv, int at){
+  if (at + 1 >= argc){
+    fprintf(stderr, "usage: CGEditor --bake <level.json> [--density <n>] [--samples <n>] [--max-atlas <n>] [--threads <n>] [--seed <n>]\n");
+    return 2;
+  }
+  std::string path = argv[at+1];
+  CGE::LightBakeSettings settings;
+  for (int i = at + 2; i < argc; ++i){
+    if (i + 1 >= argc){
+      fprintf(stderr, "%s needs a value\n", argv[i]);
+      return 2;
+    }
+    if (strcmp(argv[i], "--density") == 0)
+      settings.texelsPerUnit = (float)atof(argv[i+1]);
+    else if (strcmp(argv[i], "--samples") == 0)
+      settings.shadowSamples = atoi(argv[i+1]);
+    else if (strcmp(argv[i], "--max-atlas") == 0)
+      settings.maxAtlasSize = atoi(argv[i+1]);
+    else if (strcmp(argv[i], "--threads") == 0)
+      settings.threads = atoi(argv[i+1]);
+    else if (strcmp(argv[i], "--seed") == 0)
+      settings.seed = (unsigned)strtoul(argv[i+1], nullptr, 10);
+    else{
+      fprintf(stderr, "unknown option %s\n", argv[i]);
+      return 2;
+    }
+    ++i;
+  }
+  CGE::Level level;
+  std::string error;
+  if (!level.load(path, &error)){
+    fprintf(stderr, "cannot load %s: %s\n", path.c_str(), error.c_str());
+    return 1;
+  }
+  for (const std::string& warning : level.getWarnings())
+    printf("warning: %s\n", warning.c_str());
+  std::string prefix = path;
+  size_t dot = prefix.find_last_of('.');
+  size_t slash = prefix.find_last_of("/\\");
+  if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+    prefix.erase(dot);
+  int lastPercent = -1;
+  auto progress = [&](float done, const std::string& what){
+    int percent = (int)(done*100);
+    if (percent / 10 != lastPercent / 10){
+      printf("%3d%% %s\n", percent, what.c_str());
+      fflush(stdout);
+      lastPercent = percent;
+    }
+    return true;
+  };
+  CGE::LevelBakeReport report;
+  bool baked = CGE::bakeLevel(level, prefix, settings, report, progress, &error);
+  for (const std::string& file : report.rewritten)
+    printf("written with lightmap coordinates: %s\n", file.c_str());
+  for (const std::string& warning : report.warnings)
+    printf("warning: %s\n", warning.c_str());
+  if (!baked){
+    fprintf(stderr, "cannot bake %s: %s\n", path.c_str(), error.c_str());
+    return 1;
+  }
+  for (const std::string& file : report.files)
+    printf("lightmap: %s\n", file.c_str());
+  printf("%d meshes baked with %d static lights; %lld texels, %lld of them inside other geometry\n", report.meshes, report.lights,
+    report.texels, report.insideTexels);
+  if (!level.save(path, &error)){
+    fprintf(stderr, "cannot save %s: %s\n", path.c_str(), error.c_str());
+    return 1;
+  }
+  return 0;
+}
+
+}
+
 bool runCommandLine(int argc, char** argv, int& exitCode){
   size_t maxArray = 64;
   for (int i = 1; i < argc; ++i){
@@ -268,6 +353,15 @@ bool runCommandLine(int argc, char** argv, int& exitCode){
       attachConsole();
 #endif
       exitCode = importProject(argc, argv, i);
+      fflush(stdout);
+      fflush(stderr);
+      return true;
+    }
+    if (strcmp(argv[i], "--bake") == 0){
+#ifdef WIN32
+      attachConsole();
+#endif
+      exitCode = bakeLevel(argc, argv, i);
       fflush(stdout);
       fflush(stderr);
       return true;

@@ -69,6 +69,10 @@ public:
       (DrawContext::isDrawingShadows), but still receive shadows. */
   void setCastShadows(bool cast) { mCastShadows = cast; }
   bool getCastShadows() const { return mCastShadows; }
+  //! whether the node doesn't move, so the lightmap baker bakes it; on by default
+  /*! Only the node's own flag: a node is baked if it and all above it are static. */
+  void setStatic(bool isStatic) { mStatic = isStatic; }
+  bool isStatic() const { return mStatic; }
   //! renders the node and its children in the context's model matrix times the node's transformation
   /*! A plain node draws nothing itself; Model draws its mesh. */
   /*! Nothing while the shadow maps are drawn if the node doesn't cast shadows. */
@@ -92,6 +96,8 @@ protected:
   std::vector<SceneNode*> mChildren;
   //! whether it casts shadows
   bool mCastShadows = true;
+  //! whether it doesn't move
+  bool mStatic = true;
 };
 
 }

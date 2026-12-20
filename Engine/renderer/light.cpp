@@ -8,6 +8,7 @@ using namespace CGE;
 Light::Light(Type t, const Vec3f val) : mSpotDirection(0,0,1), mSpotCutoff(180), mAttenuation(0.1f), mColor(){
   mType = t;
   mPosition = val;
+  mSourceRadius = defaultSourceRadius(t);
   if (t == Directional)
     mPosition.w = 0.0f;
   else if (t == Point)

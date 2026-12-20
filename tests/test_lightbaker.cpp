@@ -1,0 +1,794 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <vector>
+
+#include <image/image.h>
+#include <image/loader.h>
+#include <io/json.h>
+#include <mesh/mesh.h>
+#include <mesh/model.h>
+#include <mesh/modelfile.h>
+#include <platform/assets.h>
+#include <renderer/bvh.h>
+#include <renderer/level.h>
+#include <renderer/light.h>
+#include <renderer/lightbaker.h>
+#include <renderer/lightmap.h>
+#include <renderer/material.h>
+#include <renderer/objecttypes.h>
+
+using namespace CGE;
+
+// The lightmap baker without a render device: the rays' BVH, the lightmap
+// coordinates' unwrapping, the direct light and its shadows, the atlases,
+// and a level's bake with its files.
+
+namespace{
+
+const float kPi = 3.14159265358979f;
+
+std::string tempFile(const std::string& name){
+  return testing::TempDir()+name;
+}
+
+//! adds a quad a, b, c, d facing along normal (the corners in either order), with lightmap coordinates (0,0), (1,0), (1,1), (0,1) at them
+void addQuad(Mesh& mesh, Vec3f a, Vec3f b, Vec3f c, Vec3f d, const Vec3f& normal, bool lightmap = true){
+  int first = mesh.getNumVertices();
+  Vec3f corners[4] = {a, b, c, d};
+  Vec2f coords[4] = {Vec2f(0, 0), Vec2f(1, 0), Vec2f(1, 1), Vec2f(0, 1)};
+  for (int k = 0; k < 4; ++k){
+    mesh.addVertex(corners[k]);
+    mesh.addNormal(normal.x, normal.y, normal.z);
+    if (lightmap)
+      mesh.addLightmapCoord(coords[k].x, coords[k].y);
+  }
+  bool along = (b-a).cross(c-a).dot(normal) > 0;
+  int i[4] = {first, first+1, first+2, first+3};
+  if (!along)
+    std::swap(i[1], i[3]);
+  mesh.addTriangle(i[0], i[1], i[2], -1, -1, -1, i[0], i[1], i[2]);
+  mesh.addTriangle(i[0], i[2], i[3], -1, -1, -1, i[0], i[2], i[3]);
+}
+
+void finish(Mesh& mesh){
+  mesh.addSubMesh(0, mesh.getNumTriangles(), 0);
+}
+
+//! a quad at height y from (x0, z0) to (x1, z1), facing up or down; its lightmap's u along x, v along z
+std::unique_ptr<Mesh> flat(float x0, float z0, float x1, float z1, float y, bool up = true, bool lightmap = true){
+  std::unique_ptr<Mesh> mesh(new Mesh());
+  addQuad(*mesh, Vec3f(x0, y, z0), Vec3f(x1, y, z0), Vec3f(x1, y, z1), Vec3f(x0, y, z1), Vec3f(0, up ? 1.0f : -1.0f, 0), lightmap);
+  finish(*mesh);
+  return mesh;
+}
+
+//! a closed box facing outwards, without lightmap coordinates
+std::unique_ptr<Mesh> box(Vec3f lo, Vec3f hi){
+  std::unique_ptr<Mesh> mesh(new Mesh());
+  for (int axis = 0; axis < 3; ++axis){
+    for (int side = 0; side < 2; ++side){
+      float at = side ? hi[axis] : lo[axis];
+      int u = (axis+1)%3, v = (axis+2)%3;
+      Vec3f p[4];
+      float us[4] = {lo[u], hi[u], hi[u], lo[u]};
+      float vs[4] = {lo[v], lo[v], hi[v], hi[v]};
+      for (int k = 0; k < 4; ++k){
+        p[k][axis] = at;
+        p[k][u] = us[k];
+        p[k][v] = vs[k];
+      }
+      Vec3f normal(0, 0, 0);
+      normal[axis] = side ? 1.0f : -1.0f;
+      addQuad(*mesh, p[0], p[1], p[2], p[3], normal, false);
+    }
+  }
+  finish(*mesh);
+  return mesh;
+}
+
+LightBakeInstance instance(Mesh* mesh, bool receives = true, const Matrix& world = Matrix(Matrix::Identity)){
+  LightBakeInstance result;
+  result.mesh = mesh;
+  result.receives = receives;
+  result.world = world;
+  return result;
+}
+
+//! where a floor's texel (from flat(-1, -1, 1, 1, 0)) is in the world; false if the texel isn't the floor's
+bool floorTexel(const LightBakeResult& result, int instance, int x, int y, Vec3f& position){
+  const LightBakeResult::Place& place = result.places[instance];
+  float width = (float)result.widths[place.atlas];
+  float height = (float)result.heights[place.atlas];
+  float u = (x+0.5f-place.offset.x*width)/(place.scale.x*width);
+  float v = (y+0.5f-place.offset.y*height)/(place.scale.y*height);
+  if (u <= 0 || u >= 1 || v <= 0 || v >= 1)
+    return false;
+  position = Vec3f(2*u-1, 0, 2*v-1);
+  return true;
+}
+
+//! calls f(x, y, position, light) for each texel of the floor (instance 0)
+template<typename F>
+int forFloor(const LightBakeResult& result, F f){
+  int atlas = result.places[0].atlas;
+  int count = 0;
+  for (int y = 0; y < result.heights[atlas]; ++y){
+    for (int x = 0; x < result.widths[atlas]; ++x){
+      Vec3f position;
+      if (!floorTexel(result, 0, x, y, position))
+        continue;
+      f(x, y, position, result.light[atlas][(size_t)y*result.widths[atlas]+x]);
+      ++count;
+    }
+  }
+  return count;
+}
+
+//! whether two bakes' light is the same to the bit (Vec3f's == allows for an error)
+bool sameLight(const LightBakeResult& a, const LightBakeResult& b){
+  if (a.light.size() != b.light.size())
+    return false;
+  for (size_t i = 0; i < a.light.size(); ++i){
+    if (a.light[i].size() != b.light[i].size())
+      return false;
+    for (size_t j = 0; j < a.light[i].size(); ++j){
+      if (a.light[i][j].x != b.light[i][j].x || a.light[i][j].y != b.light[i][j].y || a.light[i][j].z != b.light[i][j].z)
+        return false;
+    }
+  }
+  return true;
+}
+
+float srgbToLinear(float c){
+  return c <= 0.04045f ? c/12.92f : std::pow((c+0.055f)/1.055f, 2.4f);
+}
+
+//! Moeller and Trumbore, both sides: the distance or -1
+float bruteHit(const Vec3f& o, const Vec3f& d, const Vec3f& a, const Vec3f& b, const Vec3f& c){
+  Vec3f e1 = b-a, e2 = c-a;
+  Vec3f p = d.cross(e2);
+  float det = e1.dot(p);
+  if (std::fabs(det) < 1e-20f)
+    return -1;
+  Vec3f s = o-a;
+  float u = s.dot(p)/det;
+  if (u < 0 || u > 1)
+    return -1;
+  Vec3f q = s.cross(e1);
+  float v = d.dot(q)/det;
+  if (v < 0 || u+v > 1)
+    return -1;
+  float t = e2.dot(q)/det;
+  return t > 0 ? t : -1;
+}
+
+}
+
+TEST(TriangleBvh, FindsTheHitsThatTryingEveryTriangleFinds){
+  std::mt19937 random(7);
+  std::uniform_real_distribution<float> place(-5, 5), size(-0.8f, 0.8f), unit(-1, 1);
+  std::vector<Vec3f> corners;
+  for (int i = 0; i < 400; ++i){
+    Vec3f center(place(random), place(random), place(random));
+    for (int k = 0; k < 3; ++k)
+      corners.push_back(center+Vec3f(size(random), size(random), size(random)));
+  }
+  TriangleBvh bvh;
+  bvh.build(corners);
+  EXPECT_EQ(bvh.getNumTriangles(), 400);
+  int hits = 0;
+  for (int r = 0; r < 2000; ++r){
+    Vec3f origin(place(random), place(random), place(random));
+    Vec3f dir = Vec3f(unit(random), unit(random), unit(random)).normalized();
+    float tMax = r % 2 ? 3.0f : 100.0f;
+    float best = tMax;
+    int bestTriangle = -1;
+    for (int i = 0; i < 400; ++i){
+      float t = bruteHit(origin, dir, corners[3*i], corners[3*i+1], corners[3*i+2]);
+      if (t > 0 && t < best){
+        best = t;
+        bestTriangle = i;
+      }
+    }
+    TriangleBvh::Hit hit;
+    bool found = bvh.intersect(origin, dir, tMax, hit);
+    ASSERT_EQ(found, bestTriangle >= 0) << r;
+    EXPECT_EQ(bvh.occluded(origin, dir, tMax), found) << r;
+    if (found){
+      ++hits;
+      EXPECT_EQ(hit.triangle, bestTriangle) << r;
+      EXPECT_NEAR(hit.t, best, 1e-4f) << r;
+    }
+  }
+  //the rays meet triangles often enough to say something
+  EXPECT_GT(hits, 200);
+}
+
+TEST(TriangleBvh, TellsTheFrontFromTheBackAndFiltersHits){
+  //counter-clockwise seen from +z: its front faces +z
+  std::vector<Vec3f> corners = {Vec3f(-1, -1, 0), Vec3f(1, -1, 0), Vec3f(0, 1, 0), Vec3f(-1, -1, -1), Vec3f(1, -1, -1), Vec3f(0, 1, -1)};
+  TriangleBvh bvh;
+  bvh.build(corners);
+  TriangleBvh::Hit hit;
+  ASSERT_TRUE(bvh.intersect(Vec3f(0, 0, 1), Vec3f(0, 0, -1), 10, hit));
+  EXPECT_TRUE(hit.front);
+  EXPECT_EQ(hit.triangle, 0);
+  EXPECT_NEAR(hit.t, 1, 1e-6f);
+  ASSERT_TRUE(bvh.intersect(Vec3f(0, 0, -0.5f), Vec3f(0, 0, 1), 10, hit));
+  EXPECT_FALSE(hit.front);
+  //the barycentric coordinates are of the second and third corners
+  ASSERT_TRUE(bvh.intersect(Vec3f(0, 0.9f, 1), Vec3f(0, 0, -1), 10, hit));
+  EXPECT_NEAR(hit.u, 0.025f, 1e-5f);
+  EXPECT_NEAR(hit.v, 0.95f, 1e-5f);
+  //a filter that refuses the first triangle: the ray goes on to the second
+  auto skipFirst = [](int triangle, float, float){ return triangle != 0; };
+  ASSERT_TRUE(bvh.intersect(Vec3f(0, 0, 1), Vec3f(0, 0, -1), 10, hit, skipFirst));
+  EXPECT_EQ(hit.triangle, 1);
+  EXPECT_FALSE(bvh.occluded(Vec3f(0, 0, 1), Vec3f(0, 0, -1), 1.5f, skipFirst));
+  EXPECT_FALSE(bvh.occluded(Vec3f(0, 0, 1), Vec3f(0, 0, -1), 0.5f));
+  //nothing to hit
+  TriangleBvh empty;
+  empty.build({});
+  EXPECT_FALSE(empty.occluded(Vec3f(0, 0, 0), Vec3f(1, 0, 0), 10));
+}
+
+TEST(LightBaker, UnwrapsMeshesIntoChartsThatDoNotOverlap){
+  std::unique_ptr<Mesh> mesh = box(Vec3f(-1, -0.5f, -2), Vec3f(1, 0.5f, 2));
+  Vec3f before[12][3];
+  for (int t = 0; t < 12; ++t){
+    for (int k = 0; k < 3; ++k)
+      before[t][k] = mesh->getVertex(mesh->getTriangleIndices(t)->data[k]);
+  }
+  std::string error;
+  ASSERT_TRUE(mesh->unwrapLightmapCoords(10, 2, &error)) << error;
+  ASSERT_TRUE(mesh->hasLightmapCoords());
+  EXPECT_EQ(mesh->getNumLightmapCoords(), mesh->getNumVertices());
+  //the triangles are where they were
+  for (int t = 0; t < 12; ++t){
+    for (int k = 0; k < 3; ++k)
+      EXPECT_EQ(mesh->getVertex(mesh->getTriangleIndices(t)->data[k]), before[t][k]);
+  }
+  //in the unit square, without overlaps: no point of the square is in two triangles
+  for (int i = 0; i < mesh->getNumLightmapCoords(); ++i){
+    Vec2f c = mesh->getLightmapCoord(i);
+    EXPECT_GE(c.x, 0.0f);
+    EXPECT_LE(c.x, 1.0f);
+    EXPECT_GE(c.y, 0.0f);
+    EXPECT_LE(c.y, 1.0f);
+  }
+  const int kGrid = 200;
+  int covered = 0;
+  for (int gy = 0; gy < kGrid; ++gy){
+    for (int gx = 0; gx < kGrid; ++gx){
+      float px = (gx+0.5f)/kGrid, py = (gy+0.5f)/kGrid;
+      int inside = 0;
+      for (int t = 0; t < 12; ++t){
+        const Triangle* tri = mesh->getTriangleIndices(t);
+        Vec2f a = mesh->getLightmapCoord(tri->data[0]);
+        Vec2f b = mesh->getLightmapCoord(tri->data[1]);
+        Vec2f c = mesh->getLightmapCoord(tri->data[2]);
+        float area = (b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y);
+        float w0 = ((b.x-px)*(c.y-py)-(c.x-px)*(b.y-py))/area;
+        float w1 = ((c.x-px)*(a.y-py)-(a.x-px)*(c.y-py))/area;
+        if (w0 > 1e-4f && w1 > 1e-4f && 1-w0-w1 > 1e-4f)
+          ++inside;
+      }
+      EXPECT_LE(inside, 1) << gx << " " << gy;
+      covered += inside;
+    }
+  }
+  //and they fill a good part of it
+  EXPECT_GT(covered, kGrid*kGrid/4);
+}
+
+TEST(LightBaker, BakesTheDirectLightOfAPointLight){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  Light light(Light::Point, Vec3f(0.3f, 1, 0.2f));
+  light.setAttenuation(0.5f);
+  light.setColor(Color(1, 0.5f, 0.25f, 1));
+  light.setSourceRadius(0);
+  LightBakeSettings settings;
+  LightBakeResult result;
+  std::string error;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {&light}, settings, result, LightBakeProgress(), &error)) << error;
+  ASSERT_EQ(result.images.size(), 1u);
+  ASSERT_EQ(result.places[0].atlas, 0);
+  //2 by 2 units at 10 texels a unit: 20 texels wide, with the padding in a 32 wide atlas
+  EXPECT_EQ(result.widths[0], 32);
+  EXPECT_NEAR(result.places[0].scale.x*result.widths[0], 20, 1e-4f);
+  Vec3f tint(srgbToLinear(1), srgbToLinear(0.5f), srgbToLinear(0.25f));
+  int count = forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f& baked){
+    Vec3f toLight = Vec3f(0.3f, 1, 0.2f)-p;
+    float d = toLight.length();
+    float expected = toLight.y/d/(1+0.5f*d*d);
+    EXPECT_NEAR(baked.x, tint.x*expected, 1e-4f) << x << " " << y;
+    EXPECT_NEAR(baked.y, tint.y*expected, 1e-4f) << x << " " << y;
+    EXPECT_NEAR(baked.z, tint.z*expected, 1e-4f) << x << " " << y;
+  });
+  EXPECT_EQ(count, 400);
+  //the RGBM image holds the same light
+  const Image& image = *result.images[0];
+  const LightBakeResult::Place& place = result.places[0];
+  int x = (int)(place.offset.x*32)+10, y = (int)(place.offset.y*32)+5;
+  uint8_t rgbm[4];
+  for (int c = 0; c < 4; ++c)
+    rgbm[c] = image.getPixelChannel(x, y, c);
+  Vec3f decoded = decodeRgbm(rgbm);
+  Vec3f exact = result.light[0][(size_t)y*32+x];
+  EXPECT_NEAR(decoded.x, exact.x, 0.02f);
+  EXPECT_NEAR(decoded.z, exact.z, 0.02f);
+}
+
+TEST(LightBaker, SpotLightsLightOnlyTheirConeAndLightsBelowASurfaceNone){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  //straight down from 1 above: a cone of 30 degrees reaches out to tan(30) = 0.577
+  Light spot(Vec3f(0, 1, 0), Vec3f(0, -1, 0), 30);
+  spot.setAttenuation(0);
+  Light below(Light::Point, Vec3f(0, -1, 0));
+  //a point light keeps a cutoff it was given (Level::addLight's 30), but has no cone
+  below.setCutoff(30);
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {&spot, &below}, LightBakeSettings(), result));
+  forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f& baked){
+    float r = std::sqrt(p.x*p.x+p.z*p.z);
+    if (r < 0.5f)
+      EXPECT_NEAR(baked.x, 1/std::sqrt(1+r*r), 1e-4f) << x << " " << y;
+    else if (r > 0.65f)
+      EXPECT_EQ(baked.x, 0.0f) << x << " " << y;
+  });
+}
+
+TEST(LightBaker, PointLightsHaveNoCone){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  Light light(Light::Point, Vec3f(0, 1, 0));
+  light.setAttenuation(0);
+  light.setCutoff(30);
+  light.setDirection(Vec3f(0, 0, -1));
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {&light}, LightBakeSettings(), result));
+  forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f& baked){
+    EXPECT_NEAR(baked.x, 1/(Vec3f(0, 1, 0)-p).length(), 1e-4f) << x << " " << y;
+  });
+}
+
+TEST(LightBaker, DoubleSidedSurfacesAreLitFromEitherSide){
+  //floors facing down, under a sun straight above: only the double-sided one is lit
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0, false);
+  Material leaf("leaf");
+  leaf.setDoubleSided(true);
+  int index = floor->addMaterial(&leaf, false);
+  floor->addSubMesh(0, floor->getNumTriangles(), index);
+  Light sun(Light::Directional, Vec3f(0, 1, 0));
+  sun.setSourceRadius(0);
+  LightBakeInstance twoSided = instance(floor.get());
+  twoSided.materials.assign(index+1, nullptr);
+  twoSided.materials[index] = &leaf;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({twoSided}, {&sun}, LightBakeSettings(), result));
+  EXPECT_EQ(forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
+    EXPECT_NEAR(baked.x, 1.0f, 1e-5f) << x << " " << y;
+  }), 400);
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {&sun}, LightBakeSettings(), result));
+  forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
+    EXPECT_EQ(baked.x, 0.0f) << x << " " << y;
+  });
+}
+
+TEST(LightBaker, BlockersCastShadows){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  std::unique_ptr<Mesh> blocker = flat(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f, false, false);
+  Light sun(Light::Directional, Vec3f(0, 1, 0));
+  sun.setSourceRadius(0);
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(blocker.get(), false)}, {&sun}, LightBakeSettings(), result));
+  EXPECT_EQ(result.places[1].atlas, -1);
+  int dark = 0, lit = 0;
+  forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f& baked){
+    float edge = (std::max)(std::fabs(p.x), std::fabs(p.z));
+    if (edge < 0.45f){
+      EXPECT_EQ(baked.x, 0.0f) << x << " " << y;
+      ++dark;
+    }
+    else if (edge > 0.55f){
+      EXPECT_NEAR(baked.x, 1.0f, 1e-5f) << x << " " << y;
+      ++lit;
+    }
+  });
+  EXPECT_EQ(dark, 64);
+  EXPECT_GT(lit, 200);
+}
+
+TEST(LightBaker, LargerSourcesCastSofterShadowsTheSameWayEachTime){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  //half of the floor under a blocker halfway up to the light
+  std::unique_ptr<Mesh> blocker = flat(-3, -3, 0, 3, 1, false, false);
+  Light light(Light::Point, Vec3f(0, 2, 0));
+  light.setAttenuation(0);
+  std::vector<LightBakeInstance> instances = {instance(floor.get()), instance(blocker.get(), false)};
+  auto penumbra = [&](const LightBakeResult& result){
+    int between = 0;
+    forFloor(result, [&](int, int, const Vec3f& p, const Vec3f& baked){
+      float full = 2/(Vec3f(0, 2, 0)-p).length();
+      float share = baked.x/full;
+      if (share > 0.02f && share < 0.98f)
+        ++between;
+    });
+    return between;
+  };
+  LightBakeSettings settings;
+  LightBakeResult hard;
+  light.setSourceRadius(0);
+  ASSERT_TRUE(bakeLightmaps(instances, {&light}, settings, hard));
+  EXPECT_EQ(penumbra(hard), 0);
+  //a bulb of radius 0.3 at twice the blocker's height: a penumbra about 0.6 wide, 6 texels
+  light.setSourceRadius(0.3f);
+  settings.shadowSamples = 64;
+  settings.threads = 1;
+  LightBakeResult soft;
+  ASSERT_TRUE(bakeLightmaps(instances, {&light}, settings, soft));
+  EXPECT_GE(penumbra(soft), 20*4);
+  EXPECT_LE(penumbra(soft), 20*8);
+  //the same seed: the same light, on any number of threads
+  settings.threads = 4;
+  LightBakeResult threaded;
+  ASSERT_TRUE(bakeLightmaps(instances, {&light}, settings, threaded));
+  EXPECT_TRUE(sameLight(soft, threaded));
+  //another seed: other samples
+  settings.seed = 2;
+  LightBakeResult reseeded;
+  ASSERT_TRUE(bakeLightmaps(instances, {&light}, settings, reseeded));
+  EXPECT_FALSE(sameLight(soft, reseeded));
+  //the sun's size too
+  Light sun(Light::Directional, Vec3f(0, 1, 0));
+  EXPECT_EQ(sun.getSourceRadius(), Light::kDefaultSunRadius);
+  sun.setSourceRadius(10);
+  LightBakeResult sunny;
+  ASSERT_TRUE(bakeLightmaps(instances, {&sun}, settings, sunny));
+  EXPECT_GT(penumbra(sunny), 0);
+}
+
+TEST(LightBaker, TexelsInsideOtherGeometryTakeTheirNeighboursLight){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  //a box standing in the floor, through it
+  std::unique_ptr<Mesh> pillar = box(Vec3f(-0.32f, -0.2f, -0.32f), Vec3f(0.32f, 0.5f, 0.32f));
+  //lit from the side, low: without the test, the texels inside would be dark
+  Light sun(Light::Directional, Vec3f(1, 0.2f, 0));
+  sun.setSourceRadius(0);
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(pillar.get(), false)}, {&sun}, LightBakeSettings(), result));
+  int atlas = result.places[0].atlas;
+  int inside = 0;
+  forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f&){
+    bool marked = result.inside[atlas][(size_t)y*result.widths[atlas]+x] != 0;
+    float edge = (std::max)(std::fabs(p.x), std::fabs(p.z));
+    if (edge < 0.3f){
+      EXPECT_TRUE(marked) << x << " " << y;
+      ++inside;
+    }
+    else if (edge > 0.34f)
+      EXPECT_FALSE(marked) << x << " " << y;
+  });
+  EXPECT_EQ(inside, 36);
+  //the texels just inside the pillar's lit side (+x) take the light from beyond it
+  float cosine = Vec3f(1, 0.2f, 0).normalized().y;
+  int width = result.widths[atlas];
+  forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f& baked){
+    if (p.x > 0.2f && p.x < 0.3f && std::fabs(p.z) < 0.2f)
+      EXPECT_NEAR(baked.x, cosine, 1e-4f) << x << " " << y;
+  });
+  (void)width;
+}
+
+TEST(LightBaker, MasksLetLightThroughWhereTheirTextureIsClear){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  //a blocker whose texture is clear on its half at x < 0
+  std::unique_ptr<Mesh> blocker(new Mesh());
+  Vec3f corners[4] = {Vec3f(-1, 0.5f, -1), Vec3f(1, 0.5f, -1), Vec3f(1, 0.5f, 1), Vec3f(-1, 0.5f, 1)};
+  float us[4] = {0, 1, 1, 0}, vs[4] = {0, 0, 1, 1};
+  for (int k = 0; k < 4; ++k){
+    blocker->addVertex(corners[k]);
+    blocker->addTexCoord(us[k], 1-vs[k]);
+    blocker->addNormal(0, -1, 0);
+  }
+  blocker->addTriangle(0, 1, 2, 0, 1, 2, 0, 1, 2);
+  blocker->addTriangle(0, 2, 3, 0, 2, 3, 0, 2, 3);
+  std::unique_ptr<Image> texture(new Image(4, 4, 4));
+  texture->allocateData();
+  for (int y = 0; y < 4; ++y){
+    for (int x = 0; x < 4; ++x){
+      unsigned char* pixel = texture->getData()+(y*4+x)*4;
+      pixel[0] = pixel[1] = pixel[2] = 255;
+      pixel[3] = x < 2 ? 0 : 255;
+    }
+  }
+  Material mask("mask");
+  mask.setAlphaMode(Material::AlphaMode::Mask);
+  mask.setDiffuseTexture(std::make_shared<MaterialTexture>(std::move(texture), "mask"));
+  int index = blocker->addMaterial(&mask, false);
+  blocker->addSubMesh(0, 2, index);
+  LightBakeInstance masked = instance(blocker.get(), false);
+  masked.materials.assign(index+1, nullptr);
+  masked.materials[index] = &mask;
+  Light sun(Light::Directional, Vec3f(0, 1, 0));
+  sun.setSourceRadius(0);
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), masked}, {&sun}, LightBakeSettings(), result));
+  EXPECT_TRUE(result.warnings.empty());
+  forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f& baked){
+    if (p.x < -0.05f)
+      EXPECT_NEAR(baked.x, 1.0f, 1e-5f) << x << " " << y;
+    else if (p.x > 0.05f)
+      EXPECT_EQ(baked.x, 0.0f) << x << " " << y;
+  });
+}
+
+TEST(LightBaker, PacksMeshesIntoAtlasesApart){
+  std::vector<std::unique_ptr<Mesh>> meshes;
+  std::vector<LightBakeInstance> instances;
+  std::mt19937 random(3);
+  std::uniform_real_distribution<float> size(0.2f, 2.5f);
+  for (int i = 0; i < 30; ++i){
+    float s = size(random);
+    meshes.push_back(flat(0, 0, s, s, (float)i));
+    instances.push_back(instance(meshes.back().get()));
+  }
+  LightBakeSettings settings;
+  settings.maxAtlasSize = 64;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps(instances, {}, settings, result));
+  EXPECT_GT(result.images.size(), 1u);
+  struct Box{ int atlas; float x0, y0, x1, y1; };
+  std::vector<Box> boxes;
+  for (size_t i = 0; i < instances.size(); ++i){
+    const LightBakeResult::Place& place = result.places[i];
+    ASSERT_GE(place.atlas, 0);
+    float w = (float)result.widths[place.atlas], h = (float)result.heights[place.atlas];
+    EXPECT_LE(w, 64.0f);
+    Box b{place.atlas, place.offset.x*w, place.offset.y*h, (place.offset.x+place.scale.x)*w, (place.offset.y+place.scale.y)*h};
+    EXPECT_GE(b.x0, settings.padding-1e-3f);
+    EXPECT_GE(b.y0, settings.padding-1e-3f);
+    EXPECT_LE(b.x1, w+1e-3f);
+    EXPECT_LE(b.y1, h+1e-3f);
+    boxes.push_back(b);
+  }
+  for (size_t i = 0; i < boxes.size(); ++i){
+    for (size_t j = i+1; j < boxes.size(); ++j){
+      if (boxes[i].atlas != boxes[j].atlas)
+        continue;
+      //at least the padding between them
+      bool apart = boxes[i].x1+settings.padding <= boxes[j].x0+1e-3f || boxes[j].x1+settings.padding <= boxes[i].x0+1e-3f ||
+        boxes[i].y1+settings.padding <= boxes[j].y0+1e-3f || boxes[j].y1+settings.padding <= boxes[i].y0+1e-3f;
+      EXPECT_TRUE(apart) << i << " " << j;
+    }
+  }
+  //nothing to receive light: no bake
+  std::string error;
+  std::unique_ptr<Mesh> plain = flat(0, 0, 1, 1, 0, true, false);
+  EXPECT_FALSE(bakeLightmaps({instance(plain.get())}, {}, settings, result, LightBakeProgress(), &error));
+  EXPECT_FALSE(error.empty());
+  //a cancelled bake
+  EXPECT_FALSE(bakeLightmaps(instances, {}, settings, result, [](float, const std::string&){ return false; }, &error));
+  EXPECT_EQ(error, "cancelled");
+}
+
+TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
+  //a floor model without lightmap coordinates
+  std::string file = tempFile("cge_bake_floor.gltf");
+  {
+    std::unique_ptr<ModelFile> model = ModelFile::create();
+    std::unique_ptr<Mesh> mesh = flat(-1, -1, 1, 1, 0, true, false);
+    mesh->setName("floor");
+    model->getRoot()->addChild(new Model(model->addMesh(std::move(mesh))));
+    std::string error;
+    ASSERT_TRUE(model->save(file, &error)) << error;
+  }
+  Level level;
+  std::string error;
+  SceneNode* still = level.addModel(file, nullptr, &error);
+  ASSERT_NE(still, nullptr) << error;
+  still->setName("still");
+  SceneNode* moving = level.addModel(file, nullptr, &error);
+  ASSERT_NE(moving, nullptr) << error;
+  moving->setName("moving");
+  moving->setStatic(false);
+  moving->setTrafo(Matrix(Matrix::Translation, Vec3f(5, 0, 0)));
+  //a static sun straight down, and a movable light that isn't baked
+  SceneNode* sunNode = level.addLight(Light::Directional);
+  sunNode->setName("sun");
+  sunNode->setTrafo(Matrix(Matrix::Rotation, Vec3f(1, 0, 0), -kPi/2));
+  Light* sun = level.getInfo(sunNode)->light;
+  sun->setMobility(Light::Static);
+  sun->setSourceRadius(0);
+  SceneNode* lampNode = level.addLight(Light::Point);
+  lampNode->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 0.5f, 0)));
+  level.updateLights();
+  ASSERT_GT(sun->getPosition().y, 0.99f);
+
+  LightBakeSettings settings;
+  LevelBakeReport report;
+  std::string prefix = tempFile("cge_bake_level");
+  ASSERT_TRUE(bakeLevel(level, prefix, settings, report, LightBakeProgress(), &error)) << error;
+  ASSERT_EQ(report.rewritten.size(), 1u);
+  EXPECT_EQ(report.meshes, 1);
+  EXPECT_EQ(report.lights, 1);
+  ASSERT_EQ(report.files.size(), 1u);
+  EXPECT_EQ(report.files[0], prefix+"_lightmap0.png");
+  //the static copy has its place, the other none
+  Model* placed = level.getLightmapModels(still)[0];
+  EXPECT_EQ(level.getLightmapIndex(placed), 0);
+  EXPECT_EQ(level.getLightmapIndex(level.getLightmapModels(moving)[0]), -1);
+  ASSERT_TRUE(placed->getMesh()->hasLightmapCoords());
+  //the file has the coordinates now
+  std::unique_ptr<ModelFile> written = ModelFile::load(file, &error);
+  ASSERT_NE(written, nullptr) << error;
+  EXPECT_TRUE(written->getMeshes()[0]->hasLightmapCoords());
+  //the lightmap file holds the sun's light: white straight down is 1
+  std::unique_ptr<Image> image(ImageLoader::load(report.files[0].c_str()));
+  ASSERT_NE(image, nullptr);
+  int lit = 0;
+  for (unsigned y = 0; y < image->getHeight(); ++y){
+    for (unsigned x = 0; x < image->getWidth(); ++x){
+      uint8_t rgbm[4];
+      for (int c = 0; c < 4; ++c)
+        rgbm[c] = image->getPixelChannel(x, y, c);
+      if (std::fabs(decodeRgbm(rgbm).x-1) < 0.02f)
+        ++lit;
+    }
+  }
+  EXPECT_GT(lit, 100);
+
+  //the level keeps it all through its file, and a second bake keeps the coordinates
+  std::string path = tempFile("cge_bake_level.json");
+  ASSERT_TRUE(level.save(path, &error)) << error;
+  Level loaded;
+  ASSERT_TRUE(loaded.load(path, &error)) << error;
+  EXPECT_EQ(loaded.getLightmapIndex(loaded.getLightmapModels(loaded.findNode("still"))[0]), 0);
+  EXPECT_FALSE(loaded.findNode("moving")->isStatic());
+  EXPECT_TRUE(loaded.findNode("still")->isStatic());
+  ASSERT_TRUE(bakeLevel(loaded, prefix, settings, report, LightBakeProgress(), &error)) << error;
+  EXPECT_TRUE(report.rewritten.empty());
+}
+
+TEST(LightBaker, RewrittenModelFilesGoOnNamingTheirTextures){
+  namespace fs = std::filesystem;
+  //a model in a folder of its own, its texture in another one next to it; the level names the model by a relative path
+  fs::path root = fs::path(tempFile("cge_bake_textures"));
+  fs::remove_all(root);
+  fs::create_directories(root/"Meshes");
+  fs::create_directories(root/"Textures");
+  Image pixels(3, 2, 2);
+  pixels.allocateData();
+  for (int i = 0; i < 12; ++i)
+    pixels.getData()[i] = 200;
+  ASSERT_TRUE(pixels.savePng((root/"Textures"/"wall.png").string()));
+  std::string file = (root/"Meshes"/"wall.gltf").generic_string();
+  {
+    std::unique_ptr<ModelFile> model = ModelFile::create();
+    std::unique_ptr<Mesh> mesh = flat(-1, -1, 1, 1, 0, true, false);
+    std::unique_ptr<Material> material(new Material("wall"));
+    material->setDiffuseTexture(MaterialTexture::fromFile((root/"Textures"/"wall.png").generic_string()));
+    int index = mesh->addMaterial(model->addMaterial(std::move(material)), false);
+    mesh->addSubMesh(0, mesh->getNumTriangles(), index);
+    model->getRoot()->addChild(new Model(model->addMesh(std::move(mesh))));
+    ModelFile::SaveOptions options;
+    options.referenceImageFiles = true;
+    std::string error;
+    ASSERT_TRUE(model->save(file, options, &error)) << error;
+  }
+  std::string relative = fs::relative(fs::path(file)).generic_string();
+  ASSERT_FALSE(fs::path(relative).is_absolute());
+  Level level;
+  std::string error;
+  ASSERT_NE(level.addModel(relative, nullptr, &error), nullptr) << error;
+  SceneNode* sun = level.addLight(Light::Directional);
+  level.getInfo(sun)->light->setMobility(Light::Static);
+  LevelBakeReport report;
+  ASSERT_TRUE(bakeLevel(level, (root/"level").generic_string(), LightBakeSettings(), report, LightBakeProgress(), &error)) << error;
+  ASSERT_EQ(report.rewritten.size(), 1u);
+  //the file names the texture where it is, and no copy is next to it
+  std::ifstream in(file, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  EXPECT_NE(text.find("../Textures/wall.png"), std::string::npos) << text;
+  EXPECT_FALSE(fs::exists(root/"Meshes"/"wall.png"));
+  std::unique_ptr<ModelFile> back = ModelFile::load(file, &error);
+  ASSERT_NE(back, nullptr) << error;
+  EXPECT_TRUE(back->getMeshes()[0]->hasLightmapCoords());
+  //the writer's references are the shortest way, also from a path that takes a detour
+  ModelFile::SaveOptions options;
+  options.referenceImageFiles = true;
+  std::string detour = (root/"Textures"/".."/"Meshes"/"again.gltf").generic_string();
+  ASSERT_TRUE(back->save(detour, options, &error)) << error;
+  std::ifstream again((root/"Meshes"/"again.gltf").string(), std::ios::binary);
+  std::string againText((std::istreambuf_iterator<char>(again)), std::istreambuf_iterator<char>());
+  EXPECT_NE(againText.find("\"../Textures/wall.png\""), std::string::npos) << againText;
+}
+
+TEST(LightBaker, LeavesModelFilesAsTheyAreIfWritingThemWouldLoseSomething){
+  //an animated model (the writer leaves animations out) and a floor with lightmap coordinates
+  auto read = [](const std::string& path){
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  std::string animated = tempFile("cge_bake_animated.gltf");
+  std::vector<uint8> bytes;
+  ASSERT_TRUE(Assets::load("gltf/animated.gltf", bytes));
+  std::string original(bytes.begin(), bytes.end());
+  {
+    std::ofstream out(animated, std::ios::binary);
+    out << original;
+  }
+  std::string floorFile = tempFile("cge_bake_lit_floor.gltf");
+  {
+    std::unique_ptr<ModelFile> model = ModelFile::create();
+    model->getRoot()->addChild(new Model(model->addMesh(flat(-1, -1, 1, 1, 0))));
+    std::string error;
+    ASSERT_TRUE(model->save(floorFile, &error)) << error;
+  }
+  Level level;
+  std::string error;
+  ASSERT_NE(level.addModel(animated, nullptr, &error), nullptr) << error;
+  ASSERT_NE(level.addModel(floorFile, nullptr, &error), nullptr) << error;
+  SceneNode* sun = level.addLight(Light::Directional);
+  level.getInfo(sun)->light->setMobility(Light::Static);
+  LevelBakeReport report;
+  ASSERT_TRUE(bakeLevel(level, tempFile("cge_bake_animated_level"), LightBakeSettings(), report, LightBakeProgress(), &error)) << error;
+  EXPECT_TRUE(report.rewritten.empty());
+  EXPECT_EQ(report.meshes, 1);
+  bool said = false;
+  for (const std::string& warning : report.warnings)
+    said = said || (warning.find("cge_bake_animated.gltf: not written again") != std::string::npos && warning.find("animations") != std::string::npos);
+  EXPECT_TRUE(said);
+  EXPECT_EQ(read(animated), original);
+  //nor is the trial left behind
+  EXPECT_TRUE(read(tempFile("cge_bake_animated.cge_bake_trial.gltf")).empty());
+}
+
+TEST(LightBaker, LevelsAndObjectTypesKeepTheStaticFlagAndTheSourceSize){
+  Level level;
+  SceneNode* node = level.addEmpty("door");
+  EXPECT_TRUE(node->isStatic());
+  node->setStatic(false);
+  SceneNode* sunNode = level.addLight(Light::Directional);
+  sunNode->setName("sun");
+  SceneNode* bulbNode = level.addLight(Light::Point);
+  bulbNode->setName("bulb");
+  level.getInfo(bulbNode)->light->setSourceRadius(0.05f);
+  JsonValue json = level.toJson();
+  Level loaded;
+  ASSERT_TRUE(loaded.fromJson(json));
+  EXPECT_FALSE(loaded.findNode("door")->isStatic());
+  EXPECT_EQ(loaded.getInfo(loaded.findNode("sun"))->light->getSourceRadius(), Light::kDefaultSunRadius);
+  EXPECT_FLOAT_EQ(loaded.getInfo(loaded.findNode("bulb"))->light->getSourceRadius(), 0.05f);
+  //defaults aren't written
+  for (const JsonValue& entry : json["nodes"].getElements()){
+    if (entry["name"].getString() == "sun")
+      EXPECT_FALSE(entry["light"].has("sourceRadius"));
+    if (entry["name"].getString() == "door")
+      EXPECT_FALSE(entry["static"].getBool(true));
+  }
+
+  ObjectTypes types;
+  ObjectType door;
+  door.name = "door";
+  door.isStatic = false;
+  types.add(door);
+  ObjectType crate;
+  crate.name = "crate";
+  types.add(crate);
+  ObjectTypes back;
+  ASSERT_TRUE(back.fromJson(types.toJson()));
+  EXPECT_FALSE(back.find("door")->isStatic);
+  EXPECT_TRUE(back.find("crate")->isStatic);
+  SceneNode* placed = level.addEmpty("placed");
+  EXPECT_TRUE(back.apply(level, placed, "crate"));
+  EXPECT_TRUE(placed->isStatic());
+  EXPECT_TRUE(back.apply(level, placed, "door"));
+  EXPECT_FALSE(placed->isStatic());
+}

@@ -538,8 +538,9 @@ private:
   std::string relativeUri(const std::string& path) const{
     namespace fs = std::filesystem;
     std::error_code ec;
-    fs::path dir = fs::absolute(fs::path((const char8_t*)(mDir.empty() ? std::string(".") : mDir).c_str()), ec);
-    fs::path file = fs::absolute(fs::path((const char8_t*)path.c_str()), ec);
+    // normal: absolute keeps a path's ".." on some systems
+    fs::path dir = fs::absolute(fs::path((const char8_t*)(mDir.empty() ? std::string(".") : mDir).c_str()), ec).lexically_normal();
+    fs::path file = fs::absolute(fs::path((const char8_t*)path.c_str()), ec).lexically_normal();
     fs::path rel = file.lexically_relative(dir);
     // another drive: no relative path, the absolute one as a file URI
     bool absolute = rel.empty();

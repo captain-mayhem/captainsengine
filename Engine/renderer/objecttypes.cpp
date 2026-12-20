@@ -147,6 +147,8 @@ JsonValue ObjectTypes::toJson() const{
     if (type.shape != ObjectType::Shape::Point)
       entry.set("size", floats({type.size.x, type.size.y, type.size.z}));
     entry.set("color", floats({type.color.r, type.color.g, type.color.b}));
+    if (!type.isStatic)
+      entry.set("static", false);
     JsonValue& properties = entry.set("properties", JsonValue::array());
     for (const ObjectType::Property& property : type.properties){
       JsonValue desc = JsonValue::object();
@@ -197,6 +199,7 @@ bool ObjectTypes::fromJson(const JsonValue& json, std::string* error){
     type.category = entry["category"].getString();
     type.extends = entry["extends"].getString();
     type.model = entry["model"].getString();
+    type.isStatic = entry["static"].getBool(true);
     std::string shape = entry["shape"].getString();
     for (ObjectType::Shape s : SHAPES){
       if (shape == shapeName(s))
@@ -349,6 +352,8 @@ bool ObjectTypes::apply(Level& level, SceneNode* node, const std::string& type) 
   if (!find(type))
     return false;
   level.setObjectType(node, type);
+  if (!find(type)->isStatic)
+    node->setStatic(false);
   const Level::NodeInfo* info = level.getInfo(node);
   for (const ObjectType::Property& property : getProperties(type)){
     bool has = false;

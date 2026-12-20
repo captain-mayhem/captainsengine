@@ -370,9 +370,13 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
       desc.set("shadowNormalOffset", light.getShadowNormalOffset());
     if (light.getMobility() != Light::Movable)
       desc.set("mobility", light.getMobility() == Light::Static ? "static" : "mixed");
+    if (light.getSourceRadius() != Light::defaultSourceRadius(light.getType()))
+      desc.set("sourceRadius", light.getSourceRadius());
   }
   else if (!node->getCastShadows())
     json.set("castShadows", false);
+  if (!node->isStatic())
+    json.set("static", false);
   if (info->kind == NodeKind::Camera){
     JsonValue& desc = json.set("camera", JsonValue::object());
     desc.set("fov", tidy(info->camera.fov));
@@ -456,6 +460,7 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     light->setShadowNormalOffset(desc["shadowNormalOffset"].getFloat(Light::kDefaultShadowNormalOffset));
     std::string mobility = desc["mobility"].getString();
     light->setMobility(mobility == "static" ? Light::Static : mobility == "mixed" ? Light::Mixed : Light::Movable);
+    light->setSourceRadius(desc["sourceRadius"].getFloat(Light::defaultSourceRadius(light->getType())));
   }
   else if (type == "camera"){
     const JsonValue& desc = json["camera"];
@@ -471,6 +476,7 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
   node->setName(name);
   if (type != "light")
     node->setCastShadows(json["castShadows"].getBool(true));
+  node->setStatic(json["static"].getBool(true));
   getInfo(node)->type = json["objectType"].getString();
   NodePose pose;
   pose.translation = readVec3(json["translation"], pose.translation);

@@ -20,6 +20,7 @@ add_executable(cge_tests
 	test_input.cpp
 	test_json.cpp
 	test_level.cpp
+	test_lightbaker.cpp
 	test_lightmaps.cpp
 	test_modelfile.cpp
 	test_modelwriter.cpp

@@ -811,6 +811,24 @@ ModelFile* ProjectImport::gltf(const std::string& rel){
   }
   if (!model)
     fail(resOf(rel), error);
+  else{
+    // "Static Lightmaps" in its import settings: Godot makes the lightmap coordinates (UV2) where they're missing
+    const TextResource* settings = project_.has(rel + ".import") ? text(rel + ".import") : nullptr;
+    int lightBaking = 0;
+    if (settings){
+      for (const Section& s : settings->getSections()){
+        if (s.tag == "params")
+          lightBaking = (int)s.property("meshes/light_baking").getInt(lightBaking);
+      }
+    }
+    if (lightBaking == 2){
+      for (const auto& mesh : model->getMeshes()){
+        std::string unwrapError;
+        if (!mesh->hasLightmapCoords() && !mesh->isSkinned() && !mesh->unwrapLightmapCoords(10, 2, &unwrapError))
+          note(resOf(rel), "no lightmap coordinates: " + unwrapError);
+      }
+    }
+  }
   ModelFile* out = model.get();
   gltfs_[rel] = std::move(model);
   return out;
@@ -1070,6 +1088,10 @@ bool ProjectImport::surfacesOf(const NodeView& node, Surfaces& out, const std::s
       Vec4f c = src.getColor(i);
       out.mesh->addColor(c.x, c.y, c.z, c.w);
     }
+    for (int i = 0; i < src.getNumLightmapCoords(); ++i){
+      Vec2f c = src.getLightmapCoord(i);
+      out.mesh->addLightmapCoord(c.x, c.y);
+    }
     for (int i = 0; i < src.getNumTriangles(); ++i){
       const Triangle* t = src.getTriangleIndices(i);
       out.mesh->addTriangle(t->v0, t->v1, t->v2, t->t0, t->t1, t->t2, t->n0, t->n1, t->n2);
@@ -1283,6 +1305,12 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
       light.set("mobility", "static");
     else if (bakeMode == 2)
       light.set("mobility", "mixed");
+    // the source's size, for the baked shadows' softness: Godot's sizes are diameters
+    double source = type == "DirectionalLight3D" ? node.property("light_angular_distance").getNumber(0) / 2 :
+      node.property("light_size").getNumber(0) / 2;
+    double defaultSource = type == "DirectionalLight3D" ? CGE::Light::kDefaultSunRadius : 0;
+    if (std::fabs(source - defaultSource) > 1e-3)
+      light.set("sourceRadius", tidy(source));
     n.json.set("light", light);
   }
   else if (type == "Camera3D"){

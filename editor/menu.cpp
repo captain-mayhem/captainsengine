@@ -1164,6 +1164,8 @@ void lightEditor(Light& light){
     changedLight.setCastShadows(light.getCastShadows());
     changedLight.setShadowBias(light.getShadowBias());
     changedLight.setShadowNormalOffset(light.getShadowNormalOffset());
+    changedLight.setMobility(light.getMobility());
+    //a directional light's source is an angle, the others' a radius: the new type's default
     light = changedLight;
     level().updateLights();
     changed();
@@ -1231,6 +1233,18 @@ void lightEditor(Light& light){
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("Movable: drawn in real time only. Mixed: its bounced light is baked into the lightmaps,\n"
       "its direct light drawn in real time. Static: baked; lightmapped surfaces take only its highlights in real time");
+  if (light.getMobility() != Light::Movable){
+    float source = light.getSourceRadius();
+    bool directional = light.getType() == Light::Directional;
+    if (ImGui::DragFloat("Source radius", &source, directional ? 0.01f : 0.005f, 0, directional ? 45.0f : 100.0f,
+      directional ? "%.2f deg" : "%.3f")){
+      light.setSourceRadius(source);
+      changed();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(directional ? "The sun's angular radius in degrees (0.27 for the real one): the baked shadows' softness"
+        : "The bulb's radius: the baked shadows' softness (0: hard shadows)");
+  }
 }
 
 void inspectorWindow(){
@@ -1268,6 +1282,13 @@ void inspectorWindow(){
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Off: the node and what is below it cast no shadows (they still receive them)");
+    bool isStatic = node->isStatic();
+    if (ImGui::Checkbox("Static", &isStatic)){
+      node->setStatic(isStatic);
+      changed();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Stays in place: baked into the lightmaps (Bake). Off for what moves, e.g. a door");
   }
   if (info->kind == Level::NodeKind::Light && info->light && ImGui::CollapsingHeader("Light", ImGuiTreeNodeFlags_DefaultOpen))
     lightEditor(*info->light);

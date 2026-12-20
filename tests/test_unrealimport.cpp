@@ -356,6 +356,8 @@ TEST(UnrealImport, GeometryInTheEnginesAxesAndSlotsInUnrealsOrder){
   std::unique_ptr<ModelFile> panel = model(dir/"Meshes/SM_Panel.gltf");
   ASSERT_TRUE(panel && panel->getMeshes().size() == 1);
   const Mesh& p = *panel->getMeshes()[0];
+  // Unreal makes its lightmap coordinates (bGenerateLightmapUVs by default), and so does the importer
+  EXPECT_TRUE(p.hasLightmapCoords());
   ASSERT_EQ(p.getSubMeshes().size(), 2u);
   ASSERT_NE(materialOf(p, 0), nullptr);
   ASSERT_NE(materialOf(p, 1), nullptr);
@@ -382,6 +384,8 @@ TEST(UnrealImport, GeometryInTheEnginesAxesAndSlotsInUnrealsOrder){
   ASSERT_TRUE(quads && quads->getMeshes().size() == 1);
   const Mesh& q = *quads->getMeshes()[0];
   ASSERT_EQ(q.getSubMeshes().size(), 2u);
+  // bGenerateLightmapUVs off: no lightmap coordinates
+  EXPECT_FALSE(q.hasLightmapCoords());
   EXPECT_EQ(materialOf(q, 0)->getName(), "MI_Wall");
   EXPECT_EQ(materialOf(q, 1)->getName(), "WorldGridMaterial");
   Corners triangle = cornersOf(q, q.getSubMeshes()[0]);
@@ -627,11 +631,17 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   EXPECT_NEAR(window["light"]["attenuation"].getFloat(), 2.0f, 1e-6f);
   EXPECT_EQ(window["properties"]["sourceWidth"].getString(), "1");
   EXPECT_EQ(window["properties"]["sourceHeight"].getString(), "0.5");
+  // a rect light's source: the radius of a disc of its area, 1 m by 0.5 m
+  EXPECT_NEAR(window["light"]["sourceRadius"].getFloat(), std::sqrt(0.5f / 3.14159265f), 1e-5f);
   // the sun: Unreal's default 10 lux at 0.1 per lux, its colour; its scale left out
   const JsonValue& sun = *nodeNamed(nodes, "Sun");
   EXPECT_EQ(sun["light"]["type"].getString(), "directional");
   expectNumbers(sun["light"]["color"], {1, 0.501961f, 0}, "Sun");
   expectNumbers(sun["scale"], {1, 1, 1}, "Sun");
+  // Unreal's sun is 0.5357 degrees across
+  EXPECT_NEAR(sun["light"]["sourceRadius"].getFloat(), 0.26785f, 1e-5f);
+  // a point light without a source size has none
+  EXPECT_FALSE((*nodeNamed(nodes, "Bulb"))["light"].has("sourceRadius"));
   const JsonValue& sky = *nodeNamed(nodes, "Sky");
   EXPECT_EQ(sky["type"].getString(), "empty");
   EXPECT_EQ(sky["properties"]["light"].getString(), "sky");

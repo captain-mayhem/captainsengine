@@ -34,6 +34,7 @@
 #endif
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -101,6 +102,30 @@ public:
       moves them into the atlas). Vertices without them get (0, 0), if
       other vertices have them. */
   void addLightmapCoord(float u, float v);
+  //! gives the mesh lightmap coordinates: unwrapped into charts and packed into the square from (0, 0) to (1, 1) (xatlas)
+  /*! In place of any it had. Vertices are split at the charts' seams (their
+      colours and joints go with them); the triangles, texture coordinates,
+      normals and submeshes stay. Normals worked out from the triangles are
+      stored first, so they stay as they were. texelsPerUnit: the density
+      the charts are packed for, with padding texels around each (scaled
+      with the mesh's size in a lightmap). False (with the reason) if the
+      mesh has no triangles or xatlas makes no charts. */
+  bool unwrapLightmapCoords(float texelsPerUnit = 10, int padding = 2, std::string* error = nullptr);
+  //! a layout of lightmap coordinates that computeLightmapUnwrap works out, for applyLightmapUnwrap
+  struct LightmapUnwrap{
+    //! per vertex after the split: the vertex before it is a copy of
+    std::vector<uint32_t> xref;
+    //! per vertex after the split: its lightmap coordinates
+    std::vector<Vec2f> coords;
+    //! per triangle's corner: its vertex after the split
+    std::vector<uint32_t> indices;
+  };
+  //! unwrapLightmapCoords' first half: the layout, with the mesh unchanged
+  /*! Applied to this mesh or to another copy of it (the same vertices and
+      triangles), e.g. one loaded again from its file to be saved. */
+  bool computeLightmapUnwrap(LightmapUnwrap& unwrap, float texelsPerUnit = 10, int padding = 2, std::string* error = nullptr) const;
+  //! unwrapLightmapCoords' second half; false (nothing changed) if the layout is of a mesh with other vertex or triangle counts
+  bool applyLightmapUnwrap(const LightmapUnwrap& unwrap);
   //! add a material; the mesh owns it unless owned is false (e.g. shared with other meshes). Returns its index for addSubMesh
   int addMaterial(Material* material, bool owned = true);
   //! add edge

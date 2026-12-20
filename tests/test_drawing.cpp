@@ -527,6 +527,32 @@ TEST_F(Drawing, ShapesAreLitByTheLights){
   EXPECT_TRUE(isNear(pixels[6*8+6], 128, 64, 255));
 }
 
+TEST_F(Drawing, PointLightsHaveNoCone){
+  //a point light with a spot light's cutoff (as Level::addLight gives every light), turned away: it lights all around
+  auto rt = target(8, 8, Format::Depth24);
+  auto box = Forms::createBox(*device_, 4, 4, 4);
+  ASSERT_NE(box, nullptr);
+  Light light(Light::Point, Vec3f(4, 4, 10));
+  light.setColor(Color(0.5f, 0.25f, 1, 1));
+  light.setAttenuation(0);
+  light.setCutoff(30);
+  light.setDirection(Vec3f(0, 0, 1));
+  begin(rt.get());
+  ctx_->setDepth(true, true);
+  ctx_->setColor(1, 1, 1);
+  ctx_->setLights({&light});
+  ctx_->model().push();
+  ctx_->model().translate(4, 4, 0);
+  Forms::drawShape(*ctx_, *box);
+  ctx_->model().pop();
+  ctx_->clearLights();
+  ctx_->setDepth(false, false);
+  end();
+  std::vector<Pixel> pixels = read(rt.get());
+  //the middle faces the light straight on
+  EXPECT_TRUE(isNear(pixels[4*8+4], 128, 64, 255));
+}
+
 TEST(Lights, FallOffWindowedToZeroAtTheirRadius){
   Light light(Light::Point, Vec3f(0, 0, 0));
   light.setAttenuation(0.5f);

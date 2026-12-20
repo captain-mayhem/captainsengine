@@ -104,6 +104,8 @@ fs::path makeProject(const std::string& name){
   writeText(dir / "sounds/ping.wav", "RIFF....WAVE");
   writeText(dir / "scripts/walker.gd", "extends Node3D\n");
   writeText(dir / ".godot/imported/kit.glb-123.scn", "binary");
+  // the kit's meshes get lightmap coordinates ("Static Lightmaps")
+  writeText(dir / "art/kit.glb.import", "[remap]\n\nimporter=\"scene\"\n\n[params]\n\nmeshes/light_baking=2\n");
 
   writeText(dir / "materials/moss.tres",
     "[gd_resource type=\"StandardMaterial3D\" load_steps=2 format=3 uid=\"uid://mossmat\"]\n"
@@ -268,6 +270,7 @@ fs::path makeProject(const std::string& name){
     "\n"
     "[node name=\"Bulb\" type=\"OmniLight3D\" parent=\".\"]\n"
     "omni_range = 8.0\n"
+    "light_size = 0.2\n"
     "\n"
     "[node name=\"Spot\" type=\"SpotLight3D\" parent=\".\"]\n"
     "spot_angle = 30.0\n"
@@ -367,12 +370,20 @@ TEST(GodotImport, ImportsModelsAndLevels){
   std::unique_ptr<ModelFile> kit = ModelFile::load(utf8(project / "art/kit.glb"));
   ASSERT_TRUE(kit);
   const Mesh& source = *kit->getMeshes()[0];
-  for (int i = 0; i < 3; ++i){
-    EXPECT_EQ(source.getVertex(i).x, mesh.getVertex(i).x);
-    EXPECT_EQ(source.getVertex(i).y, mesh.getVertex(i).y);
-    EXPECT_FLOAT_EQ(source.getTexCoord(i).x, mesh.getTexCoord(i).x);
-    EXPECT_FLOAT_EQ(source.getTexCoord(i).y, mesh.getTexCoord(i).y);
+  // the same corners (the vertices split at the lightmap's seams)
+  for (int t = 0; t < 2; ++t){
+    for (int k = 0; k < 3; ++k){
+      const Triangle* from = source.getTriangleIndices(t);
+      const Triangle* to = mesh.getTriangleIndices(t);
+      EXPECT_EQ(source.getVertex(from->data[k]).x, mesh.getVertex(to->data[k]).x);
+      EXPECT_EQ(source.getVertex(from->data[k]).y, mesh.getVertex(to->data[k]).y);
+      EXPECT_FLOAT_EQ(source.getTexCoord(from->texdata[k]).x, mesh.getTexCoord(to->texdata[k]).x);
+      EXPECT_FLOAT_EQ(source.getTexCoord(from->texdata[k]).y, mesh.getTexCoord(to->texdata[k]).y);
+    }
   }
+  // the import settings' "Static Lightmaps": Godot's lightmap coordinates, here made by the importer
+  EXPECT_FALSE(source.hasLightmapCoords());
+  EXPECT_TRUE(mesh.hasLightmapCoords());
   ASSERT_EQ(2u, mesh.getSubMeshes().size());
   const Material* bark = mesh.getMaterials()[(size_t)mesh.getSubMeshes()[0].material];
   const Material* leaves = mesh.getMaterials()[(size_t)mesh.getSubMeshes()[1].material];
@@ -498,12 +509,16 @@ TEST(GodotImport, ImportsModelsAndLevels){
   EXPECT_EQ("true", (*sun)["properties"]["castShadows"].getString());
   EXPECT_TRUE((*sun)["light"]["castShadows"].getBool(false));
   EXPECT_EQ("2", (*sun)["properties"]["energy"].getString());
+  // no angular distance: a sharp sun
+  EXPECT_EQ(0.0f, (*sun)["light"]["sourceRadius"].getFloat(-1));
   const JsonValue* bulb = findNode(nodes, "Bulb");
   ASSERT_NE(nullptr, bulb);
   EXPECT_EQ("point", (*bulb)["light"]["type"].getString());
   EXPECT_FALSE((*bulb)["light"]["castShadows"].getBool(false));
   EXPECT_EQ(8.0f, (*bulb)["light"]["radius"].getFloat());
   EXPECT_EQ(1.0f, (*bulb)["light"]["attenuation"].getFloat());
+  // light_size is the bulb's diameter
+  EXPECT_NEAR(0.1f, (*bulb)["light"]["sourceRadius"].getFloat(), 1e-6f);
   const JsonValue* spot = findNode(nodes, "Spot");
   ASSERT_NE(nullptr, spot);
   EXPECT_EQ("spot", (*spot)["light"]["type"].getString());

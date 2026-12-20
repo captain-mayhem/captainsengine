@@ -4,6 +4,7 @@ SET(Engine_mesh_SRCS
 	${PRE}/animation.cpp
 	${PRE}/fbxfile.cpp
 	${PRE}/gltfwriter.cpp
+	${PRE}/lightmapuv.cpp
 	${PRE}/mesh.cpp
 	${PRE}/model.cpp
 	${PRE}/modelfile.cpp

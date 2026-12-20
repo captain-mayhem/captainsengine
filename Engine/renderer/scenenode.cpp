@@ -16,7 +16,7 @@ SceneNode::SceneNode(Type t) : mType(t), mParent(nullptr){
 }
 
 SceneNode::SceneNode(const SceneNode& node) : mType(node.mType), trafo_(node.trafo_), mName(node.mName), mParent(nullptr),
-mCastShadows(node.mCastShadows){
+mCastShadows(node.mCastShadows), mStatic(node.mStatic){
   //the copy of an object is another object
   id_ = ++idCount_;
   for (SceneNode* child : node.mChildren)

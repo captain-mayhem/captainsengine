@@ -1,6 +1,7 @@
 SET(PRE renderer)
 
 SET(Engine_renderer_SRCS
+	${PRE}/bvh.cpp
 	${PRE}/camera.cpp
 	${PRE}/drawcontext.cpp
 	${PRE}/font.cpp
@@ -9,6 +10,7 @@ SET(Engine_renderer_SRCS
 	${PRE}/glow.cpp
 	${PRE}/level.cpp
 	${PRE}/light.cpp
+	${PRE}/lightbaker.cpp
 	${PRE}/lightmap.cpp
 	${PRE}/material.cpp
 	${PRE}/nulldevice.cpp
@@ -29,6 +31,7 @@ SET(Engine_renderer_SRCS
 )
 
 SET(RENDERER_HDRS_CORE
+	${PRE}/bvh.h
 	${PRE}/camera.h
 	${PRE}/drawcontext.h
 	${PRE}/font.h
@@ -38,6 +41,7 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/gfxtypes.h
 	${PRE}/level.h
 	${PRE}/light.h
+	${PRE}/lightbaker.h
 	${PRE}/lightmap.h
 	${PRE}/material.h
 	${PRE}/nulldevice.h

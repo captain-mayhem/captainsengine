@@ -61,6 +61,7 @@ add_subdirectory(libvorbis)
 add_subdirectory(libtheora)
 add_subdirectory(pl_mpeg)
 add_subdirectory(cgltf)
+add_subdirectory(xatlas)
 
 add_subdirectory(lua)
 add_subdirectory(libxml)

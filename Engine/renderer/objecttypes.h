@@ -76,6 +76,9 @@ struct CGE_API ObjectType{
   Shape shape = Shape::Point;
   Vec3f size = Vec3f(1, 1, 1);
   Color color = Color(1, 1, 1, 1);
+  //! whether its objects stay in place, so that the lightmaps are baked with them; false e.g. for a door
+  /*! apply makes a node of a type that isn't static not static (SceneNode::setStatic). */
+  bool isStatic = true;
   //! its own properties, in their order (getProperties adds the ones it extends)
   std::vector<Property> properties;
 };
@@ -118,7 +121,8 @@ public:
 
   //! makes a level node an object of a type, with the type's properties it hasn't yet (their defaults)
   /*! An empty type makes it a plain node of no type again; its properties
-      stay. False if the type isn't known or the node isn't the level's. */
+      stay. A type that isn't static makes the node not static. False if the
+      type isn't known or the node isn't the level's. */
   bool apply(Level& level, SceneNode* node, const std::string& type) const;
   //! what in a level doesn't fit the types: unknown types, values not of their kind, nodes named that aren't there
   std::vector<std::string> check(const Level& level) const;

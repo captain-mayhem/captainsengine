@@ -54,6 +54,16 @@ public:
   //! whether the light is in the lightmaps; Movable by default
   void setMobility(Mobility mobility) { mMobility = mobility; }
   Mobility getMobility() const { return mMobility; }
+  //! the size of the light's source, for the lightmaps' soft shadows
+  /*! A point or spot light's bulb radius, in world units; a directional
+      light's angular radius, in degrees (the sun's, kDefaultSunRadius, by
+      default). 0: hard shadows. */
+  void setSourceRadius(float radius) { mSourceRadius = radius > 0 ? radius : 0; }
+  float getSourceRadius() const { return mSourceRadius; }
+  //! the sun's angular radius in degrees, a directional light's default source radius
+  static constexpr float kDefaultSunRadius = 0.27f;
+  //! the default source radius of a light of that type
+  static float defaultSourceRadius(Type type) { return type == Directional ? kDefaultSunRadius : 0.0f; }
   //! how far a surface's point is moved towards the light before its shadow is looked up, in shadow-map texels
   /*! Against shadow acne (a surface shadowing itself); too much lets
       shadows start away from their casters (peter-panning). */
@@ -84,6 +94,7 @@ protected:
   Color mColor;
   bool mCastShadows = false;
   Mobility mMobility = Movable;
+  float mSourceRadius = 0;
   float mShadowBias = kDefaultShadowBias;
   float mShadowNormalOffset = kDefaultShadowNormalOffset;
 };

@@ -1518,6 +1518,14 @@ int slotNamed(const std::vector<std::string>& importedNames, const std::vector<s
 
 }
 
+// whether a static mesh has Unreal make its lightmap coordinates (its first LOD's bGenerateLightmapUVs, on by default)
+static bool generateLightmapUVs(const Object& o){
+  const Value& models = o["SourceModels"];
+  if (models.elements().empty())
+    return true;
+  return models[0]["BuildSettings"]["bGenerateLightmapUVs"].getBool(true);
+}
+
 void Importer::importMesh(const std::string& file, const LoadedPackage& pkg){
   std::string asset = project_.assetOfFile(file);
   std::string name = nameOf(asset);
@@ -1699,7 +1707,7 @@ void Importer::importMesh(const std::string& file, const LoadedPackage& pkg){
     for (float c : md.colors)
       colors = colors || c != 1.0f;
     builder.setColors(colors);
-    if (md.uvs.size() > 1)
+    if (md.uvs.size() > 1 && !generateLightmapUVs(o))
       note(asset, "its second UV set (for lightmaps) is left out");
     // Unreal's space to the engine's: x, z, y in metres; that mirrors, and Unreal keeps its
     // polygons' corners in the other order, so the corners stay in their order
@@ -1761,6 +1769,12 @@ void Importer::importMesh(const std::string& file, const LoadedPackage& pkg){
   if (mesh->getNumTriangles() == 0){
     fail(asset, "has no triangles");
     return;
+  }
+  // lightmap coordinates where Unreal makes its own (as the baker would, at its default density)
+  if (generateLightmapUVs(o)){
+    std::string unwrapError;
+    if (!mesh->unwrapLightmapCoords(10, 2, &unwrapError))
+      note(asset, "no lightmap coordinates: " + unwrapError);
   }
   Mesh* added = model->addMesh(std::move(mesh));
   Model* node = new Model(added);

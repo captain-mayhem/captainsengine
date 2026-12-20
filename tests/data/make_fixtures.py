@@ -1882,9 +1882,10 @@ def ue_material_instance(name, parent, parent_class, textures=(), scalars=(), ve
     return pkg.bytes()
 
 
-def ue_static_mesh(name, slots, description, sections=(), import_data=None, compressed_bulk=False):
+def ue_static_mesh(name, slots, description, sections=(), import_data=None, compressed_bulk=False, generate_lightmap_uvs=None):
     """a static mesh: slots (slot name, material path or None, material class), its mesh
-    description (bulk data), sections (section, slot) of LOD 0, and the asset import data's JSON"""
+    description (bulk data), sections (section, slot) of LOD 0, and the asset import data's JSON;
+    generate_lightmap_uvs: LOD 0's bGenerateLightmapUVs (None: not written, Unreal's default true)"""
     pkg = UPackage()
     cls = ue_engine_imports(pkg)
     mesh_class = cls("StaticMesh")
@@ -1899,6 +1900,10 @@ def ue_static_mesh(name, slots, description, sections=(), import_data=None, comp
         if sections:
             pairs = [(struct.pack("<I", section), p.p_int("MaterialIndex", slot) + p.none()) for section, slot in sections]
             b += p.p_struct("SectionInfoMap", "MeshSectionInfoMap", p.p_map("Map", "UInt32Property", "StructProperty", pairs) + p.none())
+        if generate_lightmap_uvs is not None:
+            settings = p.p_bool("bGenerateLightmapUVs", generate_lightmap_uvs) + p.none()
+            b += p.p_struct_array("SourceModels", "StaticMeshSourceModel", [
+                p.p_struct("BuildSettings", "MeshBuildSettings", settings) + p.none()])
         if import_data:
             b += p.p_object("AssetImportData", 2)
         b += p.none() + struct.pack("<i", 0)
@@ -1935,7 +1940,8 @@ def ue_import_project():
     SM_Quads (only its description: a 1 m quad on the floor facing up with
     vertex colours and two UV sets in group 0, a triangle in group 1; the
     sections swap the slots, so the quad is in slot Second, Unreal's own
-    WorldGridMaterial, and the triangle in First, MI_Wall); SM_Stale (names
+    WorldGridMaterial, and the triangle in First, MI_Wall; Unreal doesn't make
+    its lightmap coordinates, bGenerateLightmapUVs false); SM_Stale (names
     SM_Panel.fbx with another MD5: its description, a triangle; its slot has
     no material); SM_Broken (a damaged description)."""
     import hashlib
@@ -2010,7 +2016,7 @@ def ue_import_project():
         [([0, 1, 2, 3], 0), ([4, 5, 6], 1)], ["First", "Second"], uv_channels=2, colors=True)
     write("unreal_import/Content/Meshes/SM_Quads.uasset", ue_static_mesh(
         "SM_Quads", [("First", mat("MI_Wall"), "MaterialInstanceConstant"), ("Second", "/Engine/EngineMaterials/WorldGridMaterial", "Material")],
-        quads, sections=[(0, 1), (1, 0)]))
+        quads, sections=[(0, 1), (1, 0)], generate_lightmap_uvs=False))
 
     triangle = ue_mesh_description([(0, 0, 0), (0, 100, 0), (100, 0, 0)], [(i, (0, 0, 1), [(0, 0)], None) for i in range(3)],
                                    [([0, 1, 2], 0)], ["Only"])

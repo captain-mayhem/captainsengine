@@ -591,6 +591,17 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
     desc.set("mobility", "static");
   else if (mobility == "stationary")
     desc.set("mobility", "mixed");
+  // the source's size, for the baked shadows' softness: the sun's angular radius in degrees, a bulb's radius
+  double source;
+  if (directional)
+    source = c["LightSourceAngle"].getFloat(0.5357f) / 2;
+  else if (rect)
+    source = std::sqrt(c["SourceWidth"].getFloat(64) * 0.01 * c["SourceHeight"].getFloat(64) * 0.01 / kPi);
+  else
+    source = c["SourceRadius"].getFloat(0) * 0.01;
+  double defaultSource = directional ? CGE::Light::kDefaultSunRadius : 0;
+  if (std::fabs(source - defaultSource) > 1e-3)
+    desc.set("sourceRadius", tidy(source));
   node.json.set("light", desc);
   properties.set("mobility", mobility);
   properties.set("castShadows", castShadows ? "true" : "false");
