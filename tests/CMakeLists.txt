@@ -27,6 +27,7 @@ add_executable(cge_tests
 	test_screentransition.cpp
 	test_services.cpp
 	test_settings.cpp
+	test_shadows.cpp
 	test_skin.cpp
 	test_sprites.cpp
 	test_text.cpp

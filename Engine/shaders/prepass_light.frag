@@ -38,7 +38,11 @@ void main(){
   vec3 refl = normalize(reflect(-lightvec, normal));
   float NL = max(dot(normal, lightvec), 0.0);
   float spec = 0.0;
-  if (NL > 0.0)
+  if (NL > 0.0){
     spec = pow(max(dot(refl, normalize(-position)), 0.0), shininess);
+    // its shadow is entry 0 of CGE_Shadows
+    if (att > 0.0)
+      att *= cge_shadow(0, cge_prepassLightPosition, position, normal, lightvec);
+  }
   o_light = vec4(cge_prepassLightColor.rgb*NL*att, spec*att);
 }

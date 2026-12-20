@@ -64,8 +64,14 @@ public:
   //! the first node of that name: this node or one below it, depth first
   /*! nullptr if there is none. */
   SceneNode* findNode(const std::string& name);
+  //! whether the node and its children cast shadows; on by default
+  /*! Off: they're left out when the shadow maps are drawn
+      (DrawContext::isDrawingShadows), but still receive shadows. */
+  void setCastShadows(bool cast) { mCastShadows = cast; }
+  bool getCastShadows() const { return mCastShadows; }
   //! renders the node and its children in the context's model matrix times the node's transformation
   /*! A plain node draws nothing itself; Model draws its mesh. */
+  /*! Nothing while the shadow maps are drawn if the node doesn't cast shadows. */
   virtual void render(Gfx::DrawContext& ctx, Mesh::DrawPart part);
 protected:
   //! draws what the node itself shows, in its own space
@@ -84,6 +90,8 @@ protected:
   SceneNode* mParent;
   //! the children, owned
   std::vector<SceneNode*> mChildren;
+  //! whether it casts shadows
+  bool mCastShadows = true;
 };
 
 }

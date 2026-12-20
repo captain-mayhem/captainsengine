@@ -611,6 +611,7 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   EXPECT_TRUE(bulb["properties"]["radius"].isNull());
   EXPECT_EQ(bulb["properties"]["mobility"].getString(), "movable");
   EXPECT_EQ(bulb["properties"]["castShadows"].getString(), "false");
+  EXPECT_FALSE(bulb["light"]["castShadows"].getBool(false));
   // 6250 unitless are 10 candelas; Unreal's defaults: stationary, casting shadows
   const JsonValue& spot = *nodeNamed(nodes, "Spot");
   EXPECT_EQ(spot["light"]["type"].getString(), "spot");
@@ -619,6 +620,7 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   EXPECT_EQ(spot["properties"]["intensity"].getString(), "10");
   EXPECT_EQ(spot["properties"]["mobility"].getString(), "stationary");
   EXPECT_EQ(spot["properties"]["castShadows"].getString(), "true");
+  EXPECT_TRUE(spot["light"]["castShadows"].getBool(false));
   const JsonValue& window = *nodeNamed(nodes, "Window");
   EXPECT_EQ(window["light"]["type"].getString(), "spot");
   EXPECT_NEAR(window["light"]["cutoff"].getFloat(), 45.0f, 1e-6f);

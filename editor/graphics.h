@@ -111,6 +111,9 @@ public:
   //! lights the scene from the camera while it has no lights of its own
   void setDefaultLights(bool on) {mDefaultLights = on;}
   bool hasDefaultLights() const {return mDefaultLights;}
+  //! draws the shadows of the lights that cast them; on by default
+  void setShadows(bool on);
+  bool hasShadows() const;
   EditCam& getCam() { return mCam; }
   //! the camera's projection in OpenGL's convention
   CGE::Matrix getProjection() const;

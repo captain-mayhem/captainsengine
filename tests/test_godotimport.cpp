@@ -496,10 +496,12 @@ TEST(GodotImport, ImportsModelsAndLevels){
   // light_color times light_energy, at most white
   EXPECT_EQ((std::vector<float>{1, 0.5f, 0.25f}), numbers((*sun)["light"]["color"]));
   EXPECT_EQ("true", (*sun)["properties"]["castShadows"].getString());
+  EXPECT_TRUE((*sun)["light"]["castShadows"].getBool(false));
   EXPECT_EQ("2", (*sun)["properties"]["energy"].getString());
   const JsonValue* bulb = findNode(nodes, "Bulb");
   ASSERT_NE(nullptr, bulb);
   EXPECT_EQ("point", (*bulb)["light"]["type"].getString());
+  EXPECT_FALSE((*bulb)["light"]["castShadows"].getBool(false));
   EXPECT_EQ(8.0f, (*bulb)["light"]["radius"].getFloat());
   EXPECT_EQ(1.0f, (*bulb)["light"]["attenuation"].getFloat());
   const JsonValue* spot = findNode(nodes, "Spot");

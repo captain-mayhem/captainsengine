@@ -95,7 +95,7 @@ bool LightPrepassRenderer::createResources(Gfx::DrawContext& ctx){
   desc.name = "engine/prepass_light";
   if (ShaderLibrary::loadDesc("engine/fullscreen.vert", "engine/prepass_light.frag", desc)){
     desc.uniformBlocks.push_back({"CGE_PrepassLight", SLOT_PREPASS_LIGHT});
-    desc.textures = {{"cge_gbufferNormal", 0}, {"cge_gbufferDepth", 1}};
+    desc.textures = {{"cge_gbufferNormal", 0}, {"cge_gbufferDepth", 1}, {"cge_shadowMap", SLOT_SHADOW_MAP}};
     mDevice->lightShader = device.createShader(desc);
   }
 
@@ -133,7 +133,7 @@ bool LightPrepassRenderer::createResources(Gfx::DrawContext& ctx){
   sampler.minFilter = sampler.magFilter = Filter::Nearest;
   sampler.addressU = sampler.addressV = AddressMode::ClampToEdge;
   mDevice->sampler = device.createSampler(sampler);
-  if (!mDevice->lightPipeline || !mDevice->composePipeline || !mDevice->sampler){
+  if (!mDevice->lightPipeline || !mDevice->composePipeline || !mDevice->sampler || !mShadows.createResources(ctx)){
     mDevice.reset();
     return false;
   }
@@ -141,6 +141,7 @@ bool LightPrepassRenderer::createResources(Gfx::DrawContext& ctx){
 }
 
 void LightPrepassRenderer::releaseResources(Gfx::DrawContext& ctx){
+  mShadows.releaseResources(ctx);
   if (!mDevice)
     return;
   ctx.forgetShader(mDevice->gbufferShader.get());
@@ -178,6 +179,9 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   int height = output.target ? output.target->getDesc().height : device.getHeight();
   if (width <= 0 || height <= 0 || !createTargets(device, width, height))
     return;
+  bool shadows = mShadowsEnabled;
+  if (shadows)
+    mShadows.render(ctx, *mScene);
   Camera* cam = mScene->getActiveCam();
   if (cam)
     cam->activate(ctx);
@@ -186,8 +190,10 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   PassDesc pass;
   pass.target = mDevice->gbuffer.get();
   pass.clearColor = {0, 0, 0, 0};
-  if (!device.beginPass(pass))
+  if (!device.beginPass(pass)){
+    ctx.clearShadows();
     return;
+  }
   BlendMode blend = ctx.getBlend();
   ctx.setBlend(BlendMode::Opaque);
   ctx.setDepth(true, true);
@@ -202,11 +208,18 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   pass.target = mDevice->lightBuffer.get();
   pass.clearColor = {0, 0, 0, 0};
   pass.depthLoad = LoadAction::DontCare;
-  if (!device.beginPass(pass))
+  if (!device.beginPass(pass)){
+    ctx.clearShadows();
     return;
+  }
   device.setPipeline(mDevice->lightPipeline.get());
   device.setTexture(0, mDevice->gbuffer->getColorTexture(GBUFFER_NORMAL), mDevice->sampler.get());
   device.setTexture(1, mDevice->gbuffer->getDepthTexture(), mDevice->sampler.get());
+  ctx.bindShadowMap();
+  //each light's shadow is entry 0 of CGE_Shadows; the lights without share one block
+  const ShadowData& shadowData = ctx.getShadows();
+  ShadowUniforms shadowUniforms;
+  UniformRange noShadow;
   PrepassLightUniforms light;
   light.inverseProjection = ctx.getProjection().inverse();
   light.clipDepth[0] = device.getClipSpace().depthZeroToOne ? 1.0f : 0.0f;
@@ -217,14 +230,27 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
     memcpy(light.direction, viewLight.direction[0], sizeof(light.direction));
     memcpy(light.color, viewLight.color[0], sizeof(light.color));
     memcpy(light.attenuation, viewLight.attenuation[0], sizeof(light.attenuation));
+    const LightShadow* shadow = ctx.hasShadows() ? shadowData.find(l) : nullptr;
+    UniformRange range = noShadow;
+    if (shadow || !range.buffer){
+      DrawContext::setShadowUniforms(shadowUniforms, {shadow}, shadowData, ctx.getView());
+      range = ctx.getUniformStream().push(&shadowUniforms, sizeof(shadowUniforms));
+      if (!shadow)
+        noShadow = range;
+    }
+    if (!range.buffer)
+      continue;
+    device.setUniformBuffer(SLOT_SHADOWS, range.buffer, range.offset, range.size);
     if (ctx.getUniformStream().bind(SLOT_PREPASS_LIGHT, light))
       device.draw(3);
   }
   device.endPass();
 
   //the lit surfaces into the output, then the transparent ones
-  if (!device.beginPass(output))
+  if (!device.beginPass(output)){
+    ctx.clearShadows();
     return;
+  }
   device.setPipeline(mDevice->composePipeline.get());
   device.setTexture(0, mDevice->lightBuffer->getColorTexture(0), mDevice->sampler.get());
   device.setTexture(1, mDevice->gbuffer->getColorTexture(GBUFFER_DIFFUSE), mDevice->sampler.get());
@@ -235,4 +261,5 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   mTransRend.render(ctx, Mesh::DRAW_TRANSPARENT);
   ctx.setBlend(blend);
   device.endPass();
+  ctx.clearShadows();
 }

@@ -128,6 +128,7 @@ vec3 cge_pbrShade(CGE_PbrSurface surface, vec3 position){
     float NdotL = dot(n, l);
     if (NdotL <= 0.0 || att <= 0.0)
       continue;
+    att *= cge_shadow(i, cge_lightPosition[i], position, n, l);
     vec3 h = normalize(l + v);
     float NdotH = clamp(dot(n, h), 0.0, 1.0);
     float VdotH = clamp(dot(v, h), 0.0, 1.0);

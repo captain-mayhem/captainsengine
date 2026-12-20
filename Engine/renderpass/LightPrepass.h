@@ -13,6 +13,7 @@ namespace CGE{
 //! Deferred lighting: the opaque surfaces' normals, colours and depth go
 //! into a G-buffer, every light is added up in a light buffer, and the two
 //! are composed into the output; transparent surfaces are drawn forward on top
+/*! The lights that cast shadows get them as in ForwardRenderer (ShadowMaps). */
 class CGE_API LightPrepassRenderer : public RenderTechnique{
 public:
   LightPrepassRenderer();
@@ -22,6 +23,11 @@ public:
   virtual void releaseResources(Gfx::DrawContext& ctx);
   //! the output target needs a depth buffer
   virtual void render(Gfx::DrawContext& ctx, const Gfx::PassDesc& output);
+  //! whether it draws shadows; on by default
+  void setShadowsEnabled(bool enabled) { mShadowsEnabled = enabled; }
+  bool getShadowsEnabled() const { return mShadowsEnabled; }
+  //! the shadow maps and their settings
+  ShadowMaps& getShadowMaps() { return mShadows; }
 private:
   //! the render device's shaders, pipelines and buffers
   struct DeviceResources;
@@ -30,6 +36,8 @@ private:
   std::unique_ptr<DeviceResources> mDevice;
   //! the forward renderer for transparent parts
   ForwardRenderer mTransRend;
+  ShadowMaps mShadows;
+  bool mShadowsEnabled = true;
 };
 
 }

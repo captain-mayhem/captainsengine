@@ -15,7 +15,8 @@ SceneNode::SceneNode(Type t) : mType(t), mParent(nullptr){
   id_ = ++idCount_;
 }
 
-SceneNode::SceneNode(const SceneNode& node) : mType(node.mType), trafo_(node.trafo_), mName(node.mName), mParent(nullptr){
+SceneNode::SceneNode(const SceneNode& node) : mType(node.mType), trafo_(node.trafo_), mName(node.mName), mParent(nullptr),
+mCastShadows(node.mCastShadows){
   //the copy of an object is another object
   id_ = ++idCount_;
   for (SceneNode* child : node.mChildren)
@@ -73,6 +74,8 @@ SceneNode* SceneNode::findNode(const std::string& name){
 }
 
 void SceneNode::render(Gfx::DrawContext& ctx, Mesh::DrawPart part){
+  if (!mCastShadows && ctx.isDrawingShadows())
+    return;
   ctx.model().push();
   ctx.model().multiply(trafo_);
   renderSelf(ctx, part);

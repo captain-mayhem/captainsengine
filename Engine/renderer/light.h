@@ -39,6 +39,21 @@ public:
   float getRadius() const { return mRadius; }
   void setColor(Color const& col) { mColor = col; }
   Color const& getColor() const { return mColor; }
+  //! whether the light casts shadows (ShadowMaps); off by default
+  void setCastShadows(bool cast) { mCastShadows = cast; }
+  bool getCastShadows() const { return mCastShadows; }
+  //! how far a surface's point is moved towards the light before its shadow is looked up, in shadow-map texels
+  /*! Against shadow acne (a surface shadowing itself); too much lets
+      shadows start away from their casters (peter-panning). */
+  void setShadowBias(float texels) { mShadowBias = texels; }
+  float getShadowBias() const { return mShadowBias; }
+  //! how far a surface's point is moved along its normal before its shadow is looked up, in shadow-map texels
+  /*! Against acne on surfaces at a grazing angle to the light. */
+  void setShadowNormalOffset(float texels) { mShadowNormalOffset = texels; }
+  float getShadowNormalOffset() const { return mShadowNormalOffset; }
+  //! the defaults of the shadow bias and the normal offset
+  static constexpr float kDefaultShadowBias = 1.0f;
+  static constexpr float kDefaultShadowNormalOffset = 1.5f;
   //! the falloff at distance d (1 at the light): the attenuation and the radius' window
   float falloff(float distance) const;
   //! how much of the light reaches a sphere (in world space): its brightest colour channel times the falloff at the sphere's nearest point
@@ -55,6 +70,9 @@ protected:
   float mAttenuation;
   float mRadius = 0;
   Color mColor;
+  bool mCastShadows = false;
+  float mShadowBias = kDefaultShadowBias;
+  float mShadowNormalOffset = kDefaultShadowNormalOffset;
 };
 
 //! the lights (at most max) that reach a sphere most (Light::reach), by their indices, in their order

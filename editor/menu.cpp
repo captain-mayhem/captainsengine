@@ -1161,6 +1161,9 @@ void lightEditor(Light& light){
     changedLight.setAttenuation(type == Light::Directional ? 0.0f : (light.getAttenuation() > 0 ? light.getAttenuation() : 0.05f));
     changedLight.setCutoff(light.getCutoff() < 180 ? light.getCutoff() : 30);
     changedLight.setRadius(light.getRadius());
+    changedLight.setCastShadows(light.getCastShadows());
+    changedLight.setShadowBias(light.getShadowBias());
+    changedLight.setShadowNormalOffset(light.getShadowNormalOffset());
     light = changedLight;
     level().updateLights();
     changed();
@@ -1195,6 +1198,30 @@ void lightEditor(Light& light){
   }
   if (light.getType() != Light::Point)
     ImGui::TextDisabled("It shines along the node's -z axis");
+  bool cast = light.getCastShadows();
+  if (ImGui::Checkbox("Cast shadows", &cast)){
+    light.setCastShadows(cast);
+    changed();
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Real-time shadows from this light (View, Shadows); the lights nearest the view get them first");
+  if (cast){
+    float bias = light.getShadowBias();
+    if (ImGui::DragFloat("Shadow bias", &bias, 0.05f, 0, 20, "%.2f")){
+      light.setShadowBias((std::max)(bias, 0.0f));
+      changed();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Moves the lookups towards the light, in shadow-map texels: against surfaces shadowing themselves (acne);\n"
+        "too much lets shadows start away from their casters");
+    float offset = light.getShadowNormalOffset();
+    if (ImGui::DragFloat("Normal offset", &offset, 0.05f, 0, 20, "%.2f")){
+      light.setShadowNormalOffset((std::max)(offset, 0.0f));
+      changed();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Moves the lookups along the surface's normal, in shadow-map texels: against acne at grazing angles");
+  }
 }
 
 void inspectorWindow(){
@@ -1224,6 +1251,15 @@ void inspectorWindow(){
   ImGui::TextDisabled("%s%s%s", kinds[(int)info->kind], info->kind == Level::NodeKind::Model ? ": " : "", info->model.c_str());
   if (ImGui::CollapsingHeader("Transformation", ImGuiTreeNodeFlags_DefaultOpen))
     transformEditor(node);
+  if (info->kind == Level::NodeKind::Model || info->kind == Level::NodeKind::Empty){
+    bool cast = node->getCastShadows();
+    if (ImGui::Checkbox("Cast shadows", &cast)){
+      node->setCastShadows(cast);
+      changed();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Off: the node and what is below it cast no shadows (they still receive them)");
+  }
   if (info->kind == Level::NodeKind::Light && info->light && ImGui::CollapsingHeader("Light", ImGuiTreeNodeFlags_DefaultOpen))
     lightEditor(*info->light);
   if (info->kind == Level::NodeKind::Camera && ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
@@ -2353,6 +2389,11 @@ void mainMenu(){
         gfx()->setDefaultLights(lights);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Light from the camera while the level has no lights");
+      bool shadows = gfx()->hasShadows();
+      if (ImGui::MenuItem("Shadows", nullptr, &shadows))
+        gfx()->setShadows(shadows);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Real-time shadows of the lights that cast them (Inspector, Light)");
       if (ImGui::MenuItem("Arrow keys..."))
         openOptions();
       if (ImGui::IsItemHovered())

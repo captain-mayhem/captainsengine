@@ -582,9 +582,12 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
       properties.set("sourceHeight", numberText(c["SourceHeight"].getFloat(64) * 0.01));
     }
   }
+  bool castShadows = c["CastShadows"].getBool(true);
+  if (castShadows)
+    desc.set("castShadows", true);
   node.json.set("light", desc);
   properties.set("mobility", mobility);
-  properties.set("castShadows", c["CastShadows"].getBool(true) ? "true" : "false");
+  properties.set("castShadows", castShadows ? "true" : "false");
   node.json.set("properties", properties);
 }
 

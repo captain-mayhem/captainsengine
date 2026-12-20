@@ -18,6 +18,7 @@ SET(Engine_renderer_SRCS
 	${PRE}/scenenode.cpp
 	${PRE}/screentext.cpp
 	${PRE}/screenshake.cpp
+	${PRE}/shadows.cpp
 	${PRE}/screentransition.cpp
 	${PRE}/shaderlibrary.cpp
 	${PRE}/spritebatch.cpp
@@ -46,6 +47,7 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/scenenode.h
 	${PRE}/screentext.h
 	${PRE}/screenshake.h
+	${PRE}/shadows.h
 	${PRE}/screentransition.h
 	${PRE}/shaderlibrary.h
 	${PRE}/spritebatch.h

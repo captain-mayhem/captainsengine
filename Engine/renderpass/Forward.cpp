@@ -18,11 +18,26 @@ static int compareLightDist(const void * a, const void * b){
   return (int)((l1dist - l2dist) * 100);
 }
 
+bool ForwardRenderer::createResources(Gfx::DrawContext& ctx){
+  mShadowResources = mShadows.createResources(ctx);
+  return mShadowResources;
+}
+
+void ForwardRenderer::releaseResources(Gfx::DrawContext& ctx){
+  mShadows.releaseResources(ctx);
+  mShadowResources = false;
+}
+
 void ForwardRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& output){
-  if (!ctx.getDevice().beginPass(output))
-    return;
-  render(ctx, Mesh::DRAW_ALL);
-  ctx.getDevice().endPass();
+  bool shadows = mShadowResources && mShadowsEnabled && mScene;
+  if (shadows)
+    mShadows.render(ctx, *mScene);
+  if (ctx.getDevice().beginPass(output)){
+    render(ctx, Mesh::DRAW_ALL);
+    ctx.getDevice().endPass();
+  }
+  if (shadows)
+    ctx.clearShadows();
 }
 
 void ForwardRenderer::render(Gfx::DrawContext& ctx, Mesh::DrawPart part){

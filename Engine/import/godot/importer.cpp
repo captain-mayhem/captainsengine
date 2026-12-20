@@ -1272,7 +1272,10 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
         light.set("cutoff", tidy(node.property("spot_angle").getNumber(45)));
     }
     properties.set("energy", numberText(energy));
-    properties.set("castShadows", node.property("shadow_enabled").getBool(false) ? "true" : "false");
+    bool castShadows = node.property("shadow_enabled").getBool(false);
+    if (castShadows)
+      light.set("castShadows", true);
+    properties.set("castShadows", castShadows ? "true" : "false");
     n.json.set("light", light);
   }
   else if (type == "Camera3D"){

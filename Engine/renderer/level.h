@@ -38,6 +38,10 @@ class SceneNode;
     has one too). A model's own nodes below its copy aren't level nodes; level
     nodes added below a model come after them.
 
+    Shadows: a light may cast them (Light::setCastShadows, with its bias
+    and normal offset), and a node may leave itself and its children out of
+    them (SceneNode::setCastShadows); both are saved.
+
     Materials: the materials of a model file are shared by its copies;
     changes to them are saved as the model's materials. The level also has
     materials of its own (addMaterial), which a model's copy draws in place

@@ -63,6 +63,11 @@ TEST(Level, KeepsItsNodesThroughAFile){
   SceneNode* lamp = level.addLight(Light::Point);
   level.getInfo(lamp)->light->setColor(Color(1, 0.5f, 0, 1));
   level.getInfo(lamp)->light->setRadius(7.5f);
+  //the lamp casts shadows, the model doesn't
+  level.getInfo(lamp)->light->setCastShadows(true);
+  level.getInfo(lamp)->light->setShadowBias(2);
+  level.getInfo(lamp)->light->setShadowNormalOffset(0.5f);
+  model->setCastShadows(false);
   lamp->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 4, 0)));
   SceneNode* sun = level.addLight(Light::Directional);
   //turned to shine straight down
@@ -114,6 +119,13 @@ TEST(Level, KeepsItsNodesThroughAFile){
   EXPECT_EQ(light->getType(), Light::Point);
   EXPECT_FLOAT_EQ(light->getColor().g, 0.5f);
   EXPECT_FLOAT_EQ(light->getRadius(), 7.5f);
+  EXPECT_TRUE(light->getCastShadows());
+  EXPECT_FLOAT_EQ(light->getShadowBias(), 2);
+  EXPECT_FLOAT_EQ(light->getShadowNormalOffset(), 0.5f);
+  EXPECT_FALSE(loaded.getInfo(top[2])->light->getCastShadows());
+  EXPECT_FLOAT_EQ(loaded.getInfo(top[2])->light->getShadowBias(), Light::kDefaultShadowBias);
+  EXPECT_FALSE(copy->getCastShadows());
+  EXPECT_TRUE(top[0]->getCastShadows());
   EXPECT_FLOAT_EQ(loaded.getInfo(top[2])->light->getRadius(), 0);
   EXPECT_EQ(loaded.getInfo(top[2])->light->getType(), Light::Directional);
   Vec4f loadedSun = loaded.getInfo(top[2])->light->getPosition();

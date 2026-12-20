@@ -91,6 +91,21 @@ Graphic::~Graphic(){
   delete mTechnique;
 }
 
+void Graphic::setShadows(bool on){
+  if (CGE::ForwardRenderer* forward = dynamic_cast<CGE::ForwardRenderer*>(mTechnique))
+    forward->setShadowsEnabled(on);
+  else if (CGE::LightPrepassRenderer* prepass = dynamic_cast<CGE::LightPrepassRenderer*>(mTechnique))
+    prepass->setShadowsEnabled(on);
+}
+
+bool Graphic::hasShadows() const{
+  if (CGE::ForwardRenderer* forward = dynamic_cast<CGE::ForwardRenderer*>(mTechnique))
+    return forward->getShadowsEnabled();
+  if (CGE::LightPrepassRenderer* prepass = dynamic_cast<CGE::LightPrepassRenderer*>(mTechnique))
+    return prepass->getShadowsEnabled();
+  return false;
+}
+
 void Graphic::init(){
   gra_ = new Graphic();
   CGE::VirtualScreen& screen = Engine::instance()->getVirtualScreen();

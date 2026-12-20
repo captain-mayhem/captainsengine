@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <climits>
+#include <cmath>
+#include <functional>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +29,7 @@
 #include <renderer/uniformstream.h>
 #include <renderpass/Forward.h>
 #include <renderpass/LightPrepass.h>
+#include <renderpass/ShadowMaps.h>
 
 #include "testenv.h"
 #include "testwindow.h"
@@ -1030,6 +1033,278 @@ TEST_F(Drawing, LightPrepassHidesTransparentSurfacesBehindOpaqueOnes){
   EXPECT_LT(beside.b, 140);
 }
 
+
+namespace{
+
+//! a camera 10 above the origin looking down (-z), +y up on the screen, seeing 11.5 x 11.5 of the floor
+void topCamera(Camera& cam){
+  cam.project(60, 1, 0.5f, 50);
+  cam.lookAt(Vec3f(0, 0, 10), Vec3f(0, 0, 0), Vec3f(0, 1, 0));
+}
+
+//! the pixel of a size x size target where topCamera sees the point (x, y) of the floor (z 0)
+int floorPixel(float x, float y, int size){
+  float half = 10*std::tan(30*3.14159265f/180);
+  int px = (int)((x/half*0.5f + 0.5f)*size);
+  int py = (int)((y/half*0.5f + 0.5f)*size);
+  return py*size + px;
+}
+
+}
+
+//! the floor (z 0, white, without ambient light) and casters lit by a light with its shadows, seen by topCamera
+class ShadowDrawing : public Drawing{
+protected:
+  static const int kSize = 64;
+
+  std::vector<Pixel> drawShadows(Light& light, const std::function<void(DrawContext&)>& casters){
+    std::vector<Pixel> pixels;
+    if (!floor_){
+      floorMesh_ = std::make_unique<Mesh>();
+      EXPECT_TRUE(floorMesh_->loadFromFile(writeQuadObj("floor", -6, -6, 6, 6, 0, "Kd 1 1 1\nKa 0 0 0\nKs 0 0 0\n")));
+      EXPECT_TRUE(floorMesh_->buildBuffers(*device_));
+      floor_ = std::make_unique<Model>(floorMesh_.get());
+    }
+    if (!shadowsReady_){
+      EXPECT_TRUE(shadows_.createResources(*ctx_));
+      shadowsReady_ = true;
+    }
+    Camera cam;
+    topCamera(cam);
+    auto rt = target(kSize, kSize, Format::Depth24);
+    light.setCastShadows(true);
+    std::vector<Light*> lights = {&light};
+    auto drawAll = [&](DrawContext& ctx){
+      floor_->render(ctx, Mesh::DRAW_ALL);
+      ctx.resetMaterial();
+      casters(ctx);
+    };
+    EXPECT_TRUE(device_->beginFrame());
+    shadows_.render(*ctx_, lights, cam, drawAll);
+    EXPECT_TRUE(ctx_->hasShadows());
+    PassDesc pass;
+    pass.target = rt.get();
+    pass.clearColor = {0, 0, 0, 1};
+    EXPECT_TRUE(device_->beginPass(pass));
+    cam.activate(*ctx_);
+    ctx_->setDepth(true, true);
+    ctx_->setLights(lights);
+    drawAll(*ctx_);
+    ctx_->clearLights();
+    ctx_->clearShadows();
+    ctx_->resetMaterial();
+    ctx_->setDepth(false, false);
+    device_->endPass();
+    device_->endFrame();
+    return read(rt.get());
+  }
+
+  void TearDown() override{
+    if (ctx_)
+      shadows_.releaseResources(*ctx_);
+    box_.reset();
+    floor_.reset();
+    floorMesh_.reset();
+    Drawing::TearDown();
+  }
+
+  //! a 1 x 1 x 1 box on the floor at the origin
+  void drawBox(DrawContext& ctx){
+    if (!box_)
+      box_ = Forms::createBox(*device_, 1, 1, 1);
+    ctx.model().push();
+    ctx.model().translate(0, 0, 1);
+    Forms::drawShape(ctx, *box_);
+    ctx.model().pop();
+  }
+
+  ShadowMaps shadows_;
+  bool shadowsReady_ = false;
+  std::unique_ptr<Mesh> floorMesh_;
+  std::unique_ptr<Model> floor_;
+  std::unique_ptr<Forms::Shape> box_;
+};
+
+TEST_F(ShadowDrawing, SpotLightsCastShadows){
+  //a spot light up and to the right shines on a box (z 0.5 to 1.5): its
+  //top's shadow falls on the floor from x -1.57 to -0.14, y -0.71 to 0.71
+  Light spot(Vec3f(2, 0, 5), Vec3f(-2, 0, -5), 50);
+  spot.setAttenuation(0);
+  std::vector<Pixel> pixels = drawShadows(spot, [&](DrawContext& ctx){drawBox(ctx);});
+  if (!ctx_)
+    return;
+  const Pixel& shadow = pixels[floorPixel(-0.9f, 0, kSize)];
+  EXPECT_LT(shadow.r, 10);
+  //beside it and beyond it lit, by the light's cosine (0.84 there)
+  for (Vec3f p : {Vec3f(1.5f, 0, 0), Vec3f(-0.9f, 1.5f, 0), Vec3f(-2.5f, 0, 0)})
+    EXPECT_GT(pixels[floorPixel(p.x, p.y, kSize)].r, 150) << p.x << ", " << p.y;
+}
+
+TEST_F(ShadowDrawing, DirectionalLightsCastShadows){
+  //the light comes from (2.5, 0, 3.5): the box's top's shadow falls from x -1.57 to -0.57
+  Light sun(Light::Directional, Vec3f(2.5f, 0, 3.5f));
+  std::vector<Pixel> pixels = drawShadows(sun, [&](DrawContext& ctx){drawBox(ctx);});
+  if (!ctx_)
+    return;
+  EXPECT_LT(pixels[floorPixel(-1.1f, 0, kSize)].r, 10);
+  for (Vec3f p : {Vec3f(1.5f, 0, 0), Vec3f(-1.1f, 1.5f, 0), Vec3f(-2.2f, 0, 0)})
+    EXPECT_GT(pixels[floorPixel(p.x, p.y, kSize)].r, 150) << p.x << ", " << p.y;
+  //three cascades by default; the floor is in the second
+  const ShadowData& data = shadows_.getData();
+  ASSERT_EQ(data.lights.size(), 1u);
+  EXPECT_EQ(data.lights[0].kind, LightShadow::Cascades);
+  EXPECT_EQ(data.lights[0].viewCount, 3);
+}
+
+TEST_F(ShadowDrawing, PointLightsCastShadowsInEveryDirection){
+  //a point light beside the box at its height: the shadow falls along -x
+  //(the -x cube face); a second box at (2, 2) shadows the floor beyond it
+  //along +y (the +y face)
+  Light point(Light::Point, Vec3f(2, 0, 1));
+  point.setAttenuation(0);
+  std::vector<Pixel> pixels = drawShadows(point, [&](DrawContext& ctx){
+    drawBox(ctx);
+    ctx.model().push();
+    ctx.model().translate(2, 2, 0);
+    drawBox(ctx);
+    ctx.model().pop();
+  });
+  if (!ctx_)
+    return;
+  EXPECT_EQ(shadows_.getData().lights[0].kind, LightShadow::Cube);
+  //behind the first box: shadowed; the floor towards +x is lit
+  EXPECT_LT(pixels[floorPixel(-1.5f, 0, kSize)].r, 10);
+  EXPECT_GT(pixels[floorPixel(3.5f, 0, kSize)].r, 20);
+  //the second box (at y 1.5 to 2.5) shadows the floor beyond it in +y
+  EXPECT_LT(pixels[floorPixel(2.6f, 3.5f, kSize)].r, 10);
+  EXPECT_GT(pixels[floorPixel(3.5f, -1.5f, kSize)].r, 20);
+}
+
+TEST_F(ShadowDrawing, ShadowEdgesAreFiltered){
+  //small tiles and four lookups per axis: the shadow's edge (x -1.57) goes
+  //from dark to lit over a few pixels instead of at once
+  Light spot(Vec3f(2, 0, 5), Vec3f(-2, 0, -5), 50);
+  spot.setAttenuation(0);
+  shadows_.getSettings().spotSize = 64;
+  shadows_.getSettings().minSize = 64;
+  shadows_.getSettings().filter = 4;
+  std::vector<Pixel> pixels = drawShadows(spot, [&](DrawContext& ctx){drawBox(ctx);});
+  if (!ctx_)
+    return;
+  int lit = pixels[floorPixel(-2.5f, 0, kSize)].r;
+  EXPECT_GT(lit, 150);
+  EXPECT_LT(pixels[floorPixel(-0.9f, 0, kSize)].r, 30);
+  int between = 0;
+  int last = -1;
+  for (int px = floorPixel(-0.9f, 0, kSize); px >= floorPixel(-2.5f, 0, kSize); --px){
+    int value = pixels[px].r;
+    if (value > lit*0.15f && value < lit*0.85f)
+      ++between;
+    //it grows towards the light's side (where lit, the light's cosine falls a little)
+    EXPECT_GE(value+8, last);
+    last = value;
+  }
+  EXPECT_GE(between, 2);
+}
+
+TEST_F(ShadowDrawing, AlphaMasksCastShadowsWithHoles){
+  //quad_mask's opaque left half and clear right half, made 4 x 2 and
+  //lifted to z 1, under light from (1, 0, 1): the opaque half's shadow
+  //falls from x -3 to -1; light goes through the clear half onto -1 to 1
+  std::unique_ptr<ModelFile> mask = ModelFile::load("gltf/quad_mask.gltf");
+  ASSERT_NE(mask, nullptr);
+  Light sun(Light::Directional, Vec3f(1, 0, 1));
+  std::vector<Pixel> pixels = drawShadows(sun, [&](DrawContext& ctx){
+    ctx.model().push();
+    ctx.model().translate(-2, -1, 1);
+    ctx.model().scale(2, 2, 1);
+    mask->render(ctx);
+    ctx.model().pop();
+  });
+  if (!ctx_)
+    return;
+  //x -2.5 isn't hidden by the quad from the camera
+  EXPECT_LT(pixels[floorPixel(-2.5f, 0, kSize)].r, 10);
+  //seen and lit through the hole
+  EXPECT_GT(pixels[floorPixel(0.5f, 0, kSize)].r, 120);
+}
+
+TEST_F(ShadowDrawing, NodesThatDontCastShadowsLeaveThemOut){
+  std::unique_ptr<ModelFile> mask = ModelFile::load("gltf/quad_mask.gltf");
+  ASSERT_NE(mask, nullptr);
+  mask->getRoot()->setCastShadows(false);
+  Light sun(Light::Directional, Vec3f(1, 0, 1));
+  std::vector<Pixel> pixels = drawShadows(sun, [&](DrawContext& ctx){
+    ctx.model().push();
+    ctx.model().translate(-2, -1, 1);
+    ctx.model().scale(2, 2, 1);
+    mask->render(ctx);
+    ctx.model().pop();
+  });
+  if (!ctx_)
+    return;
+  EXPECT_GT(pixels[floorPixel(-2.5f, 0, kSize)].r, 120);
+}
+
+TEST_F(Drawing, ForwardAndLightPrepassShadowTheSame){
+  //a floor and a quad over it, lit by a spot light that casts shadows
+  //(without ambient light, which the prepass leaves out)
+  Scene scene;
+  Camera cam;
+  const char* white = "Kd 1 1 1\nKa 0 0 0\nKs 0 0 0\n";
+  for (std::string obj : {writeQuadObj("floor", -6, -6, 6, 6, 0, white), writeQuadObj("roof", -1, -1, 1, 1, 1, white)}){
+    Mesh* mesh = new Mesh();
+    ASSERT_TRUE(mesh->loadFromFile(obj));
+    ASSERT_TRUE(mesh->buildBuffers(*device_));
+    scene.addMesh(mesh);
+    scene.addModel(new Model(mesh));
+  }
+  Light* light = new Light(Vec3f(1, 0.5f, 4), Vec3f(-1, -0.5f, -4), 50);
+  light->setAttenuation(0.02f);
+  light->setCastShadows(true);
+  scene.addLight(light);
+  topCamera(cam);
+  scene.setActiveCam(&cam);
+  ForwardRenderer forward;
+  forward.setScene(scene);
+  ASSERT_TRUE(forward.createResources(*ctx_));
+  LightPrepassRenderer prepass;
+  prepass.setScene(scene);
+  ASSERT_TRUE(prepass.createResources(*ctx_));
+
+  auto forwardTarget = target(40, 40, Format::Depth24);
+  auto prepassTarget = target(40, 40, Format::Depth24);
+  ASSERT_TRUE(device_->beginFrame());
+  PassDesc output;
+  output.target = forwardTarget.get();
+  forward.render(*ctx_, output);
+  EXPECT_FALSE(ctx_->hasShadows());
+  output.target = prepassTarget.get();
+  prepass.render(*ctx_, output);
+  device_->endFrame();
+  prepass.releaseResources(*ctx_);
+  forward.releaseResources(*ctx_);
+
+  std::vector<Pixel> forwardPixels = read(forwardTarget.get());
+  std::vector<Pixel> prepassPixels = read(prepassTarget.get());
+  //the same but at a few pixels of the shadow's edge, where the prepass'
+  //position (from the depth) differs a little
+  int dark = 0;
+  int different = 0;
+  for (size_t i = 0; i < forwardPixels.size(); ++i){
+    const Pixel& p = forwardPixels[i];
+    if (!isNear(prepassPixels[i], p.r, p.g, p.b, 4))
+      ++different;
+    if (p.r < 10)
+      ++dark;
+  }
+  EXPECT_LE(different, 3);
+  //the roof's shadow beside it (the roof hides the rest), and outside the light's cone
+  EXPECT_GT(dark, 8);
+  EXPECT_LT(forwardPixels[floorPixel(-1.4f, -0.3f, 40)].r, 10);
+  EXPECT_LT(prepassPixels[floorPixel(-1.4f, -0.3f, 40)].r, 10);
+  EXPECT_GT(forwardPixels[floorPixel(-1.4f, 2.5f, 40)].r, 100);
+}
 
 TEST_F(Drawing, ScreenTextDrawsItsTextsInTheirColours){
   //the font is the asset fonts/LiberationMono-Regular.ttf of the engine's folder

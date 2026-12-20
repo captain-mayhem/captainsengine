@@ -348,7 +348,15 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
     }
     if (light.getType() == Light::Spot)
       desc.set("cutoff", light.getCutoff());
+    if (light.getCastShadows())
+      desc.set("castShadows", true);
+    if (light.getShadowBias() != Light::kDefaultShadowBias)
+      desc.set("shadowBias", light.getShadowBias());
+    if (light.getShadowNormalOffset() != Light::kDefaultShadowNormalOffset)
+      desc.set("shadowNormalOffset", light.getShadowNormalOffset());
   }
+  else if (!node->getCastShadows())
+    json.set("castShadows", false);
   if (info->kind == NodeKind::Camera){
     JsonValue& desc = json.set("camera", JsonValue::object());
     desc.set("fov", tidy(info->camera.fov));
@@ -403,6 +411,9 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     light->setAttenuation(desc["attenuation"].getFloat(light->getAttenuation()));
     light->setRadius(desc["radius"].getFloat(0));
     light->setCutoff(desc["cutoff"].getFloat(light->getCutoff()));
+    light->setCastShadows(desc["castShadows"].getBool(false));
+    light->setShadowBias(desc["shadowBias"].getFloat(Light::kDefaultShadowBias));
+    light->setShadowNormalOffset(desc["shadowNormalOffset"].getFloat(Light::kDefaultShadowNormalOffset));
   }
   else if (type == "camera"){
     const JsonValue& desc = json["camera"];
@@ -416,6 +427,8 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
   else
     node = addEmpty(name, parent);
   node->setName(name);
+  if (type != "light")
+    node->setCastShadows(json["castShadows"].getBool(true));
   getInfo(node)->type = json["objectType"].getString();
   NodePose pose;
   pose.translation = readVec3(json["translation"], pose.translation);

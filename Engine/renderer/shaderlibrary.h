@@ -42,8 +42,12 @@ const int SLOT_MATERIAL = 2;
 const int SLOT_LIGHTS = 3;
 //! uniform buffer slot of the CGE_Skin block (JointUniforms) of skinned shaders
 const int SLOT_SKIN = 4;
+//! uniform buffer slot of the CGE_Shadows block (ShadowUniforms) of lit shaders
+const int SLOT_SHADOWS = 5;
 //! the lights a lit draw takes into account
 const int MAX_LIGHTS = 8;
+//! the shadow views (ShadowView) a lit draw takes: six for each of its lights
+const int MAX_SHADOW_VIEWS = 6*MAX_LIGHTS;
 //! texture slot of the cge_texture sampler
 const int SLOT_TEXTURE = 0;
 //! texture slots of the metallic-roughness material's textures (pbr.glsl)
@@ -51,6 +55,8 @@ const int SLOT_METALLIC_ROUGHNESS = 1;
 const int SLOT_NORMAL_MAP = 2;
 const int SLOT_OCCLUSION = 3;
 const int SLOT_EMISSIVE = 4;
+//! texture slot of the cge_shadowMap sampler (a depth texture with a comparing sampler) of lit shaders
+const int SLOT_SHADOW_MAP = 5;
 
 //! the bits of MaterialUniforms::flags[1]: which of the metallic-roughness textures are bound
 enum MaterialTextureBit{
@@ -113,6 +119,27 @@ struct LightUniforms{
   float attenuation[MAX_LIGHTS][4] = {};
 };
 static_assert(sizeof(LightUniforms) == 16+4*MAX_LIGHTS*16, "LightUniforms must match CGE_Lights");
+
+//! the CGE_Shadows block (std140) of lit shaders (lighting.glsl): the shadows of the lights of CGE_Lights
+struct ShadowUniforms{
+  //! x: 1 over the atlas' size in texels, y: the filter's lookups per axis
+  float atlas[4] = {0, 0, 0, 0};
+  //! per light: x: its first view (-1: no shadow), y: its views, z: the kind (LightShadow::Kind)
+  int32_t light[MAX_LIGHTS][4] = {};
+  //! per light: x: the bias, y: the normal offset, in texels
+  float params[MAX_LIGHTS][4] = {};
+  //! per light with cascades: the distances in front of the camera where they end
+  float splits[MAX_LIGHTS][4] = {};
+  //! from view space to world space
+  Matrix viewToWorld = Matrix(Matrix::Identity);
+  //! per view: from view space to the atlas (x, y the texture coordinates, z the depth)
+  Matrix toAtlas[MAX_SHADOW_VIEWS];
+  //! per view: x: the size of a texel in the world (at distance 1 if perspective), y: 1 if perspective
+  float texel[MAX_SHADOW_VIEWS][4] = {};
+  //! per view: its tile in texture coordinates, xy the lower and zw the upper corner (half a texel inside)
+  float rect[MAX_SHADOW_VIEWS][4] = {};
+};
+static_assert(sizeof(ShadowUniforms) == 16+3*16*MAX_LIGHTS+64+(64+32)*MAX_SHADOW_VIEWS, "ShadowUniforms must match CGE_Shadows");
 
 //! the CGE_Skin block (std140) of skinned shaders (skinning.glsl): the joint matrices
 /*! Each takes a vertex of the bind pose into the mesh node's space
@@ -187,8 +214,8 @@ public:
   static bool loadSource(const std::string& path, std::string& source);
   //! a shader description from a vertex and a fragment shader file
   /*! The description binds the engine's blocks and sampler (CGE_Frame,
-      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, cge_texture and the
-      samplers of pbr.glsl); add more bindings
+      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, CGE_Shadows,
+      cge_texture, cge_shadowMap and the samplers of pbr.glsl); add more bindings
       before creating the shader. */
   /*! defines: names #defined at the start of both sources, for variants of
       a shader (e.g. CGE_VERTEX_COLOR for lit.vert and lit.frag, CGE_SKINNED

@@ -9,6 +9,7 @@
 #include "gfxtypes.h"
 #include "material.h"
 #include "shaderlibrary.h"
+#include "shadows.h"
 
 namespace CGE{
 
@@ -115,6 +116,32 @@ public:
   void setLitShader(Shader* shader, Shader* vertexColorShader = nullptr, Shader* skinnedShader = nullptr,
     Shader* skinnedVertexColorShader = nullptr);
 
+  // --- CGE_Shadows, for lit draws ---
+
+  //! the shadows of the next lit draws (ShadowMaps sets them); copied
+  /*! A light given to setLights has the shadow whose LightShadow::light
+      is the pointer it was given by; lights without one are lit
+      everywhere. The atlas is bound in SLOT_SHADOW_MAP with its sampler. */
+  void setShadows(const ShadowData& shadows);
+  //! the next lit draws have no shadows
+  void clearShadows();
+  bool hasShadows() const;
+  //! the shadows set (empty without)
+  const ShadowData& getShadows() const;
+  //! binds the shadow atlas, or else an unused depth texture, in SLOT_SHADOW_MAP
+  /*! prepare does it; for own shaders that sample cge_shadowMap
+      outside prepare. Every shader that samples it needs a depth texture
+      with a comparing sampler there. */
+  void bindShadowMap();
+  //! the shadow maps are being drawn: scene nodes that don't cast shadows leave themselves out
+  void setDrawingShadows(bool drawing);
+  bool isDrawingShadows() const;
+  //! writes the shadows of lights into uniforms, in the view space of view
+  /*! lights[i]: the shadow of entry i of the CGE_Lights block, nullptr
+      for none; views past MAX_SHADOW_VIEWS are left out (no shadow). */
+  static void setShadowUniforms(ShadowUniforms& uniforms, const std::vector<const LightShadow*>& lights,
+    const ShadowData& data, const Matrix& view);
+
   // --- CGE_Skin, for skinned draws ---
 
   //! the joint matrices of the next skinned draws (Skin::computeJointMatrices); count 0 for none
@@ -135,8 +162,12 @@ public:
   BlendMode getBlend() const;
   //! depth testing and writing; both off by default
   void setDepth(bool test, bool write, CompareFunc compare = CompareFunc::LessEqual);
+  bool getDepthTest() const;
+  bool getDepthWrite() const;
+  CompareFunc getDepthCompare() const;
   //! writes to the colour attachments; on by default (off: depth only)
   void setColorWrite(bool write);
+  bool getColorWrite() const;
   void setCull(CullMode cull);
   CullMode getCull() const;
   //! the winding of the triangles seen from the front; counter-clockwise by default

@@ -1,10 +1,11 @@
-// The engine's material and lights (std140) for lit shaders, and the
-// lighting of the old renderers. Includes common.glsl.
-// Gfx::MaterialUniforms and Gfx::LightUniforms (renderer/shaderlibrary.h)
-// have the same layout.
+// The engine's material, lights and shadows (std140) for lit shaders, and
+// the lighting of the old renderers. Includes common.glsl.
+// Gfx::MaterialUniforms, Gfx::LightUniforms and Gfx::ShadowUniforms
+// (renderer/shaderlibrary.h) have the same layout.
 #include "engine/common.glsl"
 
 #define CGE_MAX_LIGHTS 8
+#define CGE_MAX_SHADOW_VIEWS 48
 
 // uniform buffer slot 2 (Gfx::SLOT_MATERIAL): set per draw
 layout(std140) uniform CGE_Material{
@@ -38,8 +39,31 @@ layout(std140) uniform CGE_Lights{
   vec4 cge_lightAttenuation[CGE_MAX_LIGHTS];
 };
 
+// uniform buffer slot 5 (Gfx::SLOT_SHADOWS): the shadows of the lights of
+// CGE_Lights, in view space (DrawContext::setShadows)
+layout(std140) uniform CGE_Shadows{
+  // x: 1 over the atlas' size in texels, y: the filter's lookups per axis
+  vec4 cge_shadowAtlas;
+  // per light: x: its first view (-1: no shadow), y: its views, z: the
+  // kind (0: one view, 1: cascades, 2: six cube faces)
+  ivec4 cge_shadowLight[CGE_MAX_LIGHTS];
+  // per light: x: the bias, y: the normal offset, in texels
+  vec4 cge_shadowParams[CGE_MAX_LIGHTS];
+  // per light with cascades: the distances in front of the camera where they end
+  vec4 cge_shadowSplits[CGE_MAX_LIGHTS];
+  mat4 cge_shadowViewToWorld;
+  // per view: from view space to the atlas (xy the texture coordinates, z the depth)
+  mat4 cge_shadowMatrix[CGE_MAX_SHADOW_VIEWS];
+  // per view: x: a texel's size in the world (at distance 1 if y is 1: perspective)
+  vec4 cge_shadowTexel[CGE_MAX_SHADOW_VIEWS];
+  // per view: its tile, xy the lower and zw the upper corner
+  vec4 cge_shadowRect[CGE_MAX_SHADOW_VIEWS];
+};
+
 // texture slot 0 (Gfx::SLOT_TEXTURE)
 uniform sampler2D cge_texture;
+// texture slot 5 (Gfx::SLOT_SHADOW_MAP): the shadow atlas, compared with the depth
+uniform highp sampler2DShadow cge_shadowMap;
 
 // the material's diffuse colour and texture times cge_color
 vec4 cge_surfaceColor(vec2 texcoord){
@@ -98,6 +122,75 @@ vec3 cge_lightVector(vec4 lightPos, vec4 spot, float attenuation, vec3 position,
   return cge_lightVector(lightPos, spot, vec4(attenuation, 0.0, 0.0, 0.0), position, att);
 }
 
+// how much of a view's light reaches position (view space): 1 lit, 0 in
+// shadow, filtered over cge_shadowAtlas.y^2 lookups
+float cge_shadowLookup(int view, vec3 position){
+  vec4 clip = cge_shadowMatrix[view]*vec4(position, 1.0);
+  if (clip.w <= 0.0)
+    return 1.0;
+  vec3 coord = clip.xyz/clip.w;
+  // beyond the view's far plane nothing casts
+  if (coord.z >= 1.0)
+    return 1.0;
+  vec4 rect = cge_shadowRect[view];
+  int taps = int(cge_shadowAtlas.y);
+  float start = -0.5*float(taps - 1);
+  float sum = 0.0;
+  for (int y = 0; y < taps; ++y){
+    for (int x = 0; x < taps; ++x){
+      vec2 uv = coord.xy + (vec2(float(x), float(y)) + start)*cge_shadowAtlas.x;
+      sum += texture(cge_shadowMap, vec3(clamp(uv, rect.xy, rect.zw), coord.z));
+    }
+  }
+  return sum/float(taps*taps);
+}
+
+// how much of light's light reaches position through the shadows (1 where
+// it has none); lightPos as in CGE_Lights, position, normal (normalised,
+// towards the viewer) and lightvec (towards the light) in view space
+float cge_shadow(int light, vec4 lightPos, vec3 position, vec3 normal, vec3 lightvec){
+  ivec4 info = cge_shadowLight[light];
+  if (info.x < 0)
+    return 1.0;
+  int view = info.x;
+  float fade = 0.0;
+  if (info.z == 1){
+    // the nearest cascade that holds the point; beyond the last one no shadow
+    float depth = -position.z;
+    vec4 splits = cge_shadowSplits[light];
+    float last = splits[info.y - 1];
+    if (depth >= last)
+      return 1.0;
+    int cascade = 0;
+    while (cascade < info.y - 1 && depth > splits[cascade])
+      ++cascade;
+    view += cascade;
+    // the shadows fade out over the last tenth
+    fade = clamp((depth - 0.9*last)/(0.1*last), 0.0, 1.0);
+  }
+  else if (info.z == 2){
+    // the cube face the point is in, by the world direction from the light
+    vec3 d = mat3(cge_shadowViewToWorld)*(position - lightPos.xyz);
+    vec3 a = abs(d);
+    int face;
+    if (a.x >= a.y && a.x >= a.z)
+      face = d.x >= 0.0 ? 0 : 1;
+    else if (a.y >= a.z)
+      face = d.y >= 0.0 ? 2 : 3;
+    else
+      face = d.z >= 0.0 ? 4 : 5;
+    view += face;
+  }
+  // the bias and the normal offset in the world: texels at the point's distance
+  vec4 texel = cge_shadowTexel[view];
+  float size = texel.x;
+  if (texel.y != 0.0)
+    size *= length(lightPos.xyz - position);
+  vec4 params = cge_shadowParams[light];
+  vec3 p = position + normal*params.y*size + lightvec*params.x*size;
+  return mix(cge_shadowLookup(view, p), 1.0, fade);
+}
+
 // colour lit by the lights (Phong, per pixel); normal and position in view space
 vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
   int count = min(cge_lightCount.x, CGE_MAX_LIGHTS);
@@ -113,8 +206,11 @@ vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
     vec3 refl = normalize(reflect(-lightvec, normal));
     float NL = max(dot(normal, lightvec), 0.0);
     float spec = 0.0;
-    if (NL > 0.0)
+    if (NL > 0.0){
       spec = pow(max(dot(refl, eye), 0.0), cge_specular.w);
+      if (att > 0.0)
+        att *= cge_shadow(i, cge_lightPosition[i], position, normal, lightvec);
+    }
     diffuse += cge_lightColor[i].rgb*NL*att;
     specular += cge_lightColor[i].rgb*spec*att;
     ambient += cge_lightColor[i].rgb*cge_ambient.rgb;

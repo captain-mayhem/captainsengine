@@ -313,6 +313,17 @@ enum class AddressMode{
   ClampToEdge,
 };
 
+enum class CompareFunc{
+  NeverPass,
+  Less,
+  Equal,
+  LessEqual,
+  Greater,
+  NotEqual,
+  GreaterEqual,
+  AlwaysPass,
+};
+
 struct SamplerDesc{
   Filter minFilter = Filter::Linear;
   Filter magFilter = Filter::Linear;
@@ -321,6 +332,12 @@ struct SamplerDesc{
   AddressMode addressV = AddressMode::Repeat;
   AddressMode addressW = AddressMode::Repeat;
   float maxAnisotropy = 1;
+  //! compares a reference with the depth texture's values instead of
+  //! reading them (sampler2DShadow): 1 where compareFunc(reference, value)
+  //! holds, 0 where not, and with Filter::Linear the four nearest results
+  //! blended (percentage-closer filtering in hardware)
+  bool compare = false;
+  CompareFunc compareFunc = CompareFunc::LessEqual;
 };
 
 // --- render targets ---
@@ -468,17 +485,6 @@ struct BlendState{
   BlendOp alphaOp = BlendOp::Add;
   //! ColorMask bits
   int writeMask = COLOR_ALL;
-};
-
-enum class CompareFunc{
-  NeverPass,
-  Less,
-  Equal,
-  LessEqual,
-  Greater,
-  NotEqual,
-  GreaterEqual,
-  AlwaysPass,
 };
 
 struct DepthState{

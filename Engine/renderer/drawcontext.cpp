@@ -91,13 +91,17 @@ struct DrawContext::Impl{
     return true;
   }
 
-  //! the chosen lights in view space
+  //! the chosen lights and their shadows in view space
   void updateLightData(){
     lightData = LightUniforms();
     int count = (int)chosen.size();
     lightData.count[0] = count;
-    for (int i = 0; i < count; ++i)
+    std::vector<const LightShadow*> lightShadows;
+    for (int i = 0; i < count; ++i){
       DrawContext::setLightUniforms(lightData, i, lights[chosen[i]], frame.view);
+      lightShadows.push_back(shadowsOn ? shadows.find(lightSources[chosen[i]]) : nullptr);
+    }
+    DrawContext::setShadowUniforms(shadowData, lightShadows, shadows, frame.view);
   }
 
   //! chooses the lights of the next draw; true if they changed
@@ -130,6 +134,8 @@ struct DrawContext::Impl{
   Bound materialBound;
 
   std::vector<Light> lights;
+  //! the lights as they were given, which shadows are found by
+  std::vector<const Light*> lightSources;
   //! the lights the draws use: all, or the MAX_LIGHTS that reach the draw's bounds most
   std::vector<int> chosen;
   //! the next draws' bounds in world space (a radius below 0: none)
@@ -139,6 +145,16 @@ struct DrawContext::Impl{
   //! the lights or the view changed
   bool lightsDirty = true;
   Bound lightsBound;
+  ShadowData shadows;
+  bool shadowsOn = false;
+  ShadowUniforms shadowData;
+  //! pushed with the lights (lightsDirty)
+  bool shadowsDirty = true;
+  Bound shadowsBound;
+  bool drawingShadows = false;
+  //! bound in SLOT_SHADOW_MAP without shadows, so the lit shaders' cge_shadowMap always has a depth texture
+  std::unique_ptr<Texture> noShadowTexture;
+  std::unique_ptr<Sampler> noShadowSampler;
   Shader* litShader = nullptr;
   Shader* litVertexColorShader = nullptr;
   Shader* litSkinnedShader = nullptr;
@@ -267,14 +283,18 @@ void DrawContext::setMaterialTextures(Texture* metallicRoughness, Texture* norma
 
 void DrawContext::setLights(const std::vector<Light*>& lights){
   impl_->lights.clear();
-  for (Light* light : lights)
+  impl_->lightSources.clear();
+  for (Light* light : lights){
     impl_->lights.push_back(*light);
+    impl_->lightSources.push_back(light);
+  }
   impl_->chosen.clear();
   impl_->lightsDirty = true;
 }
 
 void DrawContext::clearLights(){
   impl_->lights.clear();
+  impl_->lightSources.clear();
   impl_->chosen.clear();
   impl_->lightsDirty = true;
 }
@@ -316,6 +336,86 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   const Color& col = light.getColor();
   copy4(uniforms.color[index], col.r, col.g, col.b, col.a);
   copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), 0, 0);
+}
+
+void DrawContext::setShadows(const ShadowData& shadows){
+  impl_->shadows = shadows;
+  impl_->shadowsOn = shadows.atlas && shadows.sampler && shadows.atlasSize > 0;
+  impl_->lightsDirty = true;
+}
+
+void DrawContext::clearShadows(){
+  impl_->shadows = ShadowData();
+  impl_->shadowsOn = false;
+  impl_->lightsDirty = true;
+}
+
+bool DrawContext::hasShadows() const{
+  return impl_->shadowsOn;
+}
+
+const ShadowData& DrawContext::getShadows() const{
+  return impl_->shadows;
+}
+
+void DrawContext::bindShadowMap(){
+  Impl& d = *impl_;
+  if (d.shadowsOn){
+    d.device.setTexture(SLOT_SHADOW_MAP, d.shadows.atlas, d.shadows.sampler);
+    return;
+  }
+  if (!d.noShadowTexture){
+    TextureDesc desc;
+    desc.width = desc.height = 1;
+    desc.format = Format::Depth24;
+    d.noShadowTexture = d.device.createTexture(desc);
+    SamplerDesc sampler;
+    sampler.compare = true;
+    sampler.addressU = sampler.addressV = AddressMode::ClampToEdge;
+    d.noShadowSampler = d.device.createSampler(sampler);
+  }
+  if (d.noShadowTexture && d.noShadowSampler)
+    d.device.setTexture(SLOT_SHADOW_MAP, d.noShadowTexture.get(), d.noShadowSampler.get());
+}
+
+void DrawContext::setDrawingShadows(bool drawing){
+  impl_->drawingShadows = drawing;
+}
+
+bool DrawContext::isDrawingShadows() const{
+  return impl_->drawingShadows;
+}
+
+void DrawContext::setShadowUniforms(ShadowUniforms& uniforms, const std::vector<const LightShadow*>& lights,
+  const ShadowData& data, const Matrix& view){
+  uniforms = ShadowUniforms();
+  float size = (float)(data.atlasSize > 0 ? data.atlasSize : 1);
+  uniforms.atlas[0] = 1.0f/size;
+  uniforms.atlas[1] = (float)data.filter;
+  uniforms.viewToWorld = view.inverse();
+  int next = 0;
+  for (int i = 0; i < (int)lights.size() && i < MAX_LIGHTS; ++i){
+    const LightShadow* shadow = lights[i];
+    uniforms.light[i][0] = -1;
+    if (!shadow || shadow->viewCount <= 0 || next+shadow->viewCount > MAX_SHADOW_VIEWS ||
+      shadow->firstView+shadow->viewCount > (int)data.views.size())
+      continue;
+    uniforms.light[i][0] = next;
+    uniforms.light[i][1] = shadow->viewCount;
+    uniforms.light[i][2] = (int)shadow->kind;
+    uniforms.params[i][0] = shadow->bias;
+    uniforms.params[i][1] = shadow->normalOffset;
+    for (int s = 0; s < 4; ++s)
+      uniforms.splits[i][s] = shadow->splits[s];
+    for (int v = 0; v < shadow->viewCount; ++v, ++next){
+      const ShadowView& sv = data.views[shadow->firstView+v];
+      uniforms.toAtlas[next] = sv.toAtlas*uniforms.viewToWorld;
+      copy4(uniforms.texel[next], sv.texelSize, sv.perspective ? 1.0f : 0.0f, 0, 0);
+      //half a texel inside, so the filter's bilinear lookups stay in the tile
+      copy4(uniforms.rect[next], (sv.tile.x+0.5f)/size, (sv.tile.y+0.5f)/size,
+        (sv.tile.x+sv.tile.width-0.5f)/size, (sv.tile.y+sv.tile.height-0.5f)/size);
+    }
+  }
 }
 
 void DrawContext::setLitShader(Shader* shader, Shader* vertexColorShader, Shader* skinnedShader,
@@ -372,8 +472,24 @@ void DrawContext::setDepth(bool test, bool write, CompareFunc compare){
   impl_->depthCompare = compare;
 }
 
+bool DrawContext::getDepthTest() const{
+  return impl_->depthTest;
+}
+
+bool DrawContext::getDepthWrite() const{
+  return impl_->depthWrite;
+}
+
+CompareFunc DrawContext::getDepthCompare() const{
+  return impl_->depthCompare;
+}
+
 void DrawContext::setColorWrite(bool write){
   impl_->colorWrite = write;
+}
+
+bool DrawContext::getColorWrite() const{
+  return impl_->colorWrite;
 }
 
 void DrawContext::setCull(CullMode cull){
@@ -519,10 +635,15 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
     return false;
   if (d.chooseLights())
     d.lightsDirty = true;
-  if (d.lightsDirty)
+  if (d.lightsDirty){
     d.updateLightData();
+    d.shadowsDirty = true;
+  }
   if (!d.bind(SLOT_LIGHTS, &d.lightData, sizeof(d.lightData), d.lightsDirty, d.lightsBound))
     return false;
+  if (!d.bind(SLOT_SHADOWS, &d.shadowData, sizeof(d.shadowData), d.shadowsDirty, d.shadowsBound))
+    return false;
+  bindShadowMap();
   //a skinned shader reads the whole block; the matrices past jointCount are left as they were
   if (d.jointCount > 0 && !d.bind(SLOT_SKIN, &d.joints, sizeof(d.joints), d.jointsDirty, d.jointsBound))
     return false;

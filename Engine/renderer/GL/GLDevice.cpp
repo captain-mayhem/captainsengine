@@ -29,6 +29,7 @@ const char* SHADER_HEADER =
   "precision highp float;\n"
   "precision highp int;\n"
   "precision highp sampler2DArray;\n"
+  "precision highp sampler2DShadow;\n"
 #else
   "#version 330 core\n"
 #endif
@@ -42,6 +43,7 @@ const char* COMPUTE_HEADER =
   "precision highp float;\n"
   "precision highp int;\n"
   "precision highp sampler2DArray;\n"
+  "precision highp sampler2DShadow;\n"
 #else
   "#version 430 core\n"
 #endif
@@ -1174,6 +1176,10 @@ std::unique_ptr<Sampler> GLDevice::createSampler(const SamplerDesc& desc){
   glSamplerParameteri(id, GL_TEXTURE_WRAP_R, toGL(desc.addressW));
   if (caps_.maxAnisotropy > 1 && desc.maxAnisotropy > 1)
     glSamplerParameterf(id, TEXTURE_MAX_ANISOTROPY, (std::min)(desc.maxAnisotropy, caps_.maxAnisotropy));
+  if (desc.compare){
+    glSamplerParameteri(id, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glSamplerParameteri(id, GL_TEXTURE_COMPARE_FUNC, toGL(desc.compareFunc));
+  }
   return std::make_unique<GLSampler>(desc, id);
 }
 
