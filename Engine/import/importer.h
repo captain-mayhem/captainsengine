@@ -103,6 +103,8 @@ public:
   virtual std::string getSourceDescription() const = 0;
   //! source looks like a project of its kind (quick: the files aren't read)
   virtual bool canImport(const std::string& source) const = 0;
+  //! it reads ImportOptions::mapping (the editor offers a mapping file only then)
+  virtual bool takesMapping() const {return false;}
   //! what the project holds; false (with error) if it can't be read
   virtual bool scan(const std::string& source, ImportContents& contents, std::string& error, ImportProgress* progress = nullptr) = 0;
   //! imports the project into the folder target

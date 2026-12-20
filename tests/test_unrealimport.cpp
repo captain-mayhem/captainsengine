@@ -743,6 +743,8 @@ TEST(Importers, TheImporterIsFoundByTheSource){
   EXPECT_EQ(findImporter(TestEnv::dataFile("unreal_import/nothing-here")), nullptr);
   ASSERT_FALSE(getImporters().empty());
   EXPECT_EQ(getImporters()[0], importer);
+  // the editor offers a mapping file for Unreal's importer only
+  EXPECT_TRUE(importer->takesMapping());
 }
 
 TEST(UnrealImport, TheScanListsWhatTheProjectHolds){

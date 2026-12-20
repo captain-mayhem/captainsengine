@@ -18,9 +18,12 @@
 //   imports a project with the importer that takes it (for an Unreal
 //   project's folder, .uproject or zip: its static meshes with their
 //   materials and textures as glTF models and PNG textures, and its levels
-//   as CGE levels, Unreal::importProject) into the output folder, and prints
+//   as CGE levels, Unreal::importProject; for a Godot 4 project's folder,
+//   project.godot or zip: its 3D scenes as glTF models and CGE levels,
+//   Godot::importProject) into the output folder, and prints
 //   what was approximated or left out; --mapping names a JSON file that maps master
-//   materials and materials, --max-texture halves textures larger than n,
+//   materials and materials (Unreal only; the others say they ignore it),
+//   --max-texture halves textures larger than n,
 //   --mesh-descriptions reads every mesh from its package (not from its FBX
 //   file), --asset-folder is the output folder as the game's assets name it
 //   (the levels name their models and textures by it; the output folder as
@@ -192,6 +195,8 @@ int importProject(int argc, char** argv, int at){
       return 2;
     }
   }
+  if (!options.mapping.isNull() && !importer->takesMapping())
+    fprintf(stderr, "the %s importer doesn't use a mapping: --mapping is ignored\n", importer->getName().c_str());
   CGE::ImportReport report;
   std::string error;
   if (!importer->run(source, target, options, report, error)){

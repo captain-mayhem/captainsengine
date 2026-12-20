@@ -132,6 +132,7 @@ public:
   std::string getName() const override {return "Unreal Engine 4";}
   std::string getSourceDescription() const override {return "an Unreal Engine 4 project: its folder, its .uproject or a zip of it";}
   bool canImport(const std::string& source) const override;
+  bool takesMapping() const override {return true;}
   bool scan(const std::string& source, ImportContents& contents, std::string& error, ImportProgress* progress = nullptr) override;
   bool run(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report,
            std::string& error, ImportProgress* progress = nullptr) override{

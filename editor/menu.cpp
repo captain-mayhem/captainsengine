@@ -265,11 +265,12 @@ struct ImportState{
 
 ImportState importState;
 
-//! a file the import takes as a project (zip archives, Unreal's .uproject)
+//! a file the import takes as a project (zip archives, Unreal's .uproject, Godot's project.godot)
 bool isImportFile(const string& file){
-  string ext = file.substr(file.find_last_of('.') == string::npos ? file.size() : file.find_last_of('.'));
-  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){return (char)tolower(c);});
-  return ext == ".zip" || ext == ".uproject";
+  string low = file.substr(file.find_last_of("/\\") == string::npos ? 0 : file.find_last_of("/\\")+1);
+  std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c){return (char)tolower(c);});
+  string ext = low.substr(low.find_last_of('.') == string::npos ? low.size() : low.find_last_of('.'));
+  return ext == ".zip" || ext == ".uproject" || low == "project.godot";
 }
 
 void chooseImportSource(const string& source);
@@ -1936,7 +1937,8 @@ void startImportJob(ImportState::Job job){
     options.selection.assign(imp.chosen.begin(), imp.chosen.end());
   string target = imp.target;
   imp.reportTarget = assetPathOf(imp.target);
-  if (!imp.mapping.empty()){
+  //the mapping file only for an importer that reads it (the window shows it only then)
+  if (!imp.mapping.empty() && importer->takesMapping()){
     std::ifstream in(imp.mapping, std::ios::binary);
     string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     string error;
@@ -2012,6 +2014,11 @@ void chooseImportSource(const string& source){
   string name = source;
   while (!name.empty() && (name.back() == '/' || name.back() == '\\'))
     name.pop_back();
+  //Godot's project file is always project.godot: the project's name is its folder's
+  string file = name.substr(name.find_last_of("/\\") == string::npos ? 0 : name.find_last_of("/\\")+1);
+  std::transform(file.begin(), file.end(), file.begin(), [](unsigned char c){return (char)tolower(c);});
+  if (file == "project.godot" && name.find_last_of("/\\") != string::npos)
+    name.erase(name.find_last_of("/\\"));
   name = name.substr(name.find_last_of("/\\") == string::npos ? 0 : name.find_last_of("/\\")+1);
   if (name.find('.') != string::npos && name.find('.') > 0)
     name = name.substr(0, name.find_last_of('.'));
@@ -2147,15 +2154,17 @@ void importWindow(){
       imp.maxTexture = capSizes[cap];
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Larger textures are halved until they fit");
-    ImGui::SetNextItemWidth(-buttonWidth-12*size);
-    inputString("##mapping", imp.mapping);
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("A JSON file that maps the project's materials onto the engine's (optional)");
-    ImGui::SameLine();
-    if (ImGui::Button("Choose...##mapping", ImVec2(buttonWidth, 0)))
-      openFile(FileAction::ImportMapping);
-    ImGui::SameLine();
-    ImGui::TextUnformatted("Mapping file");
+    if (imp.importer->takesMapping()){
+      ImGui::SetNextItemWidth(-buttonWidth-12*size);
+      inputString("##mapping", imp.mapping);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A JSON file that maps the project's materials onto the engine's (optional)");
+      ImGui::SameLine();
+      if (ImGui::Button("Choose...##mapping", ImVec2(buttonWidth, 0)))
+        openFile(FileAction::ImportMapping);
+      ImGui::SameLine();
+      ImGui::TextUnformatted("Mapping file");
+    }
     bool nothing = imp.chosen.empty();
     bool noTarget = assetPathOf(imp.target).empty();
     ImGui::BeginDisabled(nothing || noTarget);
@@ -2224,7 +2233,7 @@ void importWindow(){
   ImGui::Separator();
   ImGui::PushTextWrapPos(0);
   ImGui::TextDisabled("Whether an asset may be used outside the program it was made for is a matter of its licence. "
-                      "The editor isn't affiliated with Epic Games; product names only say what is imported.");
+                      "The editor isn't affiliated with Epic Games or the Godot Foundation; product names only say what is imported.");
   ImGui::PopTextWrapPos();
   ImGui::End();
 }

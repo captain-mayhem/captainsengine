@@ -433,15 +433,21 @@ TEST(GodotImport, ImportsModelsAndLevels){
     EXPECT_NEAR(shape.width, b.getMax().z - b.getMin().z, 0.05f) << shape.file;
     EXPECT_NEAR(shape.height, b.getMax().y - b.getMin().y, 1e-4f) << shape.file;
     const Mesh& m = *round->getMeshes()[0];
-    int inward = 0;
+    int inward = 0, slivers = 0;
     for (int t = 0; t < m.getNumTriangles(); ++t){
       const Triangle* tri = m.getTriangleIndices(t);
       Vec3f a = m.getVertex(tri->v0), bb = m.getVertex(tri->v1), cc = m.getVertex(tri->v2);
       Vec3f centre = (a + bb + cc) * (1.0f / 3);
+      // no triangles without area (at the poles), whose facing would be rounding
+      if ((bb - a).cross(cc - a).length() < 1e-6f){
+        ++slivers;
+        continue;
+      }
       // the face's winding and its normal both away from the middle
       if ((bb - a).cross(cc - a).dot(centre) <= 0 || m.getStoredNormal(tri->n0).dot(a) <= 0)
         ++inward;
     }
+    EXPECT_EQ(0, slivers) << shape.file;
     EXPECT_EQ(0, inward) << shape.file;
   }
 
@@ -556,6 +562,7 @@ TEST(GodotImport, ImportsAZipAndASelection){
   EXPECT_FALSE(importer.canImport(utf8(project / "art")));
   EXPECT_FALSE(importer.canImport(utf8(project / "art/kit.glb")));
   EXPECT_EQ("Godot 4", findImporter(utf8(project))->getName());
+  EXPECT_FALSE(importer.takesMapping());
 
   // the zip gives what the folder gives
   ImportOptions options;

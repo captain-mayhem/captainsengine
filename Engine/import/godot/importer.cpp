@@ -399,6 +399,9 @@ void addEllipsoid(ShapeBuilder& b, int segments, int rings, float radius, float 
   for (int r = 0; r <= rings; ++r){
     double a = a0 + (a1 - a0) * r / rings;
     float s = (float)std::sin(a), c = (float)std::cos(a);
+    // sin(pi) isn't quite 0: a pole's ring must be a point, or its slivers face by rounding
+    if (std::abs(s) < 1e-6f)
+      s = 0;
     radii.push_back(s * radius);
     heights.push_back(y + c * half);
     // the normal of an ellipsoid: (x / radius^2, y / half^2)
