@@ -301,10 +301,14 @@ public:
     return (int)positions_.size() - 1;
   }
 
-  //! a triangle facing along its corners' normals (turned if it doesn't)
+  //! a triangle facing along its corners' normals (turned if it doesn't); none if its corners are (nearly) in a line
   void triangle(int a, int b, int c){
-    Vec3f face = (positions_[(size_t)b] - positions_[(size_t)a]).cross(positions_[(size_t)c] - positions_[(size_t)a]);
-    if (face.length() == 0)
+    Vec3f ab = positions_[(size_t)b] - positions_[(size_t)a];
+    Vec3f ac = positions_[(size_t)c] - positions_[(size_t)a];
+    Vec3f face = ab.cross(ac);
+    // the sine of the angle at a, so the size of the shape doesn't matter: a
+    // sliver's facing would be rounding (a pole's ring, two corners at one place)
+    if (face.length() <= 1e-5f * ab.length() * ac.length())
       return;
     Vec3f n = normals_[(size_t)a] + normals_[(size_t)b] + normals_[(size_t)c];
     if (face.dot(n) < 0)

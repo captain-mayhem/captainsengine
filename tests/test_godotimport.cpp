@@ -440,7 +440,10 @@ TEST(GodotImport, ImportsModelsAndLevels){
       Vec3f centre = (a + bb + cc) * (1.0f / 3);
       // no triangles without area (at the poles), whose facing would be rounding
       if ((bb - a).cross(cc - a).length() < 1e-6f){
-        ++slivers;
+        // where the first one is, for a failure on another compiler
+        if (slivers++ == 0)
+          ADD_FAILURE() << shape.file << ": a sliver at (" << a.x << ", " << a.y << ", " << a.z << "), (" << bb.x << ", " << bb.y << ", "
+                        << bb.z << "), (" << cc.x << ", " << cc.y << ", " << cc.z << ")";
         continue;
       }
       // the face's winding and its normal both away from the middle
