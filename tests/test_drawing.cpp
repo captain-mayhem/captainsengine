@@ -24,6 +24,8 @@
 #include <renderer/spritebatch.h>
 #include <renderer/forms.h>
 #include <renderer/light.h>
+#include <renderer/lightmap.h>
+#include <renderer/material.h>
 #include <renderer/renderdevice.h>
 #include <renderer/scene.h>
 #include <renderer/uniformstream.h>
@@ -793,6 +795,76 @@ TEST_F(Drawing, MetallicRoughnessMaterialsGiveOffTheirEmissiveLight){
   model->render(*ctx_);
   end();
   EXPECT_TRUE(isNear(read(rt.get())[0], 255, 188, 0));
+}
+
+TEST_F(Drawing, LightmapsLightSurfacesInPlaceOfTheAmbientLight){
+  //a white rough dielectric 2x1 quad, its lightmap coordinates over the
+  //bottom row of a 2x2 lightmap (scale and offset; v from the top), which
+  //has linear (0.5, 0.25, 0) and (0, 0, 2); the top row would show red
+  //and green. By hand (pbr.glsl): the light times the diffuse colour plus
+  //the even surrounding's reflection (1.0157 in all), as sRGB: (189, 138, 0)
+  //and (0, 0, 255). Phong takes the light as sRGB roughly is (^1/2.2):
+  //(186, 136, 0) and (0, 0, 255)
+  std::vector<Vec3f> light = {Vec3f(8, 0, 0), Vec3f(0, 8, 0), Vec3f(0.5f, 0.25f, 0), Vec3f(0, 0, 2)};
+  std::shared_ptr<MaterialTexture> lightmap = std::make_shared<MaterialTexture>(encodeRgbmImage(light, 2, 2), "lightmap");
+  for (Material::Shading shading : {Material::Shading::MetallicRoughness, Material::Shading::Phong}){
+    bool phong = shading == Material::Shading::Phong;
+    SCOPED_TRACE(phong ? "Phong" : "metallic-roughness");
+    std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+    ASSERT_NE(model, nullptr);
+    model->getMeshes()[0]->getMaterials()[1]->setShading(shading);
+    Model* quad = dynamic_cast<Model*>(model->findNode("lightmapped"));
+    ASSERT_NE(quad, nullptr);
+    //without a lightmap, as before: unlit white
+    auto plain = target(2, 1);
+    begin(plain.get());
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    model->render(*ctx_);
+    end();
+    quad->setLightmap(lightmap, Vec2f(1, 0.5f), Vec2f(0, 0.5f));
+    auto lit = target(2, 1);
+    begin(lit.get());
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    model->render(*ctx_);
+    EXPECT_EQ(ctx_->getLightmap(), nullptr);
+    end();
+    for (const Pixel& p : read(plain.get()))
+      EXPECT_TRUE(isNear(p, 255, 255, 255));
+    std::vector<Pixel> pixels = read(lit.get());
+    EXPECT_TRUE(phong ? isNear(pixels[0], 186, 136, 0, 3) : isNear(pixels[0], 189, 138, 0, 3));
+    EXPECT_TRUE(isNear(pixels[1], 0, 0, 255, 3));
+  }
+}
+
+TEST_F(Drawing, LightmappedSurfacesTakeOnlyTheHighlightsOfStaticLights){
+  //a white light from the viewer onto the lightmapped quad (0.5, 0.25, 0):
+  //a static light's diffuse light is in the lightmap, so it adds only its
+  //highlight, 0.01 at the roughness 1 (glTF's BRDF): (190, 140, 25); a
+  //movable or mixed light adds its diffuse light too, 0.96: (255, 255, 252)
+  std::vector<Vec3f> light = {Vec3f(0.5f, 0.25f, 0), Vec3f(0.5f, 0.25f, 0)};
+  std::shared_ptr<MaterialTexture> lightmap = std::make_shared<MaterialTexture>(encodeRgbmImage(light, 2, 1), "lightmap");
+  std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+  ASSERT_NE(model, nullptr);
+  Model* quad = dynamic_cast<Model*>(model->findNode("lightmapped"));
+  ASSERT_NE(quad, nullptr);
+  quad->setLightmap(lightmap);
+  for (Light::Mobility mobility : {Light::Static, Light::Mixed, Light::Movable}){
+    SCOPED_TRACE(mobility);
+    Light sun(Light::Directional, Vec3f(0, 0, 1));
+    sun.setMobility(mobility);
+    auto rt = target(2, 1);
+    begin(rt.get());
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    ctx_->setLights({&sun});
+    model->render(*ctx_);
+    ctx_->clearLights();
+    end();
+    std::vector<Pixel> pixels = read(rt.get());
+    if (mobility == Light::Static)
+      EXPECT_TRUE(isNear(pixels[0], 190, 140, 25, 3));
+    else
+      EXPECT_TRUE(isNear(pixels[0], 255, 255, 252, 3));
+  }
 }
 
 TEST_F(Drawing, NormalMapsTurnTheNormalsAlongTheTexture){

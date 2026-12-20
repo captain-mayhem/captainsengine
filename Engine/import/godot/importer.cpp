@@ -31,6 +31,7 @@
 #include "../../mesh/mesh.h"
 #include "../../mesh/model.h"
 #include "../../mesh/modelfile.h"
+#include "../../renderer/level.h"
 #include "../../renderer/material.h"
 #include "../../renderer/scenenode.h"
 
@@ -1276,6 +1277,12 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
     if (castShadows)
       light.set("castShadows", true);
     properties.set("castShadows", castShadows ? "true" : "false");
+    // Godot's bake modes: 0 not baked, 1 static (baked), 2 dynamic (the default: its bounced light is baked)
+    int bakeMode = node.property("light_bake_mode").getInt(2);
+    if (bakeMode == 1)
+      light.set("mobility", "static");
+    else if (bakeMode == 2)
+      light.set("mobility", "mixed");
     n.json.set("light", light);
   }
   else if (type == "Camera3D"){
@@ -1486,7 +1493,7 @@ void ProjectImport::importLevel(const std::string& rel){
   }
   JsonValue level = JsonValue::object();
   level.set("format", "CGE level");
-  level.set("version", 2);
+  level.set("version", CGE::Level::FILE_VERSION);
   level.set("materials", JsonValue::array());
   level.set("models", JsonValue::array());
   JsonValue& list = level.set("nodes", JsonValue::array());

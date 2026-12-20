@@ -35,7 +35,9 @@ layout(std140) uniform CGE_Lights{
   // xyz: the spot direction, w: the cutoff angle in radians
   vec4 cge_lightDirection[CGE_MAX_LIGHTS];
   vec4 cge_lightColor[CGE_MAX_LIGHTS];
-  // x: the quadratic attenuation, y: the radius where the light ends (0: none)
+  // x: the quadratic attenuation, y: the radius where the light ends (0: none),
+  // z: 1 if its direct light is in the lightmaps (a static light), so
+  // lightmapped surfaces take only its specular light
   vec4 cge_lightAttenuation[CGE_MAX_LIGHTS];
 };
 
@@ -64,6 +66,20 @@ layout(std140) uniform CGE_Shadows{
 uniform sampler2D cge_texture;
 // texture slot 5 (Gfx::SLOT_SHADOW_MAP): the shadow atlas, compared with the depth
 uniform highp sampler2DShadow cge_shadowMap;
+#ifdef CGE_LIGHTMAP
+// texture slot 6 (Gfx::SLOT_LIGHTMAP): the lightmap, RGBM (renderer/lightmap.h)
+uniform sampler2D cge_lightmap;
+
+// the largest light a lightmap's texel holds (CGE::LIGHTMAP_RANGE)
+#define CGE_LIGHTMAP_RANGE 8.0
+
+// the light the lightmap has at coord: linear, in the units of the
+// lights' colours (a white light shining straight onto the surface gives 1)
+vec3 cge_lightmapLight(vec2 coord){
+  vec4 rgbm = texture(cge_lightmap, coord);
+  return rgbm.rgb*rgbm.a*CGE_LIGHTMAP_RANGE;
+}
+#endif
 
 // the material's diffuse colour and texture times cge_color
 vec4 cge_surfaceColor(vec2 texcoord){
@@ -191,10 +207,12 @@ float cge_shadow(int light, vec4 lightPos, vec3 position, vec3 normal, vec3 ligh
   return mix(cge_shadowLookup(view, p), 1.0, fade);
 }
 
-// colour lit by the lights (Phong, per pixel); normal and position in view space
-vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
+// colour lit by the lights (Phong, per pixel); normal and position in view
+// space. lightmapped: baked is the light from the lightmap, in place of the
+// ambient light and of the static lights' diffuse light.
+vec4 cge_shadeBaked(vec4 color, vec3 normal, vec3 position, bool lightmapped, vec3 baked){
   int count = min(cge_lightCount.x, CGE_MAX_LIGHTS);
-  if (count == 0)
+  if (count == 0 && !lightmapped)
     return color;
   vec3 eye = normalize(-position);
   vec3 diffuse = vec3(0.0);
@@ -211,9 +229,24 @@ vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
       if (att > 0.0)
         att *= cge_shadow(i, cge_lightPosition[i], position, normal, lightvec);
     }
-    diffuse += cge_lightColor[i].rgb*NL*att;
     specular += cge_lightColor[i].rgb*spec*att;
+    if (lightmapped && cge_lightAttenuation[i].z != 0.0)
+      continue;
+    diffuse += cge_lightColor[i].rgb*NL*att;
     ambient += cge_lightColor[i].rgb*cge_ambient.rgb;
   }
+  // Phong's colours aren't linear: the lightmap's light is taken into them as sRGB roughly is
+  if (lightmapped)
+    ambient = pow(max(baked, vec3(0.0)), vec3(1.0/2.2));
   return vec4(color.rgb*(ambient + diffuse) + specular*cge_specular.rgb, color.a);
+}
+
+// colour lit by the lights (Phong, per pixel); normal and position in view space
+vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
+  return cge_shadeBaked(color, normal, position, false, vec3(0.0));
+}
+
+// colour lit by the lights and the lightmap's light baked (cge_lightmapLight)
+vec4 cge_shadeLightmapped(vec4 color, vec3 normal, vec3 position, vec3 baked){
+  return cge_shadeBaked(color, normal, position, true, baked);
 }

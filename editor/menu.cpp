@@ -1222,6 +1222,15 @@ void lightEditor(Light& light){
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Moves the lookups along the surface's normal, in shadow-map texels: against acne at grazing angles");
   }
+  const char* mobilities[] = {"Movable", "Mixed", "Static"};
+  int mobility = (int)light.getMobility();
+  if (ImGui::Combo("Mobility", &mobility, mobilities, 3)){
+    light.setMobility((Light::Mobility)mobility);
+    changed();
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Movable: drawn in real time only. Mixed: its bounced light is baked into the lightmaps,\n"
+      "its direct light drawn in real time. Static: baked; lightmapped surfaces take only its highlights in real time");
 }
 
 void inspectorWindow(){

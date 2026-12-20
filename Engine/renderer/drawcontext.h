@@ -106,7 +106,7 @@ public:
   std::vector<int> getChosenLights();
   //! writes a light into entry index of uniforms, in the view space of view
   static void setLightUniforms(LightUniforms& uniforms, int index, const Light& light, const Matrix& view);
-  //! the shaders that lit draws use instead of BuiltinShader::Lit and LitVertexColor (and Pbr, PbrVertexColor); nullptr for those
+  //! the shaders that lit draws use instead of BuiltinShader::Lit and LitVertexColor (and Pbr, PbrVertexColor and the lightmap variants); nullptr for those
   /*! They have to take the same vertex inputs and blocks; render techniques
       use them, e.g. for the light prepass's G-buffer. Without a
       vertexColorShader, draws with vertex colours use shader too (without
@@ -141,6 +141,18 @@ public:
       for none; views past MAX_SHADOW_VIEWS are left out (no shadow). */
   static void setShadowUniforms(ShadowUniforms& uniforms, const std::vector<const LightShadow*>& lights,
     const ShadowData& data, const Matrix& view);
+
+  // --- lightmaps, for lit draws ---
+
+  //! the lightmap of the next lit draws of meshes with lightmap coordinates; nullptr for none
+  /*! An RGBM texture (renderer/lightmap.h), bound in SLOT_LIGHTMAP with a
+      linear sampler that clamps. The mesh's lightmap coordinates are
+      scaled by scale and moved by offset into it (its place in an atlas;
+      v from the top of the image). Meshes draw with the lightmap
+      variants of the lit shaders while there is one (Mesh::draw). */
+  void setLightmap(Texture* lightmap, const Vec2f& scale = Vec2f(1, 1), const Vec2f& offset = Vec2f(0, 0));
+  void clearLightmap();
+  Texture* getLightmap() const;
 
   // --- CGE_Skin, for skinned draws ---
 

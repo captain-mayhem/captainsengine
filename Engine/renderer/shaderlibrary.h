@@ -30,6 +30,8 @@ enum BuiltinAttribute{
   ATTR_JOINTS = 4,
   //! a skinned vertex's four weights (Float4, adding up to 1)
   ATTR_WEIGHTS = 5,
+  //! the lightmap's texture coordinates (Float2, the second UV set; Mesh::addLightmapCoord)
+  ATTR_LIGHTMAP_COORD = 6,
 };
 
 //! uniform buffer slot of the CGE_Frame block (FrameUniforms)
@@ -57,6 +59,8 @@ const int SLOT_OCCLUSION = 3;
 const int SLOT_EMISSIVE = 4;
 //! texture slot of the cge_shadowMap sampler (a depth texture with a comparing sampler) of lit shaders
 const int SLOT_SHADOW_MAP = 5;
+//! texture slot of the cge_lightmap sampler (RGBM, renderer/lightmap.h) of the lightmap variants of the lit shaders
+const int SLOT_LIGHTMAP = 6;
 
 //! the bits of MaterialUniforms::flags[1]: which of the metallic-roughness textures are bound
 enum MaterialTextureBit{
@@ -82,8 +86,10 @@ struct DrawUniforms{
   float color[4] = {1, 1, 1, 1};
   //! the inverse transpose of view*model, for normals in view space
   Matrix normalMatrix = Matrix(Matrix::Identity);
+  //! the lightmap variants: xy the scale and zw the offset of the lightmap coordinates into the lightmap (DrawContext::setLightmap)
+  float lightmap[4] = {1, 1, 0, 0};
 };
-static_assert(sizeof(DrawUniforms) == 144, "DrawUniforms must match CGE_Draw");
+static_assert(sizeof(DrawUniforms) == 160, "DrawUniforms must match CGE_Draw");
 
 //! the CGE_Material block (std140) of lit shaders (lighting.glsl)
 struct MaterialUniforms{
@@ -115,7 +121,8 @@ struct LightUniforms{
   //! xyz: the spot direction, w: the cutoff angle in radians
   float direction[MAX_LIGHTS][4] = {};
   float color[MAX_LIGHTS][4] = {};
-  //! x: the quadratic attenuation, y: the radius where the light ends (0: none)
+  //! x: the quadratic attenuation, y: the radius where the light ends (0: none),
+  //! z: 1 if its direct light is in the lightmaps (Light::Static), so lightmapped surfaces take only its specular light
   float attenuation[MAX_LIGHTS][4] = {};
 };
 static_assert(sizeof(LightUniforms) == 16+4*MAX_LIGHTS*16, "LightUniforms must match CGE_Lights");
@@ -193,6 +200,16 @@ enum class BuiltinShader{
   LitVertexColorSkinned,
   PbrSkinned,
   PbrVertexColorSkinned,
+  //! the lightmap variants of Lit, LitVertexColor, Pbr and PbrVertexColor
+  /*! lit.vert, lit.frag and pbr.frag with CGE_LIGHTMAP defined: the
+      vertices have lightmap coordinates (ATTR_LIGHTMAP_COORD), and the
+      lightmap in SLOT_LIGHTMAP gives the light from everywhere in place
+      of the ambient light, and the static lights' direct light
+      (DrawContext::setLightmap). */
+  LitLightmap,
+  LitVertexColorLightmap,
+  PbrLightmap,
+  PbrVertexColorLightmap,
 };
 
 //! Shader sources and the built-in shaders

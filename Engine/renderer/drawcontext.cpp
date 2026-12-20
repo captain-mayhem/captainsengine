@@ -1,5 +1,6 @@
 #include "drawcontext.h"
 
+#include <cstring>
 #include <map>
 #include <tuple>
 
@@ -16,7 +17,7 @@ TR_CHANNEL(CGE_DrawContext);
 
 namespace{
 
-const int BUILTIN_COUNT = (int)BuiltinShader::PbrVertexColorSkinned+1;
+const int BUILTIN_COUNT = (int)BuiltinShader::PbrVertexColorLightmap+1;
 
 //! the metallic-roughness textures' slots, in the order of MaterialTextureBit
 const int MATERIAL_SLOTS[] = {SLOT_METALLIC_ROUGHNESS, SLOT_NORMAL_MAP, SLOT_OCCLUSION, SLOT_EMISSIVE};
@@ -159,6 +160,11 @@ struct DrawContext::Impl{
   Shader* litVertexColorShader = nullptr;
   Shader* litSkinnedShader = nullptr;
   Shader* litSkinnedVertexColorShader = nullptr;
+
+  //! the lightmap and the place of the lightmap coordinates in it (scale, offset)
+  Texture* lightmap = nullptr;
+  float lightmapTransform[4] = {1, 1, 0, 0};
+  std::unique_ptr<Sampler> lightmapSampler;
 
   JointUniforms joints;
   int jointCount = 0;
@@ -335,7 +341,7 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   copy4(uniforms.direction[index], viewDir.x, viewDir.y, viewDir.z, light.getCutoff()/180.0f*3.14159265358979f);
   const Color& col = light.getColor();
   copy4(uniforms.color[index], col.r, col.g, col.b, col.a);
-  copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), 0, 0);
+  copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), light.getMobility() == Light::Static ? 1.0f : 0.0f, 0);
 }
 
 void DrawContext::setShadows(const ShadowData& shadows){
@@ -356,6 +362,19 @@ bool DrawContext::hasShadows() const{
 
 const ShadowData& DrawContext::getShadows() const{
   return impl_->shadows;
+}
+
+void DrawContext::setLightmap(Texture* lightmap, const Vec2f& scale, const Vec2f& offset){
+  impl_->lightmap = lightmap;
+  copy4(impl_->lightmapTransform, scale.x, scale.y, offset.x, offset.y);
+}
+
+void DrawContext::clearLightmap(){
+  setLightmap(nullptr);
+}
+
+Texture* DrawContext::getLightmap() const{
+  return impl_->lightmap;
 }
 
 void DrawContext::bindShadowMap(){
@@ -519,6 +538,17 @@ Shader* DrawContext::getShader(BuiltinShader shader){
       shader = vertexColor ? BuiltinShader::LitVertexColor : BuiltinShader::Lit;
     }
   }
+  //the replacements draw without the lightmap
+  if (impl_->litShader){
+    if (shader == BuiltinShader::LitLightmap)
+      shader = BuiltinShader::Lit;
+    else if (shader == BuiltinShader::PbrLightmap)
+      shader = BuiltinShader::Pbr;
+    else if (shader == BuiltinShader::LitVertexColorLightmap)
+      shader = BuiltinShader::LitVertexColor;
+    else if (shader == BuiltinShader::PbrVertexColorLightmap)
+      shader = BuiltinShader::PbrVertexColor;
+  }
   if (shader == BuiltinShader::Lit && impl_->litShader)
     return impl_->litShader;
   if ((shader == BuiltinShader::LitVertexColor || shader == BuiltinShader::PbrVertexColor) && impl_->litShader)
@@ -621,6 +651,7 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
   draw.model = d.model.top();
   copy4(draw.color, d.color.r, d.color.g, d.color.b, d.color.a);
   draw.normalMatrix = (d.frame.view*draw.model).inverse().transpose();
+  memcpy(draw.lightmap, d.lightmapTransform, sizeof(draw.lightmap));
   if (!d.stream.bind(SLOT_DRAW, draw))
     return false;
 
@@ -651,9 +682,18 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
   //the metallic-roughness shaders sample all their slots
   bool pbr = false;
   for (BuiltinShader builtin : {BuiltinShader::Pbr, BuiltinShader::PbrVertexColor, BuiltinShader::PbrSkinned,
-    BuiltinShader::PbrVertexColorSkinned}){
+    BuiltinShader::PbrVertexColorSkinned, BuiltinShader::PbrLightmap, BuiltinShader::PbrVertexColorLightmap}){
     if (shader && shader == d.builtins[(int)builtin].get())
       pbr = true;
+  }
+  if (d.lightmap){
+    if (!d.lightmapSampler){
+      SamplerDesc desc;
+      desc.mipFilter = MipFilter::Linear;
+      desc.addressU = desc.addressV = AddressMode::ClampToEdge;
+      d.lightmapSampler = d.device.createSampler(desc);
+    }
+    d.device.setTexture(SLOT_LIGHTMAP, d.lightmap, d.lightmapSampler.get());
   }
   if (d.texture || pbr){
     Sampler* sampler = d.sampler;

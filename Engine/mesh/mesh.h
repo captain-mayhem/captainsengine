@@ -95,6 +95,12 @@ public:
       Model does for a model with a Skin); vertices without them follow
       no joint. */
   void addSkinWeights(const float joints[4], const float weights[4]);
+  //! add the lightmap's texture coordinates of the vertex with the same index (the second UV set, glTF's TEXCOORD_1)
+  /*! u to the right and v from the top of the image, as glTF has them,
+      over the mesh's place in a lightmap (Model::setLightmap scales and
+      moves them into the atlas). Vertices without them get (0, 0), if
+      other vertices have them. */
+  void addLightmapCoord(float u, float v);
   //! add a material; the mesh owns it unless owned is false (e.g. shared with other meshes). Returns its index for addSubMesh
   int addMaterial(Material* material, bool owned = true);
   //! add edge
@@ -113,7 +119,8 @@ public:
   /*! BuiltinShader::Lit, or Pbr for metallic-roughness materials (with
       LitVertexColor, PbrVertexColor for meshes with vertex colours; their
       skinned variants for meshes with joints while the context has joint
-      matrices).
+      matrices; their lightmap variants for meshes with lightmap
+      coordinates while the context has a lightmap, DrawContext::setLightmap).
       Sets the context's material and textures per submesh. Submeshes
       without a material are drawn white with the texture the context had,
       and that texture is the context's again afterwards.
@@ -179,6 +186,10 @@ public:
   Vec4f getJoints(int i) const {return mJoints[i];}
   Vec4f getWeights(int i) const {return mWeights[i];}
   bool isSkinned() const {return !mJoints.empty();}
+  //! the vertices' lightmap coordinates (addLightmapCoord); a mesh without has none
+  int getNumLightmapCoords() const {return (int)mLightmapCoords.size();}
+  Vec2f getLightmapCoord(int i) const {return mLightmapCoords[i];}
+  bool hasLightmapCoords() const {return !mLightmapCoords.empty();}
 
   //! a triangle's indices of the vertices, texture coordinates and normals
   const Triangle* getTriangleIndices(int i) const {return triangles_[i];}
@@ -236,6 +247,9 @@ protected:
   //! the joints and their weights, by vertex
   std::vector<Vec4f> mJoints;
   std::vector<Vec4f> mWeights;
+
+  //! the lightmap's texture coordinates, by vertex
+  std::vector<Vec2f> mLightmapCoords;
 
   //! the edges
   EdgeList edges_;

@@ -18,6 +18,7 @@ class Camera;
 class JsonValue;
 class Material;
 class MaterialTexture;
+class Model;
 class ModelFile;
 class Ray;
 class SceneNode;
@@ -41,6 +42,12 @@ class SceneNode;
     Shadows: a light may cast them (Light::setCastShadows, with its bias
     and normal offset), and a node may leave itself and its children out of
     them (SceneNode::setCastShadows); both are saved.
+
+    Lightmaps: the level may have lightmaps (RGBM images, renderer/lightmap.h,
+    setLightmaps), and the meshes of its model copies a place in one of them
+    (setLightmap; the copy's Model nodes, Model::setLightmap). A light's
+    mobility (Light::setMobility) says whether it is in them. All three are
+    saved. A level without lightmaps draws as before.
 
     Materials: the materials of a model file are shared by its copies;
     changes to them are saved as the model's materials. The level also has
@@ -103,7 +110,8 @@ public:
     std::string script;
   };
   //! the version save writes; load reads it and the ones before
-  static const int FILE_VERSION = 2;
+  /*! 3: lightmaps (2026-12-20). */
+  static const int FILE_VERSION = 3;
 
   Level();
   ~Level();
@@ -168,6 +176,28 @@ public:
   SceneNode* findNode(const std::string& name) const;
   //! all level nodes, depth first, in their order
   std::vector<SceneNode*> getNodes() const;
+
+  // --- lightmaps ---
+  //! the level's lightmaps: RGBM image files (assets), read now, in place of the ones before
+  /*! The Model nodes keep their places (setLightmap) by the index of their
+      lightmap. Files that can't be read are left out (a warning, getWarnings);
+      their models draw without. False if one couldn't be read. */
+  bool setLightmaps(const std::vector<std::string>& files);
+  //! the lightmaps' files, as setLightmaps was given them
+  const std::vector<std::string>& getLightmapFiles() const {return mLightmapFiles;}
+  //! the lightmap of an index (without an image if its file couldn't be read); nullptr if there's none
+  std::shared_ptr<MaterialTexture> getLightmap(int index) const;
+  //! the level has no lightmaps any more, and its models no places in them
+  void clearLightmaps();
+  //! a Model node of a model copy (the copy or a node of its model below it) draws its light from a lightmap
+  /*! atlas: the lightmap's index (setLightmaps); -1: none. scale and
+      offset: the place of the mesh's lightmap coordinates in it. False if
+      model isn't in a model copy of the level. */
+  bool setLightmap(Model* model, int atlas, const Vec2f& scale = Vec2f(1, 1), const Vec2f& offset = Vec2f(0, 0));
+  //! the index of the lightmap a Model node draws its light from; -1 for none
+  int getLightmapIndex(const Model* model) const;
+  //! the Model nodes of a model copy that may have a place in a lightmap: the copy's own nodes, depth first, without level nodes below
+  std::vector<Model*> getLightmapModels(const SceneNode* copy) const;
 
   // --- cameras ---
   //! the camera nodes, depth first
@@ -247,6 +277,9 @@ private:
   std::vector<std::string> mWarnings;
   std::string mScript;
   std::string mTypesFile;
+  std::vector<std::string> mLightmapFiles;
+  //! one per file; one that couldn't be read has no image, so its models keep their places and draw without
+  std::vector<std::shared_ptr<MaterialTexture>> mLightmaps;
 };
 
 }

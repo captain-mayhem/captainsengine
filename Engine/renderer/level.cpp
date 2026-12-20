@@ -16,6 +16,7 @@
 #include "../mesh/modelfile.h"
 #include "../platform/assets.h"
 #include "../renderer/scenenode.h"
+#include "lightmap.h"
 
 using namespace CGE;
 
@@ -230,6 +231,11 @@ JsonValue Level::toJson() const{
     model.set("materials", changed);
     models.append(model);
   }
+  if (!mLightmapFiles.empty()){
+    JsonValue& lightmaps = json.set("lightmaps", JsonValue::array());
+    for (const std::string& file : mLightmapFiles)
+      lightmaps.append(file);
+  }
   JsonValue& nodes = json.set("nodes", JsonValue::array());
   for (SceneNode* node : getChildren(nullptr))
     nodes.append(nodeToJson(node));
@@ -277,6 +283,12 @@ bool Level::fromJson(const JsonValue& json, std::string* error){
       materialFromJson(*slots[index], slot);
     }
   }
+  //before the nodes, which take their places in them
+  std::vector<std::string> lightmaps;
+  for (const JsonValue& file : json["lightmaps"].getElements())
+    lightmaps.push_back(file.getString());
+  if (!lightmaps.empty())
+    setLightmaps(lightmaps);
   for (const JsonValue& entry : json["nodes"].getElements())
     nodeFromJson(entry, nullptr);
   updateLights();
@@ -293,6 +305,8 @@ void Level::clear(){
   mMaterials.clear();
   mScript.clear();
   mTypesFile.clear();
+  mLightmapFiles.clear();
+  mLightmaps.clear();
   //the models' materials as in their files
   for (const auto& entry : mModelFiles){
     for (Material* material : getMaterialSlots(*entry.second)){
@@ -354,6 +368,8 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
       desc.set("shadowBias", light.getShadowBias());
     if (light.getShadowNormalOffset() != Light::kDefaultShadowNormalOffset)
       desc.set("shadowNormalOffset", light.getShadowNormalOffset());
+    if (light.getMobility() != Light::Movable)
+      desc.set("mobility", light.getMobility() == Light::Static ? "static" : "mixed");
   }
   else if (!node->getCastShadows())
     json.set("castShadows", false);
@@ -364,6 +380,30 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
     desc.set("far", tidy(info->camera.farDist));
     if (info->camera.start)
       desc.set("start", true);
+  }
+  if (info->kind == NodeKind::Model){
+    //the places of the copy's meshes in the lightmaps, by their order (getLightmapModels)
+    JsonValue places = JsonValue::array();
+    std::vector<Model*> models = getLightmapModels(node);
+    for (size_t i = 0; i < models.size(); ++i){
+      int atlas = getLightmapIndex(models[i]);
+      if (atlas < 0)
+        continue;
+      JsonValue place = JsonValue::object();
+      place.set("mesh", (int)i);
+      place.set("atlas", atlas);
+      JsonValue scale = JsonValue::array();
+      scale.append(models[i]->getLightmapScale().x);
+      scale.append(models[i]->getLightmapScale().y);
+      place.set("scale", scale);
+      JsonValue offset = JsonValue::array();
+      offset.append(models[i]->getLightmapOffset().x);
+      offset.append(models[i]->getLightmapOffset().y);
+      place.set("offset", offset);
+      places.append(place);
+    }
+    if (places.size() > 0)
+      json.set("lightmap", places);
   }
   if (!info->materials.empty()){
     JsonValue& materials = json.set("materials", JsonValue::array());
@@ -414,6 +454,8 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     light->setCastShadows(desc["castShadows"].getBool(false));
     light->setShadowBias(desc["shadowBias"].getFloat(Light::kDefaultShadowBias));
     light->setShadowNormalOffset(desc["shadowNormalOffset"].getFloat(Light::kDefaultShadowNormalOffset));
+    std::string mobility = desc["mobility"].getString();
+    light->setMobility(mobility == "static" ? Light::Static : mobility == "mixed" ? Light::Mixed : Light::Movable);
   }
   else if (type == "camera"){
     const JsonValue& desc = json["camera"];
@@ -437,6 +479,20 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     pose.rotation = Quaternion(rotation[0].getFloat(), rotation[1].getFloat(), rotation[2].getFloat(), rotation[3].getFloat()).normalized();
   pose.scale = readVec3(json["scale"], pose.scale);
   node->setTrafo(pose.toMatrix());
+  if (type == "model" && json["lightmap"].isArray()){
+    std::vector<Model*> models = getLightmapModels(node);
+    for (const JsonValue& place : json["lightmap"].getElements()){
+      int mesh = place["mesh"].getInt(-1);
+      if (mesh < 0 || mesh >= (int)models.size()){
+        mWarnings.push_back(name+": its model has no mesh "+std::to_string(mesh)+" for the lightmap");
+        continue;
+      }
+      const JsonValue& scale = place["scale"];
+      const JsonValue& offset = place["offset"];
+      setLightmap(models[mesh], place["atlas"].getInt(-1), Vec2f(scale[0].getFloat(1), scale[1].getFloat(1)),
+        Vec2f(offset[0].getFloat(0), offset[1].getFloat(0)));
+    }
+  }
   for (const JsonValue& slot : json["materials"].getElements()){
     Material* material = findMaterial(slot["material"].getString());
     if (!material){
@@ -454,6 +510,100 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
   for (const JsonValue& child : json["children"].getElements())
     nodeFromJson(child, node);
   return node;
+}
+
+// --- lightmaps ---
+
+bool Level::setLightmaps(const std::vector<std::string>& files){
+  //the models keep their indices
+  std::vector<std::pair<Model*, int>> places;
+  for (SceneNode* node : getNodes()){
+    for (Model* model : getLightmapModels(node)){
+      int atlas = getLightmapIndex(model);
+      if (atlas >= 0)
+        places.emplace_back(model, atlas);
+    }
+  }
+  mLightmapFiles.clear();
+  mLightmaps.clear();
+  bool all = true;
+  for (const std::string& file : files){
+    std::string name = slashes(file);
+    mLightmapFiles.push_back(name);
+    //read again, not shared: a new bake writes the same file
+    std::unique_ptr<Image> image(ImageLoader::load(name.c_str()));
+    if (!image){
+      mWarnings.push_back("cannot load the lightmap "+name);
+      all = false;
+    }
+    mLightmaps.push_back(std::make_shared<MaterialTexture>(std::move(image), name));
+  }
+  for (const auto& place : places){
+    Model* model = place.first;
+    model->setLightmap(getLightmap(place.second), model->getLightmapScale(), model->getLightmapOffset());
+  }
+  return all;
+}
+
+std::shared_ptr<MaterialTexture> Level::getLightmap(int index) const{
+  if (index < 0 || index >= (int)mLightmaps.size())
+    return nullptr;
+  return mLightmaps[index];
+}
+
+void Level::clearLightmaps(){
+  for (SceneNode* node : getNodes()){
+    for (Model* model : getLightmapModels(node))
+      model->setLightmap(nullptr);
+  }
+  mLightmapFiles.clear();
+  mLightmaps.clear();
+}
+
+bool Level::setLightmap(Model* model, int atlas, const Vec2f& scale, const Vec2f& offset){
+  //the model copy it belongs to: the first level node above (or the node itself)
+  const SceneNode* copy = model;
+  while (copy && !isLevelNode(copy))
+    copy = copy->getParent();
+  const NodeInfo* info = copy ? getInfo(copy) : nullptr;
+  if (!info || info->kind != NodeKind::Model)
+    return false;
+  if (atlas < 0 || atlas >= (int)mLightmaps.size()){
+    model->setLightmap(nullptr);
+    return atlas < 0;
+  }
+  model->setLightmap(mLightmaps[atlas], scale, offset);
+  return true;
+}
+
+int Level::getLightmapIndex(const Model* model) const{
+  if (!model || !model->getLightmap())
+    return -1;
+  for (size_t i = 0; i < mLightmaps.size(); ++i){
+    if (mLightmaps[i] == model->getLightmap())
+      return (int)i;
+  }
+  return -1;
+}
+
+std::vector<Model*> Level::getLightmapModels(const SceneNode* copy) const{
+  std::vector<Model*> models;
+  const NodeInfo* info = getInfo(copy);
+  if (!info || info->kind != NodeKind::Model)
+    return models;
+  std::vector<const SceneNode*> stack(1, copy);
+  while (!stack.empty()){
+    const SceneNode* node = stack.back();
+    stack.pop_back();
+    if (node->getType() == SceneNode::MESH)
+      models.push_back(const_cast<Model*>(static_cast<const Model*>(node)));
+    const std::vector<SceneNode*>& children = node->getChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it){
+      if (!isLevelNode(*it))
+        stack.push_back(*it);
+    }
+  }
+  return models;
 }
 
 // --- nodes ---

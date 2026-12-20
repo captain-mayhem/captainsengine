@@ -6,12 +6,13 @@
 #include "../mesh/mesh.h"
 #include "../math/matrixstack.h"
 #include "../renderer/drawcontext.h"
+#include "../renderer/material.h"
 
 #include <cassert>
 
 using namespace CGE;
 
-Model::Model() : SceneNode(MESH), mSkin(nullptr){
+Model::Model() : SceneNode(MESH), mSkin(nullptr), mLightmapScale(1, 1), mLightmapOffset(0, 0){
   trafo_ = Matrix(Matrix::Identity);
   mesh_ = NULL;
   boundingObj_ = NULL;
@@ -20,7 +21,7 @@ Model::Model() : SceneNode(MESH), mSkin(nullptr){
   }
 }
 
-Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr){
+Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr), mLightmapScale(1, 1), mLightmapOffset(0, 0){
   trafo_ = Matrix(Matrix::Identity);
   mesh_ = mesh;
   BBox box = mesh_->getExtents();
@@ -33,7 +34,8 @@ Model::Model(Mesh* mesh) : SceneNode(MESH), mSkin(nullptr){
 }
 
 //! Copy constructor
-Model::Model(const Model& m) : SceneNode(m), mSkin(m.mSkin), mJoints(m.mJoints), mMaterials(m.mMaterials){
+Model::Model(const Model& m) : SceneNode(m), mSkin(m.mSkin), mJoints(m.mJoints), mMaterials(m.mMaterials),
+  mLightmapScale(1, 1), mLightmapOffset(0, 0){
   //trafo_ = m.trafo_;
   mesh_ = m.mesh_;
   boundingObj_ = m.boundingObj_ ? m.boundingObj_->copy() : nullptr;
@@ -135,6 +137,10 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
     }
     ctx.setDrawBounds(bounds.getCenter(), bounds.getSpan().length());
   }
+  //a skinned model moves, so its light isn't in the lightmap
+  Gfx::Texture* lightmap = mLightmap && !skinned ? mLightmap->getTexture(ctx.getDevice()) : nullptr;
+  if (lightmap)
+    ctx.setLightmap(lightmap, mLightmapScale, mLightmapOffset);
   if (deviceTextures_[0]){
     Gfx::Texture* texture = ctx.getTexture();
     Gfx::Sampler* sampler = ctx.getSampler();
@@ -144,10 +150,18 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   }
   else
     mesh_->draw(ctx, part, materials);
+  if (lightmap)
+    ctx.clearLightmap();
   if (bounded)
     ctx.clearDrawBounds();
   if (skinned)
     ctx.setJointMatrices(nullptr, 0);
+}
+
+void Model::setLightmap(const std::shared_ptr<MaterialTexture>& lightmap, const Vec2f& scale, const Vec2f& offset){
+  mLightmap = lightmap;
+  mLightmapScale = scale;
+  mLightmapOffset = offset;
 }
 
 void Model::setMaterial(int index, Material* material){

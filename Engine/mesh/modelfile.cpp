@@ -307,7 +307,7 @@ private:
     if (!view.texture)
       return nullptr;
     if (view.texcoord != 0){
-      warn("material "+material+": the "+kind+" texture uses texture coordinates "+std::to_string(view.texcoord)+"; only the first are read");
+      warn("material "+material+": the "+kind+" texture uses texture coordinates "+std::to_string(view.texcoord)+"; textures use only the first (the second are the lightmap's)");
       return nullptr;
     }
     return texture(view.texture);
@@ -501,8 +501,10 @@ private:
     bool hasTexCoords = false;
     bool hasColors = false;
     bool hasJoints = false;
+    bool hasLightmapCoords = false;
     for (cgltf_size p = 0; p < gmesh.primitives_count; ++p){
       hasTexCoords |= attribute(gmesh.primitives[p], cgltf_attribute_type_texcoord) != nullptr;
+      hasLightmapCoords |= attribute(gmesh.primitives[p], cgltf_attribute_type_texcoord, 1) != nullptr;
       hasColors |= attribute(gmesh.primitives[p], cgltf_attribute_type_color) != nullptr;
       hasJoints |= attribute(gmesh.primitives[p], cgltf_attribute_type_joints) != nullptr &&
         attribute(gmesh.primitives[p], cgltf_attribute_type_weights) != nullptr;
@@ -529,12 +531,15 @@ private:
         warn("mesh "+name+": a primitive without readable positions or indices is left out");
         continue;
       }
-      std::vector<float> normals, texCoords, colors;
+      std::vector<float> normals, texCoords, colors, lightmapCoords;
       int colorComponents = 4;
       if (const cgltf_accessor* acc = attribute(prim, cgltf_attribute_type_normal))
         normals = unpack(acc, 3);
       if (const cgltf_accessor* acc = attribute(prim, cgltf_attribute_type_texcoord))
         texCoords = unpack(acc, 2);
+      //the second set is the lightmap's
+      if (const cgltf_accessor* acc = attribute(prim, cgltf_attribute_type_texcoord, 1))
+        lightmapCoords = unpack(acc, 2);
       if (const cgltf_accessor* acc = attribute(prim, cgltf_attribute_type_color)){
         colorComponents = (int)cgltf_num_components(acc->type);
         colors = unpack(acc, colorComponents);
@@ -545,6 +550,8 @@ private:
         texCoords.clear();
       if (colors.size() != count*colorComponents)
         colors.clear();
+      if (lightmapCoords.size() != count*2)
+        lightmapCoords.clear();
 
       std::vector<float> joints, weights;
       if (hasJoints && !skinWeights(prim, count, name, joints, weights)){
@@ -566,6 +573,14 @@ private:
             const float* c = &colors[colorComponents*i];
             mesh->addColor(linearToSrgb(c[0]), linearToSrgb(c[1]), linearToSrgb(c[2]), colorComponents == 4 ? c[3] : 1.0f);
           }
+        }
+      }
+      if (hasLightmapCoords){
+        for (size_t i = 0; i < count; ++i){
+          if (lightmapCoords.empty())
+            mesh->addLightmapCoord(0, 0);
+          else
+            mesh->addLightmapCoord(lightmapCoords[2*i], lightmapCoords[2*i+1]);
         }
       }
       if (hasJoints){

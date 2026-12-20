@@ -22,6 +22,15 @@ public:
     Point,
     Spot
   };
+  //! whether the light is baked into lightmaps (renderer/lightmap.h)
+  enum Mobility{
+    //! drawn in real time only (the default)
+    Movable,
+    //! its bounced light is baked; its direct light is drawn in real time everywhere
+    Mixed,
+    //! baked: lightmapped surfaces take only its specular light in real time, the rest from the lightmap
+    Static
+  };
   Light(Type t, const Vec3f val);
   Light(const Vec3f& pos, const Vec3f& dir, float cutoff);
   ~Light();
@@ -42,6 +51,9 @@ public:
   //! whether the light casts shadows (ShadowMaps); off by default
   void setCastShadows(bool cast) { mCastShadows = cast; }
   bool getCastShadows() const { return mCastShadows; }
+  //! whether the light is in the lightmaps; Movable by default
+  void setMobility(Mobility mobility) { mMobility = mobility; }
+  Mobility getMobility() const { return mMobility; }
   //! how far a surface's point is moved towards the light before its shadow is looked up, in shadow-map texels
   /*! Against shadow acne (a surface shadowing itself); too much lets
       shadows start away from their casters (peter-panning). */
@@ -71,6 +83,7 @@ protected:
   float mRadius = 0;
   Color mColor;
   bool mCastShadows = false;
+  Mobility mMobility = Movable;
   float mShadowBias = kDefaultShadowBias;
   float mShadowNormalOffset = kDefaultShadowNormalOffset;
 };

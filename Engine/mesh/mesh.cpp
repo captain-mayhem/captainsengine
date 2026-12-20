@@ -114,6 +114,10 @@ void Mesh::addSkinWeights(const float joints[4], const float weights[4]){
   mWeights.push_back(Vec4f(weights[0], weights[1], weights[2], weights[3]));
 }
 
+void Mesh::addLightmapCoord(float u, float v){
+  mLightmapCoords.push_back(Vec2f(u, v));
+}
+
 int Mesh::addMaterial(Material* material, bool owned){
   mMaterials.push_back(material);
   if (!owned)
@@ -431,7 +435,8 @@ void Mesh::buildDrawData(std::vector<float>& vdata, std::vector<int>& idata){
     return;
   bool colors = !mColors.empty();
   bool skinned = !mJoints.empty();
-  vdata.reserve(numVertices_*(3 + 3 + 2 + (colors ? 4 : 0) + (skinned ? 8 : 0)));
+  bool lightmapped = !mLightmapCoords.empty();
+  vdata.reserve(numVertices_*(3 + 3 + 2 + (colors ? 4 : 0) + (skinned ? 8 : 0) + (lightmapped ? 2 : 0)));
   idata.clear();
   idata.reserve(numTriangles_ * 3);
   int vidx = 0;
@@ -481,6 +486,10 @@ void Mesh::buildDrawData(std::vector<float>& vdata, std::vector<int>& idata){
             vdata.push_back(joint.x); vdata.push_back(joint.y); vdata.push_back(joint.z); vdata.push_back(joint.w);
             vdata.push_back(weight.x); vdata.push_back(weight.y); vdata.push_back(weight.z); vdata.push_back(weight.w);
           }
+          if (lightmapped){
+            Vec2f uv = tri->data[j] < (int)mLightmapCoords.size() ? mLightmapCoords[tri->data[j]] : Vec2f(0, 0);
+            vdata.push_back(uv.x); vdata.push_back(uv.y);
+          }
           idata.push_back(vidx);
           distinctVertices[idx] = ++vidx;
         }
@@ -509,7 +518,7 @@ bool Mesh::buildBuffers(Gfx::RenderDevice& device){
 namespace{
 
 //! the vertex layout of buildDrawData's vertices
-Gfx::VertexLayout meshLayout(bool texCoords, bool colors, bool skinned){
+Gfx::VertexLayout meshLayout(bool texCoords, bool colors, bool skinned, bool lightmapped){
   using namespace Gfx;
   VertexLayout layout;
   int offset = 0;
@@ -531,6 +540,10 @@ Gfx::VertexLayout meshLayout(bool texCoords, bool colors, bool skinned){
     layout.attributes.push_back({ATTR_WEIGHTS, VertexFormat::Float4, 0, offset});
     offset += 4*sizeof(float);
   }
+  if (lightmapped){
+    layout.attributes.push_back({ATTR_LIGHTMAP_COORD, VertexFormat::Float2, 0, offset});
+    offset += 2*sizeof(float);
+  }
   layout.buffers.push_back({offset, false});
   return layout;
 }
@@ -542,7 +555,7 @@ bool Mesh::createDeviceResources(Gfx::RenderDevice& device, const std::vector<fl
   mDeviceTried = true;
   mVertices = device.createBuffer({BufferType::Vertex, Usage::Immutable, vdata.size()*sizeof(float)}, vdata.data());
   mIndices = device.createBuffer({BufferType::Index, Usage::Immutable, idata.size()*sizeof(int)}, idata.data());
-  mLayout = meshLayout(numTexCoords_ > 0, !mColors.empty(), !mJoints.empty());
+  mLayout = meshLayout(numTexCoords_ > 0, !mColors.empty(), !mJoints.empty(), !mLightmapCoords.empty());
   //the materials' textures, each file once
   mMaterialTextures.assign(mMaterials.size(), nullptr);
   mDeviceTextures.clear();
@@ -600,6 +613,8 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part, const std::vector<Material
     ctx.setFrontFace(frontFace == Gfx::FrontFace::Clockwise ? Gfx::FrontFace::CounterClockwise : Gfx::FrontFace::Clockwise);
   //without joint matrices, a skinned mesh is drawn in its bind pose
   bool skinned = !mJoints.empty() && ctx.getNumJoints() > 0;
+  //a skinned mesh moves, so it isn't in a lightmap
+  bool lightmapped = !skinned && !mLightmapCoords.empty() && ctx.getLightmap();
   Gfx::RenderDevice& device = ctx.getDevice();
   //a material's texture: its image in memory (looked up each time, so a changed texture shows),
   //else the texture file the mesh loaded for its own material
@@ -640,6 +655,12 @@ void Mesh::draw(Gfx::DrawContext& ctx, DrawPart part, const std::vector<Material
         shader = mColors.empty() ? Gfx::BuiltinShader::PbrSkinned : Gfx::BuiltinShader::PbrVertexColorSkinned;
       else
         shader = mColors.empty() ? Gfx::BuiltinShader::LitSkinned : Gfx::BuiltinShader::LitVertexColorSkinned;
+    }
+    else if (lightmapped){
+      if (pbr)
+        shader = mColors.empty() ? Gfx::BuiltinShader::PbrLightmap : Gfx::BuiltinShader::PbrVertexColorLightmap;
+      else
+        shader = mColors.empty() ? Gfx::BuiltinShader::LitLightmap : Gfx::BuiltinShader::LitVertexColorLightmap;
     }
     else if (pbr)
       shader = mColors.empty() ? Gfx::BuiltinShader::Pbr : Gfx::BuiltinShader::PbrVertexColor;
@@ -734,6 +755,7 @@ void Mesh::clear(){
   mColors.clear();
   mJoints.clear();
   mWeights.clear();
+  mLightmapCoords.clear();
   indices_.clear();
   name_ = "none";
   filename_ = "none";

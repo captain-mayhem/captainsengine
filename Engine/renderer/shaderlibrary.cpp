@@ -120,7 +120,7 @@ bool ShaderLibrary::loadDesc(const std::string& vertexPath, const std::string& f
     {"CGE_Skin", SLOT_SKIN}, {"CGE_Shadows", SLOT_SHADOWS}};
   desc.textures = {{"cge_texture", SLOT_TEXTURE}, {"cge_metallicRoughnessTexture", SLOT_METALLIC_ROUGHNESS},
     {"cge_normalTexture", SLOT_NORMAL_MAP}, {"cge_occlusionTexture", SLOT_OCCLUSION}, {"cge_emissiveTexture", SLOT_EMISSIVE},
-    {"cge_shadowMap", SLOT_SHADOW_MAP}};
+    {"cge_shadowMap", SLOT_SHADOW_MAP}, {"cge_lightmap", SLOT_LIGHTMAP}};
   if (desc.name.empty())
     desc.name = vertexPath;
   return true;
@@ -195,6 +195,22 @@ ShaderDesc ShaderLibrary::getBuiltinDesc(BuiltinShader shader){
     case BuiltinShader::PbrVertexColorSkinned:
       loadDesc("engine/lit.vert", "engine/pbr.frag", desc, {"CGE_VERTEX_COLOR", "CGE_SKINNED"});
       desc.name = "engine/pbr_vertex_color_skinned";
+      return desc;
+    case BuiltinShader::LitLightmap:
+      loadDesc("engine/lit.vert", "engine/lit.frag", desc, {"CGE_LIGHTMAP"});
+      desc.name = "engine/lit_lightmap";
+      return desc;
+    case BuiltinShader::LitVertexColorLightmap:
+      loadDesc("engine/lit.vert", "engine/lit.frag", desc, {"CGE_VERTEX_COLOR", "CGE_LIGHTMAP"});
+      desc.name = "engine/lit_vertex_color_lightmap";
+      return desc;
+    case BuiltinShader::PbrLightmap:
+      loadDesc("engine/lit.vert", "engine/pbr.frag", desc, {"CGE_LIGHTMAP"});
+      desc.name = "engine/pbr_lightmap";
+      return desc;
+    case BuiltinShader::PbrVertexColorLightmap:
+      loadDesc("engine/lit.vert", "engine/pbr.frag", desc, {"CGE_VERTEX_COLOR", "CGE_LIGHTMAP"});
+      desc.name = "engine/pbr_vertex_color_lightmap";
       return desc;
   }
   //the built-in files are part of the engine library, so this can't fail

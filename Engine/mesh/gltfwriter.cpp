@@ -203,6 +203,7 @@ private:
     int position = -1;
     int normal = -1;
     int texCoord = -1;
+    int lightmapCoord = -1;
     int color = -1;
     int indices = -1;
     int material = -1;
@@ -395,9 +396,10 @@ private:
       warn("mesh "+mesh->getName()+": the joints and weights are left out");
     //one vertex per distinct corner (position, texture coordinates, normal), shared by the primitives
     std::map<Vec3i, uint32_t> distinct;
-    std::vector<float> positions, normals, texCoords, colors;
+    std::vector<float> positions, normals, texCoords, colors, lightmapCoords;
     bool hasTexCoords = mesh->getNumTexCoords() > 0;
     bool hasColors = mesh->getNumColors() > 0;
+    bool hasLightmapCoords = mesh->hasLightmapCoords();
     std::vector<std::vector<uint32_t>> indices;
     for (const Mesh::SubMesh& sub : mesh->getSubMeshes()){
       indices.emplace_back();
@@ -420,6 +422,10 @@ private:
               Vec4f c = key.x < mesh->getNumColors() ? mesh->getColor(key.x) : Vec4f(1, 1, 1, 1);
               colors.insert(colors.end(), {srgbToLinear(c.x), srgbToLinear(c.y), srgbToLinear(c.z), c.w});
             }
+            if (hasLightmapCoords){
+              Vec2f lc = key.x < mesh->getNumLightmapCoords() ? mesh->getLightmapCoord(key.x) : Vec2f(0, 0);
+              lightmapCoords.insert(lightmapCoords.end(), {lc.x, lc.y});
+            }
           }
           indices.back().push_back(it->second);
         }
@@ -433,6 +439,12 @@ private:
         shared.texCoord = addAccessor(texCoords, cgltf_type_vec2, 2, false);
       if (hasColors)
         shared.color = addAccessor(colors, cgltf_type_vec4, 4, false);
+      if (hasLightmapCoords){
+        shared.lightmapCoord = addAccessor(lightmapCoords, cgltf_type_vec2, 2, false);
+        //glTF's sets are numbered from 0 without gaps: without texture coordinates, the lightmap's are the first set too
+        if (!hasTexCoords)
+          shared.texCoord = shared.lightmapCoord;
+      }
     }
     size_t vertexCount = positions.size()/3;
     for (size_t s = 0; s < mesh->getSubMeshes().size(); ++s){
@@ -718,7 +730,7 @@ private:
     for (const MeshEntry& e : mMeshes)
       primitiveCount += e.primitives.size();
     mGPrimitives.resize(primitiveCount);
-    mGAttributes.resize(primitiveCount*4);
+    mGAttributes.resize(primitiveCount*5);
     mGMeshes.resize(mMeshes.size());
     size_t p = 0;
     for (size_t i = 0; i < mMeshes.size(); ++i){
@@ -733,7 +745,7 @@ private:
         gp.type = cgltf_primitive_type_triangles;
         gp.indices = &mGAccessors[prim.indices];
         gp.material = prim.material >= 0 ? &mGMaterials[prim.material] : nullptr;
-        gp.attributes = &mGAttributes[4*p];
+        gp.attributes = &mGAttributes[5*p];
         auto attribute = [&](const char* label, int accessor){
           if (accessor < 0)
             return;
@@ -745,6 +757,7 @@ private:
         attribute("POSITION", prim.position);
         attribute("NORMAL", prim.normal);
         attribute("TEXCOORD_0", prim.texCoord);
+        attribute("TEXCOORD_1", prim.lightmapCoord);
         attribute("COLOR_0", prim.color);
         ++p;
       }

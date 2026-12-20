@@ -22,6 +22,7 @@
 #include "importer.h"
 #include "package.h"
 #include "../../mesh/animation.h"
+#include "../../renderer/level.h"
 
 namespace CGE{
 namespace Unreal{
@@ -585,6 +586,11 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
   bool castShadows = c["CastShadows"].getBool(true);
   if (castShadows)
     desc.set("castShadows", true);
+  // static lights are baked; stationary ones bake their bounced light, their direct light stays real-time
+  if (mobility == "static")
+    desc.set("mobility", "static");
+  else if (mobility == "stationary")
+    desc.set("mobility", "mixed");
   node.json.set("light", desc);
   properties.set("mobility", mobility);
   properties.set("castShadows", castShadows ? "true" : "false");
@@ -800,7 +806,7 @@ bool LevelImport::run(JsonValue& level, std::string& error){
 
   level = JsonValue::object();
   level.set("format", "CGE level");
-  level.set("version", 2);
+  level.set("version", CGE::Level::FILE_VERSION);
   level.set("materials", materials_);
   level.set("models", JsonValue::array());
   JsonValue& list = level.set("nodes", JsonValue::array());

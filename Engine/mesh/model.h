@@ -4,6 +4,7 @@
 
 #include <cge_export.h>
 
+#include <memory>
 #include <vector>
 
 #include "../renderer/scenenode.h"
@@ -12,6 +13,7 @@
 
 namespace CGE{
 class BoundingObject;
+class MaterialTexture;
 namespace Gfx{
 class DrawContext;
 class Texture;
@@ -68,6 +70,14 @@ public:
   Material* getMaterial(int index) const;
   //! the model's own materials by index; nullptr where it draws the mesh's
   const std::vector<Material*>& getOwnMaterials() const {return mMaterials;}
+  //! the model's light from a lightmap (RGBM, renderer/lightmap.h): the mesh's lightmap coordinates scaled and moved into it
+  /*! Drawn so when the mesh has lightmap coordinates and isn't skinned
+      (DrawContext::setLightmap). nullptr: none. Copies of the model
+      (clone) have none, since they are elsewhere. */
+  void setLightmap(const std::shared_ptr<MaterialTexture>& lightmap, const Vec2f& scale = Vec2f(1, 1), const Vec2f& offset = Vec2f(0, 0));
+  const std::shared_ptr<MaterialTexture>& getLightmap() const {return mLightmap;}
+  const Vec2f& getLightmapScale() const {return mLightmapScale;}
+  const Vec2f& getLightmapOffset() const {return mLightmapOffset;}
 protected:
   //! draws the mesh
   /*! The mesh's materials decide the textures. Submeshes without a
@@ -85,6 +95,10 @@ protected:
   std::vector<NodePath> mJoints;
   //! the materials in place of the mesh's, by index, not owned
   std::vector<Material*> mMaterials;
+  //! the lightmap and the place of the mesh's lightmap coordinates in it
+  std::shared_ptr<MaterialTexture> mLightmap;
+  Vec2f mLightmapScale;
+  Vec2f mLightmapOffset;
 };
 
 };

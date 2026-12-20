@@ -9,6 +9,7 @@ SET(Engine_renderer_SRCS
 	${PRE}/glow.cpp
 	${PRE}/level.cpp
 	${PRE}/light.cpp
+	${PRE}/lightmap.cpp
 	${PRE}/material.cpp
 	${PRE}/nulldevice.cpp
 	${PRE}/objecttypes.cpp
@@ -37,6 +38,7 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/gfxtypes.h
 	${PRE}/level.h
 	${PRE}/light.h
+	${PRE}/lightmap.h
 	${PRE}/material.h
 	${PRE}/nulldevice.h
 	${PRE}/objecttypes.h

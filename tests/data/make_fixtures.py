@@ -923,9 +923,11 @@ def skinned_problems():
     return g
 
 
-def quad_model(name, x0, y0, x1, y1, material, colors=None, texcoords=True, clockwise=False, normal=(0.0, 0.0, 1.0)):
+def quad_model(name, x0, y0, x1, y1, material, colors=None, texcoords=True, clockwise=False, normal=(0.0, 0.0, 1.0),
+               lightmap=False):
     """A one-quad model for the drawing tests. Clockwise: seen from +z, the
-    quad shows its back."""
+    quad shows its back. Lightmap: lightmap coordinates (TEXCOORD_1) over the
+    whole lightmap, as the texture coordinates."""
     g = Gltf()
     positions = quad_positions(x0, y0, x1, y1)
     if clockwise:
@@ -940,6 +942,8 @@ def quad_model(name, x0, y0, x1, y1, material, colors=None, texcoords=True, cloc
         if clockwise:
             uv = [uv[0], uv[3], uv[2], uv[1]]
         attributes["TEXCOORD_0"] = g.accessor(uv, "VEC2", GL_FLOAT)
+        if lightmap:
+            attributes["TEXCOORD_1"] = g.accessor(uv, "VEC2", GL_FLOAT)
     if colors:
         attributes["COLOR_0"] = g.accessor(colors, "VEC3", GL_FLOAT)
     # images of the material's textures: (file name, PNG bytes) under
@@ -1024,6 +1028,9 @@ def gltf_models():
         "emissiveFactor": [0.5, 0.25, 0.0],
         "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 2.0}}}).write(
         path("quad_emissive.gltf"), "embedded")
+    # a 2x1 white rough dielectric quad with lightmap coordinates (TEXCOORD_1)
+    quad_model("lightmapped", 0, 0, 2, 1, dict(white, pbrMetallicRoughness={"metallicFactor": 0.0, "roughnessFactor": 1.0}),
+               lightmap=True).write(path("quad_lightmap.gltf"), "embedded")
     normals = [[(128, 128, 255), (238, 128, 191), (128, 238, 191)]]
     quad_model("normals", 0, 0, 3, 1, dict(white, normal_image=("normals.png", png(normals, 2)))).write(
         path("quad_normals.gltf"), "embedded")

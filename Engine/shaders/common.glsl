@@ -17,4 +17,7 @@ layout(std140) uniform CGE_Draw{
   vec4 cge_color;
   // the inverse transpose of cge_view*cge_model, for normals in view space
   mat4 cge_normalMatrix;
+  // the lightmap variants: xy the scale and zw the offset of the lightmap
+  // coordinates into the lightmap
+  vec4 cge_lightmapTransform;
 };

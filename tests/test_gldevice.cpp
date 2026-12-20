@@ -75,8 +75,8 @@ TEST(ShaderLibrary, BuiltinDescriptionsBindTheEngineSlots){
   EXPECT_EQ(desc.uniformBlocks[4].slot, SLOT_SKIN);
   EXPECT_EQ(desc.uniformBlocks[5].name, "CGE_Shadows");
   EXPECT_EQ(desc.uniformBlocks[5].slot, SLOT_SHADOWS);
-  //cge_texture, the metallic-roughness material's textures (pbr.glsl) and the shadow map
-  ASSERT_EQ(desc.textures.size(), 6u);
+  //cge_texture, the metallic-roughness material's textures (pbr.glsl), the shadow map and the lightmap
+  ASSERT_EQ(desc.textures.size(), 7u);
   EXPECT_EQ(desc.textures[0].name, "cge_texture");
   EXPECT_EQ(desc.textures[0].slot, SLOT_TEXTURE);
   EXPECT_EQ(desc.textures[1].name, "cge_metallicRoughnessTexture");
@@ -89,6 +89,8 @@ TEST(ShaderLibrary, BuiltinDescriptionsBindTheEngineSlots){
   EXPECT_EQ(desc.textures[5].slot, SLOT_SHADOW_MAP);
   EXPECT_EQ(desc.textures[4].name, "cge_emissiveTexture");
   EXPECT_EQ(desc.textures[4].slot, SLOT_EMISSIVE);
+  EXPECT_EQ(desc.textures[6].name, "cge_lightmap");
+  EXPECT_EQ(desc.textures[6].slot, SLOT_LIGHTMAP);
 }
 
 #if defined(CGE_TEST_WINDOW)
