@@ -682,8 +682,15 @@ TEST(LightBaker, RewrittenModelFilesGoOnNamingTheirTextures){
     std::string error;
     ASSERT_TRUE(model->save(file, options, &error)) << error;
   }
-  std::string relative = fs::relative(fs::path(file)).generic_string();
-  ASSERT_FALSE(fs::path(relative).is_absolute());
+  //relative to an asset root in the test's folder (the temporary folder can be on another drive than the
+  //working directory): the level loads the model below the root, and the baker rewrites the same file
+  struct AssetRoot{
+    std::string before = Assets::getRoot();
+    ~AssetRoot(){ Assets::setRoot(before); }
+  } restore;
+  Assets::setRoot(root.generic_string());
+  std::string relative = "Meshes/wall.gltf";
+  ASSERT_NE(fs::current_path(), root);
   Level level;
   std::string error;
   ASSERT_NE(level.addModel(relative, nullptr, &error), nullptr) << error;

@@ -732,7 +732,9 @@ std::string lowerExtension(const std::string& path){
 }
 
 //! a path in the file system made absolute, with forward slashes
-std::string absolutePath(const std::string& path){
+std::string absolutePath(const std::string& asset){
+  //a relative path is an asset's, below the asset root, as the level loaded it
+  std::string path = Assets::getFilePath(asset);
   std::error_code ec;
   std::filesystem::path absolute = std::filesystem::absolute(std::filesystem::path((const char8_t*)path.c_str()), ec);
   if (ec)
