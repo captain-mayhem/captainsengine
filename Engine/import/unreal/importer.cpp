@@ -1238,6 +1238,8 @@ std::unique_ptr<Material> Importer::makeMaterial(const std::string& material){
   };
   const Color4& b = d.baseColorFactor;
   m->setDiffuse(Color(linearToSrgb(b[0]), linearToSrgb(b[1]), linearToSrgb(b[2]), b[3]));
+  // drawing, the glTF writer and the levels take the alpha from the opacity
+  m->setOpacity(b[3]);
   m->setMetallic(d.metallic);
   m->setRoughness(d.roughness);
   m->setNormalScale(d.normalScale);

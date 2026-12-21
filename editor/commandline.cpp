@@ -32,12 +32,17 @@
 //   project, as --scan lists it; more than one --only for more; a level
 //   brings the models it places)
 // --bake <level.json> [--density <n>] [--samples <n>] [--max-atlas <n>]
-//     [--threads <n>] [--seed <n>]
+//     [--threads <n>] [--seed <n>] [--bounces <n>] [--bounce-samples <n>]
+//     [--denoise <n>] [--sky <r,g,b>]
 //   bakes the level's lightmaps (CGE::bakeLevel: its static copies lit by
-//   its static lights) next to it as <level>_lightmap0.png, ..., writes
-//   model files that got lightmap coordinates again, and saves the level;
-//   --density is the texels per world unit (10), --samples the shadow rays
-//   per texel and light (16), --max-atlas the atlases' largest size (2048)
+//   its static lights, their bounces, emissive materials and the sky) next
+//   to it as <level>_lightmap0.png, ..., writes model files that got
+//   lightmap coordinates again, and saves the level; --density is the
+//   texels per world unit (10), --samples the shadow rays per texel and
+//   light (16), --max-atlas the atlases' largest size (2048), --bounces the
+//   light's bounces (3; 0: direct light only), --bounce-samples the rays
+//   per texel and bounce (64), --denoise the filter's passes over each
+//   bounce (3; 0: none), --sky the sky's light, linear (0,0,0)
 
 #include "commandline.h"
 
@@ -268,7 +273,8 @@ namespace{
 
 int bakeLevel(int argc, char** argv, int at){
   if (at + 1 >= argc){
-    fprintf(stderr, "usage: CGEditor --bake <level.json> [--density <n>] [--samples <n>] [--max-atlas <n>] [--threads <n>] [--seed <n>]\n");
+    fprintf(stderr, "usage: CGEditor --bake <level.json> [--density <n>] [--samples <n>] [--max-atlas <n>] [--threads <n>] [--seed <n>]"
+      " [--bounces <n>] [--bounce-samples <n>] [--denoise <n>] [--sky <r,g,b>]\n");
     return 2;
   }
   std::string path = argv[at+1];
@@ -288,6 +294,20 @@ int bakeLevel(int argc, char** argv, int at){
       settings.threads = atoi(argv[i+1]);
     else if (strcmp(argv[i], "--seed") == 0)
       settings.seed = (unsigned)strtoul(argv[i+1], nullptr, 10);
+    else if (strcmp(argv[i], "--bounces") == 0)
+      settings.bounces = atoi(argv[i+1]);
+    else if (strcmp(argv[i], "--bounce-samples") == 0)
+      settings.bounceSamples = atoi(argv[i+1]);
+    else if (strcmp(argv[i], "--denoise") == 0)
+      settings.denoise = atoi(argv[i+1]);
+    else if (strcmp(argv[i], "--sky") == 0){
+      float r, g, b;
+      if (sscanf(argv[i+1], "%f,%f,%f", &r, &g, &b) != 3){
+        fprintf(stderr, "--sky needs r,g,b\n");
+        return 2;
+      }
+      settings.sky = CGE::Vec3f(r, g, b);
+    }
     else{
       fprintf(stderr, "unknown option %s\n", argv[i]);
       return 2;

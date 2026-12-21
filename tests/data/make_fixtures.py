@@ -2029,7 +2029,7 @@ def ue_import_project():
 
     write("unreal_import/mapping.json", json_bytes({
         "masters": {"M_Master": {"variants": [{"when": {"Color Overlay": True}, "tint": "Color"}]}},
-        "materials": {"/Game/Materials/M_Leaf": {"alphaCutoff": 0.25}}}))
+        "materials": {"/Game/Materials/M_Leaf": {"alphaCutoff": 0.25, "baseColorFactor": [1, 1, 1, 0.6]}}}))
 
 
 def ue_level():

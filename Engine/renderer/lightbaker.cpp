@@ -83,14 +83,114 @@ struct AlphaTest{
   float cutoff = 0.5f;
 };
 
+//! how a material reflects light and gives it off, for the bounces
+struct SurfaceInfo{
+  //! the diffuse colour (sRGB); times the texture's colour, made linear
+  Vec3f diffuse = Vec3f(1, 1, 1);
+  const Image* texture = nullptr;
+  //! the diffuse colour made linear, for surfaces without a texture or vertex colours
+  Vec3f linear = Vec3f(1, 1, 1);
+  //! the metalness (MetallicRoughness); times the metallic-roughness texture's blue channel
+  /*! A metal's base colour isn't reflected diffusely. */
+  float metallic = 0;
+  const Image* metallicTexture = nullptr;
+  //! the emissive light, linear; times the emissive texture's colour, made linear
+  Vec3f emissive = Vec3f(0, 0, 0);
+  const Image* emissiveTexture = nullptr;
+};
+
 //! what the rays need of a triangle besides its corners
 struct TriInfo{
   //! the AlphaTest; -1: opaque
   int alpha = -1;
   bool doubleSided = false;
-  //! the base texture's coordinates at the corners (for the alpha test)
+  //! the SurfaceInfo (0: a missing material's)
+  int surface = 0;
+  //! the corners' colours (sRGB, three in a row from this one in the list); -1: none
+  int colors = -1;
+  //! the instance and its mesh's triangle
+  int instance = -1;
+  int meshTriangle = -1;
+  //! the atlas of the instance's place; -1: it has none
+  int atlas = -1;
+  //! the base texture's coordinates at the corners (for the alpha test and the bounces' colours)
   Vec2f uv[3];
+  //! the corners in the atlas, in texels
+  Vec2f lightmap[3];
 };
+
+//! an image's pixel at the texture coordinates s, t (repeated)
+void pixelAt(const Image& image, float s, float t, int& x, int& y){
+  s -= std::floor(s);
+  t -= std::floor(t);
+  int width = (int)image.getWidth();
+  int height = (int)image.getHeight();
+  x = (std::max)(0, (std::min)((int)(s*width), width-1));
+  y = (std::max)(0, (std::min)((int)(t*height), height-1));
+}
+
+//! an image's colour (0 to 1) at the texture coordinates s, t; grey images give their grey
+Vec3f colorAt(const Image& image, float s, float t){
+  int x, y;
+  pixelAt(image, s, t, x, y);
+  if (image.getNumChannels() < 3){
+    float grey = image.getPixelChannel(x, y, 0)/255.0f;
+    return Vec3f(grey, grey, grey);
+  }
+  return Vec3f(image.getPixelChannel(x, y, 0)/255.0f, image.getPixelChannel(x, y, 1)/255.0f, image.getPixelChannel(x, y, 2)/255.0f);
+}
+
+Vec3f srgbToLinear(const Vec3f& c){
+  return Vec3f(srgbToLinear(c.x), srgbToLinear(c.y), srgbToLinear(c.z));
+}
+
+//! light at the point x, y of an atlas (in texels), between the four nearest texels' centres
+Vec3f sampleAtlas(const std::vector<Vec3f>& light, int width, int height, float x, float y){
+  float fx = x-0.5f, fy = y-0.5f;
+  int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+  float ax = fx-x0, ay = fy-y0;
+  int x1 = (std::min)(x0+1, width-1), y1 = (std::min)(y0+1, height-1);
+  x0 = (std::max)(0, (std::min)(x0, width-1));
+  y0 = (std::max)(0, (std::min)(y0, height-1));
+  x1 = (std::max)(x1, 0);
+  y1 = (std::max)(y1, 0);
+  Vec3f top = light[(size_t)y0*width+x0]*(1-ax)+light[(size_t)y0*width+x1]*ax;
+  Vec3f bottom = light[(size_t)y1*width+x0]*(1-ax)+light[(size_t)y1*width+x1]*ax;
+  return top*(1-ay)+bottom*ay;
+}
+
+//! fills the texels that aren't valid with the mean of their valid neighbours', passes times outwards
+void dilate(std::vector<Vec3f>& light, std::vector<uint8_t> valid, int width, int height, int passes){
+  for (int pass = 0; pass < passes; ++pass){
+    std::vector<uint8_t> next = valid;
+    for (int y = 0; y < height; ++y){
+      for (int x = 0; x < width; ++x){
+        size_t index = (size_t)y*width+x;
+        if (valid[index])
+          continue;
+        Vec3f sum(0, 0, 0);
+        int count = 0;
+        for (int dy = -1; dy <= 1; ++dy){
+          for (int dx = -1; dx <= 1; ++dx){
+            int nx = x+dx, ny = y+dy;
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height)
+              continue;
+            size_t other = (size_t)ny*width+nx;
+            if (valid[other]){
+              sum = sum+light[other];
+              ++count;
+            }
+          }
+        }
+        if (count > 0){
+          light[index] = sum/(float)count;
+          next[index] = 1;
+        }
+      }
+    }
+    valid.swap(next);
+  }
+}
 
 //! a texel of an atlas that a receiver's triangle covers
 struct Texel{
@@ -111,6 +211,114 @@ struct Texel{
 
 //! how far from a texel's centre a triangle may be to touch it, in texels (half the diagonal)
 const float kTouch = 0.7072f;
+
+float luminance(const Vec3f& c){
+  return 0.2126f*c.x+0.7152f*c.y+0.0722f*c.z;
+}
+
+//! how many of the noise's standard deviations a neighbour's brightness may differ by (SVGF's 4)
+const float kBrightnessSigma = 4;
+
+//! an edge-aware filter (an "a trous" wavelet's smoothing, Dammertz et al. 2010) over an atlas' valid texels
+/*! Each pass averages 5 by 5 texels, step texels apart (1, 2, 4, ...),
+    weighted by a B3 spline and by how much a neighbour is like the texel:
+    near it in the world (not across a chart's edge), in its plane, facing
+    the same way, and as bright, within what the noise explains (variance:
+    the variance of each texel's brightness, filtered along as in Schied
+    et al. 2017's SVGF). */
+void denoise(std::vector<Vec3f>& light, std::vector<float>& variance, const std::vector<Texel>& texels, const std::vector<uint8_t>& valid,
+  int width, int height, int passes){
+  const float kernel[3] = {3.0f/8, 1.0f/4, 1.0f/16};
+  std::vector<Vec3f> out(light.size());
+  std::vector<float> outVariance(variance.size());
+  //a few rays often agree by chance: at least the variance of the brightness of the texels around
+  for (int y = 0; y < height; ++y){
+    for (int x = 0; x < width; ++x){
+      size_t index = (size_t)y*width+x;
+      outVariance[index] = variance[index];
+      if (!valid[index])
+        continue;
+      const Texel& texel = texels[index];
+      float sum = 0, squares = 0;
+      int count = 0;
+      for (int dy = -1; dy <= 1; ++dy){
+        for (int dx = -1; dx <= 1; ++dx){
+          int nx = x+dx, ny = y+dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height)
+            continue;
+          size_t other = (size_t)ny*width+nx;
+          if (!valid[other] || texel.normal.dot(texels[other].normal) < 0.9f ||
+            (texels[other].position-texel.position).length() > 4*texel.size)
+            continue;
+          float brightness = luminance(light[other]);
+          sum += brightness;
+          squares += brightness*brightness;
+          ++count;
+        }
+      }
+      if (count > 1){
+        float mean = sum/count;
+        outVariance[index] = (std::max)(variance[index], squares/count-mean*mean);
+      }
+    }
+  }
+  variance.swap(outVariance);
+  for (int pass = 0; pass < passes; ++pass){
+    int step = 1 << pass;
+    for (int y = 0; y < height; ++y){
+      for (int x = 0; x < width; ++x){
+        size_t index = (size_t)y*width+x;
+        out[index] = light[index];
+        outVariance[index] = variance[index];
+        if (!valid[index])
+          continue;
+        const Texel& texel = texels[index];
+        float brightness = luminance(light[index]);
+        //differences in brightness the noise doesn't explain are kept
+        float noise = kBrightnessSigma*std::sqrt((std::max)(variance[index], 0.0f))+1e-6f;
+        Vec3f sum(0, 0, 0);
+        float weights = 0, spread = 0;
+        for (int dy = -2; dy <= 2; ++dy){
+          int ny = y+dy*step;
+          if (ny < 0 || ny >= height)
+            continue;
+          for (int dx = -2; dx <= 2; ++dx){
+            int nx = x+dx*step;
+            if (nx < 0 || nx >= width)
+              continue;
+            size_t other = (size_t)ny*width+nx;
+            if (!valid[other])
+              continue;
+            const Texel& neighbour = texels[other];
+            Vec3f delta = neighbour.position-texel.position;
+            float reach = step*std::sqrt((float)(dx*dx+dy*dy));
+            //farther in the world than in the atlas: across a chart's edge
+            if (delta.length() > (2*reach+1)*texel.size)
+              continue;
+            float facing = (std::max)(0.0f, texel.normal.dot(neighbour.normal));
+            facing *= facing;
+            facing *= facing;
+            facing *= facing;
+            facing *= facing;
+            facing *= facing;
+            float plane = reach > 0 ? texel.normal.dot(delta)/(reach*texel.size) : 0;
+            float weight = kernel[std::abs(dx)]*kernel[std::abs(dy)]*facing*std::exp(-8*plane*plane)*
+              std::exp(-std::fabs(luminance(light[other])-brightness)/noise);
+            sum = sum+light[other]*weight;
+            weights += weight;
+            spread += weight*weight*variance[other];
+          }
+        }
+        if (weights > 0){
+          out[index] = sum/weights;
+          outVariance[index] = spread/(weights*weights);
+        }
+      }
+    }
+    light.swap(out);
+    variance.swap(outVariance);
+  }
+}
 
 //! the point of a triangle (corners x, y) nearest to (px, py), outside it: its weights, and the squared distance
 float nearestOnTriangle(const float x[3], const float y[3], float px, float py, float w[3]){
@@ -201,10 +409,29 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   std::vector<Vec3f> corners;
   std::vector<TriInfo> infos;
   std::vector<AlphaTest> alphas;
+  std::vector<SurfaceInfo> surfaces(1);
+  std::vector<Vec3f> cornerColors;
   std::map<const MaterialTexture*, std::unique_ptr<Image>> loaded;
   std::map<const Material*, int> alphaOf;
+  std::map<const Material*, int> surfaceOf;
+  bool emissive = false;
+  //a texture's image: its own, or read from its file (nullptr if it can't be)
+  auto imageOf = [&](const std::shared_ptr<MaterialTexture>& texture) -> const Image*{
+    if (!texture)
+      return nullptr;
+    if (texture->getImage() || texture->getPath().empty())
+      return texture->getImage();
+    std::unique_ptr<Image>& image = loaded[texture.get()];
+    if (!image){
+      std::vector<uint8> bytes;
+      if (Assets::load(texture->getPath(), bytes) && !bytes.empty())
+        image.reset(ImageLoader::load(bytes.data(), (unsigned)bytes.size(), ImageLoader::determineType(texture->getPath())));
+    }
+    return image.get();
+  };
   float sceneSize = 0;
-  for (const LightBakeInstance& instance : instances){
+  for (size_t i = 0; i < instances.size(); ++i){
+    const LightBakeInstance& instance = instances[i];
     Mesh* mesh = instance.mesh;
     if (!mesh)
       continue;
@@ -216,56 +443,87 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     for (int t = 0; t < mesh->getNumTriangles(); ++t){
       int index = materialOf[t];
       const Material* material = index >= 0 && index < (int)instance.materials.size() ? instance.materials[index] : nullptr;
+      const Triangle* tri = mesh->getTriangleIndices(t);
       TriInfo info;
+      info.instance = (int)i;
+      info.meshTriangle = t;
+      bool textured = false;
       if (material){
         info.doubleSided = material->isDoubleSided();
+        //how it reflects light and gives it off
+        auto found = surfaceOf.find(material);
+        if (found == surfaceOf.end()){
+          SurfaceInfo surface;
+          const Color& diffuse = material->getDiffuse();
+          surface.diffuse = Vec3f(diffuse.r, diffuse.g, diffuse.b);
+          surface.linear = srgbToLinear(surface.diffuse);
+          surface.texture = imageOf(material->getDiffuseTexture());
+          if (material->isMetallicRoughness()){
+            surface.metallic = (std::max)(0.0f, (std::min)(1.0f, material->getMetallic()));
+            if (surface.metallic > 0)
+              surface.metallicTexture = imageOf(material->getMetallicRoughnessTexture());
+          }
+          const Color& glow = material->getEmissive();
+          surface.emissive = srgbToLinear(Vec3f(glow.r, glow.g, glow.b))*material->getEmissiveStrength();
+          surface.emissiveTexture = imageOf(material->getEmissiveTexture());
+          if (surface.emissive.x > 0 || surface.emissive.y > 0 || surface.emissive.z > 0)
+            emissive = true;
+          if ((material->getDiffuseTexture() && !surface.texture) || (material->getEmissiveTexture() && !surface.emissiveTexture) ||
+            (surface.metallic > 0 && material->getMetallicRoughnessTexture() && !surface.metallicTexture))
+            result.warnings.push_back(material->getName()+": a texture can't be read for its colour; its bounces take the colour without it");
+          found = surfaceOf.emplace(material, (int)surfaces.size()).first;
+          surfaces.push_back(surface);
+        }
+        info.surface = found->second;
+        const SurfaceInfo& surface = surfaces[info.surface];
+        textured = surface.texture || surface.emissiveTexture || surface.metallicTexture;
         Material::AlphaMode mode = material->getAlphaMode();
         bool masked = mode == Material::AlphaMode::Mask || mode == Material::AlphaMode::Blend ||
           (mode == Material::AlphaMode::Default && material->isTransparent());
         if (masked){
-          auto found = alphaOf.find(material);
-          if (found == alphaOf.end()){
+          auto foundAlpha = alphaOf.find(material);
+          if (foundAlpha == alphaOf.end()){
             AlphaTest test;
-            test.factor = material->getDiffuse().a*material->getOpacity();
+            test.factor = material->getOpacity();
             test.cutoff = mode == Material::AlphaMode::Mask ? material->getAlphaCutoff() : 0.5f;
             const std::shared_ptr<MaterialTexture>& texture = material->getDiffuseTexture();
             if (texture){
-              test.image = texture->getImage();
-              if (!test.image && !texture->getPath().empty()){
-                std::unique_ptr<Image>& image = loaded[texture.get()];
-                if (!image){
-                  std::vector<uint8> bytes;
-                  if (Assets::load(texture->getPath(), bytes) && !bytes.empty())
-                    image.reset(ImageLoader::load(bytes.data(), (unsigned)bytes.size(), ImageLoader::determineType(texture->getPath())));
-                }
-                test.image = image.get();
-              }
+              test.image = imageOf(texture);
               if (!test.image)
-                result.warnings.push_back(material->getName()+": its texture can't be read for its alpha; it blocks light as its colour's alpha says");
+                result.warnings.push_back(material->getName()+": its texture can't be read for its alpha; it blocks light as its opacity says");
               else if (!test.image->hasAlpha() && test.image->getNumChannels() != 2)
                 test.image = nullptr;
             }
-            found = alphaOf.emplace(material, (int)alphas.size()).first;
+            foundAlpha = alphaOf.emplace(material, (int)alphas.size()).first;
             alphas.push_back(test);
           }
-          const AlphaTest& test = alphas[found->second];
+          const AlphaTest& test = alphas[foundAlpha->second];
           //a surface that lets all light through blocks none
           if (!test.image && test.factor < test.cutoff)
             continue;
           if (test.image){
-            info.alpha = found->second;
-            const Triangle* tri = mesh->getTriangleIndices(t);
-            for (int k = 0; k < 3; ++k){
-              int ti = tri->texdata[k];
-              if (mesh->getNumTexCoords() > 0 && ti >= 0 && ti < mesh->getNumTexCoords()){
-                Vec3f uv = mesh->getTexCoord(ti);
-                info.uv[k] = Vec2f(uv.x, uv.y);
-              }
-            }
+            info.alpha = foundAlpha->second;
+            textured = true;
           }
         }
       }
-      const Triangle* tri = mesh->getTriangleIndices(t);
+      if (textured){
+        for (int k = 0; k < 3; ++k){
+          int ti = tri->texdata[k];
+          if (mesh->getNumTexCoords() > 0 && ti >= 0 && ti < mesh->getNumTexCoords()){
+            Vec3f uv = mesh->getTexCoord(ti);
+            info.uv[k] = Vec2f(uv.x, uv.y);
+          }
+        }
+      }
+      if (mesh->getNumColors() > 0){
+        info.colors = (int)cornerColors.size();
+        for (int k = 0; k < 3; ++k){
+          int vi = tri->data[k];
+          Vec4f color = vi < mesh->getNumColors() ? mesh->getColor(vi) : Vec4f(1, 1, 1, 1);
+          cornerColors.push_back(Vec3f(color.x, color.y, color.z));
+        }
+      }
       for (int k = 0; k < 3; ++k){
         Vec3f p = transformPoint(instance.world, mesh->getVertex(tri->data[k]));
         corners.push_back(p);
@@ -387,6 +645,23 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     place.scale = Vec2f(rect.side/width, rect.side/height);
     place.offset = Vec2f(rect.x/width, rect.y/height);
   }
+  //where the bounces' rays find the light of the surfaces they hit
+  std::vector<const Rect*> rectOf(instances.size(), nullptr);
+  for (const Rect& rect : rects)
+    rectOf[rect.instance] = &rect;
+  for (TriInfo& info : infos){
+    const Rect* rect = rectOf[info.instance];
+    if (!rect)
+      continue;
+    Mesh* mesh = instances[info.instance].mesh;
+    const Triangle* tri = mesh->getTriangleIndices(info.meshTriangle);
+    info.atlas = rect->atlas;
+    for (int k = 0; k < 3; ++k){
+      int vi = tri->data[k];
+      Vec2f c = vi < mesh->getNumLightmapCoords() ? mesh->getLightmapCoord(vi) : Vec2f(0, 0);
+      info.lightmap[k] = Vec2f(c.x*rect->side+rect->x, c.y*rect->side+rect->y);
+    }
+  }
 
   //the texels the receivers' triangles cover, at the texels' centres
   std::vector<std::vector<Texel>> texels(atlases);
@@ -455,6 +730,14 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
                 continue;
             }
             texel.position = p[0]*w[0]+p[1]*w[1]+p[2]*w[2];
+            if (distance > 0){
+              //from the triangle's edge a little into it: on the edge, the rays would leave from the plane of the surface next to it
+              Vec3f inwards = (p[0]+p[1]+p[2])/3.0f-texel.position;
+              float length = inwards.length();
+              float step = texelSizes[rect.instance]*0.1f;
+              if (length > 0)
+                texel.position = texel.position+inwards*((std::min)(step, length*0.5f)/length);
+            }
             Vec3f normal = n[0]*w[0]+n[1]*w[1]+n[2]*w[2];
             texel.normal = normal.length() > 0 ? normal.normalized() : face;
             texel.away = face.dot(texel.normal) < 0 ? face*-1.0f : face;
@@ -503,28 +786,10 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   int samples = (std::max)(settings.shadowSamples, 1);
   float sceneEps = 1e-5f*(1+sceneSize);
 
-  //the light at a texel
-  auto shade = [&](const Texel& texel, uint32_t seed, bool& valid){
+  //the lights' direct light at position, with the shading normal; the shadow rays leave from front, or for
+  //a double-sided surface lit from behind from back; count: the rays to each light with a source of a size
+  auto directLight = [&](const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng){
     Vec3f light(0, 0, 0);
-    float offset = texel.size*0.05f+sceneEps;
-    Vec3f origin = texel.position+texel.away*offset;
-    //inside other geometry: rays along the surface, or the one straight off it, see back faces
-    Vec3f t, b;
-    frame(texel.away, t, b);
-    valid = true;
-    TriangleBvh::Hit above;
-    if (bvh.intersect(origin, texel.away, kFar, above, filter) && !above.front && !infos[above.triangle].doubleSided)
-      valid = false;
-    for (int k = 0; k < 8 && valid; ++k){
-      float angle = k*kPi/4;
-      Vec3f dir = t*std::cos(angle)+b*std::sin(angle);
-      TriangleBvh::Hit hit;
-      if (bvh.intersect(origin, dir, texel.size, hit, filter) && !hit.front && !infos[hit.triangle].doubleSided)
-        valid = false;
-    }
-    if (!valid)
-      return light;
-    Rng rng(seed);
     for (const BakeLight& bake : bakeLights){
       Vec3f toLight;
       float distance = kFar;
@@ -532,7 +797,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       if (bake.directional)
         toLight = bake.position;
       else{
-        Vec3f delta = bake.position-texel.position;
+        Vec3f delta = bake.position-position;
         distance = delta.length();
         if (distance <= 0)
           continue;
@@ -542,21 +807,21 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
           continue;
         att = bake.light->falloff(distance);
       }
-      float cosine = texel.normal.dot(toLight);
+      float cosine = normal.dot(toLight);
       //a double-sided surface is lit on the side that faces the light (the rays leave from there)
-      Vec3f from = origin;
-      if (cosine < 0 && texel.twoSided){
+      Vec3f from = front;
+      if (cosine < 0 && back){
         cosine = -cosine;
-        from = texel.position-texel.away*offset;
+        from = *back;
       }
       if (cosine <= 0 || att <= 0)
         continue;
       //the share of the light's source that is seen
-      int count = bake.source > 0 ? samples : 1;
+      int rays = bake.source > 0 ? count : 1;
       int seen = 0;
       Vec3f lt, lb;
       frame(toLight, lt, lb);
-      for (int s = 0; s < count; ++s){
+      for (int s = 0; s < rays; ++s){
         Vec3f dir;
         float reach;
         if (bake.directional){
@@ -591,13 +856,121 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
         if (!bvh.occluded(from, dir, reach, filter))
           ++seen;
       }
-      float visibility = (float)seen/count;
+      float visibility = (float)seen/rays;
       light = light+bake.color*(cosine*att*visibility);
     }
     return light;
   };
 
-  //row by row, in threads
+  //the direct light at a texel; valid: false if it is inside other geometry
+  auto shade = [&](const Texel& texel, uint32_t seed, bool& valid){
+    float offset = texel.size*0.05f+sceneEps;
+    Vec3f origin = texel.position+texel.away*offset;
+    //inside other geometry: rays along the surface, or the one straight off it, see back faces
+    Vec3f t, b;
+    frame(texel.away, t, b);
+    valid = true;
+    TriangleBvh::Hit above;
+    if (bvh.intersect(origin, texel.away, kFar, above, filter) && !above.front && !infos[above.triangle].doubleSided)
+      valid = false;
+    for (int k = 0; k < 8 && valid; ++k){
+      float angle = k*kPi/4;
+      Vec3f dir = t*std::cos(angle)+b*std::sin(angle);
+      TriangleBvh::Hit hit;
+      if (bvh.intersect(origin, dir, texel.size, hit, filter) && !hit.front && !infos[hit.triangle].doubleSided)
+        valid = false;
+    }
+    if (!valid)
+      return Vec3f(0, 0, 0);
+    Rng rng(seed);
+    Vec3f back = texel.position-texel.away*offset;
+    return directLight(texel.position, texel.normal, origin, texel.twoSided ? &back : nullptr, samples, rng);
+  };
+
+  //the light a bounce's ray brings from what it hits: its light of the bounce before (before, by atlas) times its colour, and its own
+  auto incoming = [&](const Vec3f& origin, const Vec3f& dir, Rng& rng, const std::vector<std::vector<Vec3f>>& before){
+    TriangleBvh::Hit hit;
+    if (!bvh.intersect(origin, dir, kFar, hit, filter))
+      return settings.sky;
+    const TriInfo& info = infos[hit.triangle];
+    if (!hit.front && !info.doubleSided)
+      return Vec3f(0, 0, 0);
+    const SurfaceInfo& surface = surfaces[info.surface];
+    float w = 1-hit.u-hit.v;
+    Vec2f uv = info.uv[0]*w+info.uv[1]*hit.u+info.uv[2]*hit.v;
+    Vec3f albedo = surface.linear;
+    if (surface.texture || info.colors >= 0){
+      Vec3f color = surface.diffuse;
+      if (surface.texture)
+        color = color*colorAt(*surface.texture, uv.x, uv.y);
+      if (info.colors >= 0){
+        const Vec3f* c = &cornerColors[info.colors];
+        color = color*(c[0]*w+c[1]*hit.u+c[2]*hit.v);
+      }
+      albedo = srgbToLinear(color);
+    }
+    float metallic = surface.metallic;
+    if (surface.metallicTexture && metallic > 0){
+      int x, y;
+      pixelAt(*surface.metallicTexture, uv.x, uv.y, x, y);
+      int channel = surface.metallicTexture->getNumChannels() >= 3 ? 2 : 0;
+      metallic *= surface.metallicTexture->getPixelChannel(x, y, channel)/255.0f;
+    }
+    albedo = albedo*(1-metallic);
+    Vec3f glow = surface.emissive;
+    if (surface.emissiveTexture && (glow.x > 0 || glow.y > 0 || glow.z > 0))
+      glow = glow*srgbToLinear(colorAt(*surface.emissiveTexture, uv.x, uv.y));
+    Vec3f light;
+    if (info.atlas >= 0){
+      Vec2f at = info.lightmap[0]*w+info.lightmap[1]*hit.u+info.lightmap[2]*hit.v;
+      light = sampleAtlas(before[info.atlas], result.widths[info.atlas], result.heights[info.atlas], at.x, at.y);
+    }
+    else{
+      //without a place in the lightmaps: its direct light, worked out here
+      const Vec3f* c = &corners[(size_t)hit.triangle*3];
+      Vec3f normal = (c[1]-c[0]).cross(c[2]-c[0]);
+      if (normal.length() <= 0)
+        return glow;
+      normal.normalize();
+      if (!hit.front)
+        normal = normal*-1.0f;
+      Vec3f position = origin+dir*hit.t;
+      Vec3f from = position+normal*(sceneEps*10+hit.t*1e-4f);
+      light = directLight(position, normal, from, nullptr, 1, rng);
+    }
+    return glow+albedo*light;
+  };
+
+  //a bounce's light at a texel: the rays' light, cosine-weighted around its normal
+  int bounceSamples = (std::max)(settings.bounceSamples, 1);
+  auto gather = [&](const Texel& texel, uint32_t seed, const std::vector<std::vector<Vec3f>>& before, float& variance){
+    Rng rng(seed);
+    float offset = texel.size*0.05f+sceneEps;
+    Vec3f origin = texel.position+texel.away*offset;
+    Vec3f t, b;
+    frame(texel.normal, t, b);
+    Vec3f sum(0, 0, 0);
+    float squares = 0;
+    for (int s = 0; s < bounceSamples; ++s){
+      float r1 = rng.next();
+      float r = std::sqrt(r1);
+      float phi = 2*kPi*rng.next();
+      Vec3f dir = t*(r*std::cos(phi))+b*(r*std::sin(phi))+texel.normal*std::sqrt((std::max)(0.0f, 1-r1));
+      //a shading normal that leans away from the triangle's: mirrored above the surface
+      float side = dir.dot(texel.away);
+      if (side <= 0)
+        dir = dir-texel.away*(2*side-1e-4f);
+      Vec3f light = incoming(origin, dir.normalized(), rng, before);
+      sum = sum+light;
+      squares += luminance(light)*luminance(light);
+    }
+    //the variance of the mean's brightness, for the filter
+    Vec3f mean = sum/(float)bounceSamples;
+    variance = (std::max)(0.0f, squares/bounceSamples-luminance(mean)*luminance(mean))/bounceSamples;
+    return mean;
+  };
+
+  //row by row, in threads: f(atlas, x, y, index) for each texel a triangle covers; false if cancelled
   std::vector<int> rowAtlas, rowY;
   for (int a = 0; a < atlases; ++a){
     for (int y = 0; y < result.heights[a]; ++y){
@@ -605,70 +978,82 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       rowY.push_back(y);
     }
   }
-  result.light.resize(atlases);
-  std::vector<std::vector<uint8_t>> validity(atlases);
-  for (int a = 0; a < atlases; ++a){
-    result.light[a].assign((size_t)result.widths[a]*result.heights[a], Vec3f(0, 0, 0));
-    validity[a].assign((size_t)result.widths[a]*result.heights[a], 0);
-  }
-  std::atomic<int> nextRow(0), doneRows(0);
-  std::atomic<bool> cancelled(false);
-  uint32_t baseSeed = hashInt(settings.seed+0x9e3779b9u);
-  auto bakeRow = [&](int row){
-    int a = rowAtlas[row];
-    int y = rowY[row];
-    int width = result.widths[a];
-    for (int x = 0; x < width; ++x){
-      size_t index = (size_t)y*width+x;
-      const Texel& texel = texels[a][index];
-      if (texel.instance < 0)
-        continue;
-      uint32_t seed = hashInt(baseSeed ^ hashInt((uint32_t)a*0x632be5abu ^ hashInt((uint32_t)x ^ ((uint32_t)y << 16))));
-      bool valid;
-      Vec3f light = shade(texel, seed, valid);
-      result.light[a][index] = light;
-      validity[a][index] = valid ? 1 : 0;
-    }
-  };
-  auto work = [&](){
-    while (!cancelled){
-      int row = nextRow++;
-      if (row >= (int)rowAtlas.size())
-        break;
-      bakeRow(row);
-      ++doneRows;
-    }
-  };
   int threads = settings.threads > 0 ? settings.threads : (int)std::thread::hardware_concurrency();
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
   threads = 1;
 #endif
   threads = (std::max)(threads, 1);
   int totalRows = (int)rowAtlas.size();
-  const float kBakeShare = 0.9f;
-  if (threads == 1){
-    for (int row = 0; row < totalRows && !cancelled; ++row){
-      bakeRow(row);
-      if ((row & 15) == 15 && !report(0.05f+kBakeShare*(row+1)/(float)totalRows, "Baking direct light"))
-        cancelled = true;
+  auto runRows = [&](const std::string& what, float from, float to, const std::function<void(int, int, int, size_t)>& f){
+    std::atomic<int> nextRow(0), doneRows(0);
+    std::atomic<bool> cancelled(false);
+    auto bakeRow = [&](int row){
+      int a = rowAtlas[row];
+      int y = rowY[row];
+      int width = result.widths[a];
+      for (int x = 0; x < width; ++x){
+        size_t index = (size_t)y*width+x;
+        if (texels[a][index].instance >= 0)
+          f(a, x, y, index);
+      }
+    };
+    if (threads == 1){
+      for (int row = 0; row < totalRows && !cancelled; ++row){
+        bakeRow(row);
+        if ((row & 15) == 15 && !report(from+(to-from)*(row+1)/(float)totalRows, what))
+          cancelled = true;
+      }
     }
-  }
-  else{
-    std::vector<std::thread> pool;
-    for (int i = 0; i < threads; ++i)
-      pool.emplace_back(work);
-    while (doneRows < totalRows && !cancelled){
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      if (!report(0.05f+kBakeShare*doneRows/(float)totalRows, "Baking direct light"))
-        cancelled = true;
+    else{
+      auto work = [&](){
+        while (!cancelled){
+          int row = nextRow++;
+          if (row >= totalRows)
+            break;
+          bakeRow(row);
+          ++doneRows;
+        }
+      };
+      std::vector<std::thread> pool;
+      for (int i = 0; i < threads; ++i)
+        pool.emplace_back(work);
+      while (doneRows < totalRows && !cancelled){
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (!report(from+(to-from)*doneRows/(float)totalRows, what))
+          cancelled = true;
+      }
+      for (std::thread& thread : pool)
+        thread.join();
     }
-    for (std::thread& thread : pool)
-      thread.join();
-  }
-  if (cancelled || !report(0.95f, "Filling the gaps"))
-    return fail("cancelled");
+    return !cancelled;
+  };
 
-  //texels inside geometry and those no triangle covers take their valid neighbours' light
+  //each texel's random numbers: the same with any threads; another stream for each bounce
+  uint32_t baseSeed = hashInt(settings.seed+0x9e3779b9u);
+  auto seedOf = [&](int a, int x, int y, int pass){
+    uint32_t seed = hashInt(baseSeed ^ hashInt((uint32_t)a*0x632be5abu ^ hashInt((uint32_t)x ^ ((uint32_t)y << 16))));
+    return pass == 0 ? seed : hashInt(seed+(uint32_t)pass*0x85ebca6bu);
+  };
+
+  //the direct light
+  int bounces = (std::max)(settings.bounces, 0);
+  if (bounces == 0 && emissive)
+    result.warnings.push_back("emissive surfaces light nothing without bounces");
+  const float kBakeShare = 0.9f;
+  float share = kBakeShare/(1+bounces);
+  result.light.resize(atlases);
+  std::vector<std::vector<uint8_t>> validity(atlases);
+  for (int a = 0; a < atlases; ++a){
+    result.light[a].assign((size_t)result.widths[a]*result.heights[a], Vec3f(0, 0, 0));
+    validity[a].assign((size_t)result.widths[a]*result.heights[a], 0);
+  }
+  bool baked = runRows("Baking direct light", 0.05f, 0.05f+share, [&](int a, int x, int y, size_t index){
+    bool valid;
+    result.light[a][index] = shade(texels[a][index], seedOf(a, x, y, 0), valid);
+    validity[a][index] = valid ? 1 : 0;
+  });
+  if (!baked)
+    return fail("cancelled");
   result.inside.resize(atlases);
   for (int a = 0; a < atlases; ++a){
     result.inside[a].assign(validity[a].size(), 0);
@@ -678,42 +1063,42 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
         ++result.texels;
     }
   }
-  for (int a = 0; a < atlases; ++a){
-    int width = result.widths[a];
-    int height = result.heights[a];
-    std::vector<Vec3f>& light = result.light[a];
-    std::vector<uint8_t>& valid = validity[a];
-    for (int pass = 0; pass < padding+2; ++pass){
-      std::vector<uint8_t> next = valid;
-      for (int y = 0; y < height; ++y){
-        for (int x = 0; x < width; ++x){
-          size_t index = (size_t)y*width+x;
-          if (valid[index])
-            continue;
-          Vec3f sum(0, 0, 0);
-          int count = 0;
-          for (int dy = -1; dy <= 1; ++dy){
-            for (int dx = -1; dx <= 1; ++dx){
-              int nx = x+dx, ny = y+dy;
-              if (nx < 0 || ny < 0 || nx >= width || ny >= height)
-                continue;
-              size_t other = (size_t)ny*width+nx;
-              if (valid[other]){
-                sum = sum+light[other];
-                ++count;
-              }
-            }
-          }
-          if (count > 0){
-            light[index] = sum/(float)count;
-            next[index] = 1;
-          }
-        }
-      }
-      valid.swap(next);
+
+  //texels inside geometry and those no triangle covers take their valid neighbours' light; the bounces
+  //read the light of the bounce before so, as the lightmaps will have it
+  std::vector<std::vector<Vec3f>> before = result.light;
+  for (int a = 0; a < atlases; ++a)
+    dilate(before[a], validity[a], result.widths[a], result.heights[a], padding+2);
+  std::vector<std::vector<Vec3f>> bounced(atlases);
+  std::vector<std::vector<float>> variance(atlases);
+  for (int bounce = 1; bounce <= bounces; ++bounce){
+    for (int a = 0; a < atlases; ++a){
+      bounced[a].assign(result.light[a].size(), Vec3f(0, 0, 0));
+      variance[a].assign(result.light[a].size(), 0.0f);
     }
-    result.images.push_back(encodeRgbmImage(light, width, height));
+    std::string what = "Bouncing light ("+std::to_string(bounce)+" of "+std::to_string(bounces)+")";
+    float from = 0.05f+share*bounce;
+    baked = runRows(what, from, from+share, [&](int a, int x, int y, size_t index){
+      if (validity[a][index])
+        bounced[a][index] = gather(texels[a][index], seedOf(a, x, y, bounce), before, variance[a][index]);
+    });
+    if (!baked)
+      return fail("cancelled");
+    for (int a = 0; a < atlases; ++a){
+      int width = result.widths[a];
+      int height = result.heights[a];
+      if (settings.denoise > 0)
+        denoise(bounced[a], variance[a], texels[a], validity[a], width, height, settings.denoise);
+      for (size_t i = 0; i < before[a].size(); ++i)
+        before[a][i] = result.light[a][i]+bounced[a][i];
+      dilate(before[a], validity[a], width, height, padding+2);
+    }
   }
+  if (!report(0.95f, "Writing the atlases"))
+    return fail("cancelled");
+  result.light.swap(before);
+  for (int a = 0; a < atlases; ++a)
+    result.images.push_back(encodeRgbmImage(result.light[a], result.widths[a], result.heights[a]));
   report(1, "Done");
   return true;
 }
@@ -789,7 +1174,7 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
   if (models.empty())
     return fail("the level has no static model copies to bake");
   if (lights.empty())
-    report.warnings.push_back("the level has no static lights: the lightmaps are black");
+    report.warnings.push_back("the level has no static lights: only emissive surfaces and the sky light the lightmaps");
 
   //meshes without lightmap coordinates get them, in their files too
   struct Place{

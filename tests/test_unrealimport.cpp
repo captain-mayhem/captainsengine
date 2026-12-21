@@ -491,6 +491,8 @@ TEST(UnrealImport, TheMappingAndTheTextureCap){
   Material* leaf = materialOf(*panel->getMeshes()[0], 1);
   ASSERT_NE(leaf, nullptr);
   EXPECT_FLOAT_EQ(leaf->getAlphaCutoff(), 0.25f);
+  // its base colour's alpha, kept in the written file
+  EXPECT_NEAR(leaf->getOpacity(), 0.6f, 1e-5f);
   // halved until it fits; the smaller ones stay
   std::unique_ptr<Image> big = image(dir/"Textures/T_Big_B.png");
   ASSERT_NE(big, nullptr);

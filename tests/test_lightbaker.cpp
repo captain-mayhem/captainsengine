@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <random>
 #include <vector>
 
@@ -129,6 +130,70 @@ int forFloor(const LightBakeResult& result, F f){
     }
   }
   return count;
+}
+
+//! calls f(light) for each texel whose centre is inside an instance's place
+template<typename F>
+int forPlace(const LightBakeResult& result, int instance, F f){
+  const LightBakeResult::Place& place = result.places[instance];
+  int width = result.widths[place.atlas];
+  int height = result.heights[place.atlas];
+  int count = 0;
+  for (int y = 0; y < height; ++y){
+    for (int x = 0; x < width; ++x){
+      float u = (x+0.5f-place.offset.x*width)/(place.scale.x*width);
+      float v = (y+0.5f-place.offset.y*height)/(place.scale.y*height);
+      if (u <= 0 || u >= 1 || v <= 0 || v >= 1)
+        continue;
+      f(result.light[place.atlas][(size_t)y*width+x]);
+      ++count;
+    }
+  }
+  return count;
+}
+
+//! the mean light over an instance's place
+Vec3f meanLight(const LightBakeResult& result, int instance){
+  Vec3f sum(0, 0, 0);
+  int count = forPlace(result, instance, [&](const Vec3f& light){ sum = sum+light; });
+  return count > 0 ? sum/(float)count : sum;
+}
+
+//! a closed room from lo to hi: six walls facing inwards, a mesh each with lightmap coordinates (floor, ceiling, then the sides)
+std::vector<std::unique_ptr<Mesh>> room(Vec3f lo, Vec3f hi){
+  std::vector<std::unique_ptr<Mesh>> walls;
+  for (int axis : {1, 0, 2}){
+    for (int side = 0; side < 2; ++side){
+      float at = side ? hi[axis] : lo[axis];
+      int u = (axis+1)%3, v = (axis+2)%3;
+      Vec3f p[4];
+      float us[4] = {lo[u], hi[u], hi[u], lo[u]};
+      float vs[4] = {lo[v], lo[v], hi[v], hi[v]};
+      for (int k = 0; k < 4; ++k){
+        p[k][axis] = at;
+        p[k][u] = us[k];
+        p[k][v] = vs[k];
+      }
+      Vec3f normal(0, 0, 0);
+      normal[axis] = side ? -1.0f : 1.0f;
+      std::unique_ptr<Mesh> wall(new Mesh());
+      addQuad(*wall, p[0], p[1], p[2], p[3], normal);
+      finish(*wall);
+      walls.push_back(std::move(wall));
+    }
+  }
+  return walls;
+}
+
+//! the walls as instances, with a material (nullptr: none)
+std::vector<LightBakeInstance> roomInstances(const std::vector<std::unique_ptr<Mesh>>& walls, const Material* material){
+  std::vector<LightBakeInstance> instances;
+  for (const std::unique_ptr<Mesh>& wall : walls){
+    instances.push_back(instance(wall.get()));
+    if (material)
+      instances.back().materials.push_back(material);
+  }
+  return instances;
 }
 
 //! whether two bakes' light is the same to the bit (Vec3f's == allows for an error)
@@ -461,8 +526,11 @@ TEST(LightBaker, TexelsInsideOtherGeometryTakeTheirNeighboursLight){
   //lit from the side, low: without the test, the texels inside would be dark
   Light sun(Light::Directional, Vec3f(1, 0.2f, 0));
   sun.setSourceRadius(0);
+  //the direct light only: the pillar's lit side would light the floor beside it too
+  LightBakeSettings settings;
+  settings.bounces = 0;
   LightBakeResult result;
-  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(pillar.get(), false)}, {&sun}, LightBakeSettings(), result));
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(pillar.get(), false)}, {&sun}, settings, result));
   int atlas = result.places[0].atlas;
   int inside = 0;
   forFloor(result, [&](int x, int y, const Vec3f& p, const Vec3f&){
@@ -798,4 +866,206 @@ TEST(LightBaker, LevelsAndObjectTypesKeepTheStaticFlagAndTheSourceSize){
   EXPECT_TRUE(placed->isStatic());
   EXPECT_TRUE(back.apply(level, placed, "door"));
   EXPECT_FALSE(placed->isStatic());
+}
+
+TEST(LightBaker, BouncesInAClosedRoomAddUpAsWorkedOutByHand){
+  //walls that give off the light e and reflect the share a: every texel sees walls only, all as bright as
+  //it is, so after n bounces each has e (1 + a + ... + a^(n-1)), without noise
+  std::vector<std::unique_ptr<Mesh>> walls = room(Vec3f(-1, -1, -1), Vec3f(1, 1, 1));
+  Material glowing("glowing");
+  glowing.setDiffuse(Color(0.6f, 0.7f, 0.8f, 1));
+  glowing.setEmissive(Color(0.5f, 0.5f, 0.5f, 1));
+  glowing.setEmissiveStrength(2);
+  std::vector<LightBakeInstance> instances = roomInstances(walls, &glowing);
+  LightBakeSettings settings;
+  settings.texelsPerUnit = 5;
+  settings.bounceSamples = 16;
+  float e = 2*srgbToLinear(0.5f);
+  Vec3f a(srgbToLinear(0.6f), srgbToLinear(0.7f), srgbToLinear(0.8f));
+  auto check = [&](int bounces, const Vec3f& albedo, float glow){
+    settings.bounces = bounces;
+    LightBakeResult result;
+    std::string error;
+    ASSERT_TRUE(bakeLightmaps(instances, {}, settings, result, LightBakeProgress(), &error)) << error;
+    Vec3f expected(0, 0, 0), power(1, 1, 1);
+    for (int n = 0; n < bounces; ++n){
+      expected = expected+power*glow;
+      power = power*albedo;
+    }
+    for (int i = 0; i < 6; ++i){
+      int count = forPlace(result, i, [&](const Vec3f& light){
+        EXPECT_NEAR(light.x, expected.x, 1e-3f*(1+expected.x)) << bounces << " " << i;
+        EXPECT_NEAR(light.y, expected.y, 1e-3f*(1+expected.y)) << bounces << " " << i;
+        EXPECT_NEAR(light.z, expected.z, 1e-3f*(1+expected.z)) << bounces << " " << i;
+      });
+      EXPECT_EQ(count, 100);
+    }
+  };
+  check(0, a, e);
+  check(1, a, e);
+  check(3, a, e);
+  //the colour from the texture and the vertices' colours too, a metal's share left out (the metalness from the
+  //metallic-roughness texture's blue channel, as glTF files have it), and the emissive texture
+  std::unique_ptr<Image> base(new Image(3, 2, 2));
+  base->allocateData();
+  std::unique_ptr<Image> glowMap(new Image(1, 2, 2));
+  glowMap->allocateData();
+  std::unique_ptr<Image> metalMap(new Image(3, 2, 2));
+  metalMap->allocateData();
+  for (int k = 0; k < 4; ++k){
+    base->getData()[k*3] = 255;
+    base->getData()[k*3+1] = 204;
+    base->getData()[k*3+2] = 102;
+    glowMap->getData()[k] = 128;
+    metalMap->getData()[k*3] = 0;
+    metalMap->getData()[k*3+1] = 200;
+    metalMap->getData()[k*3+2] = 64;
+  }
+  Material textured("textured");
+  textured.setShading(Material::Shading::MetallicRoughness);
+  textured.setMetallic(1);
+  textured.setMetallicRoughnessTexture(std::make_shared<MaterialTexture>(std::move(metalMap), "metal"));
+  textured.setDiffuseTexture(std::make_shared<MaterialTexture>(std::move(base), "base"));
+  textured.setEmissive(Color(1, 1, 1, 1));
+  textured.setEmissiveStrength(3);
+  textured.setEmissiveTexture(std::make_shared<MaterialTexture>(std::move(glowMap), "glow"));
+  for (std::unique_ptr<Mesh>& wall : walls){
+    for (int v = 0; v < wall->getNumVertices(); ++v)
+      wall->addColor(1, 0.5f, 1);
+  }
+  instances = roomInstances(walls, &textured);
+  float dielectric = 1-64/255.0f;
+  Vec3f colored(srgbToLinear(1)*dielectric, srgbToLinear(0.8f*0.5f)*dielectric, srgbToLinear(0.4f)*dielectric);
+  check(2, colored, 3*srgbToLinear(128/255.0f));
+}
+
+TEST(LightBaker, BouncedLightReachesWhatTheLightsDoNot){
+  //a white room with a spot light under its ceiling, pointing down: the ceiling has light only from the bounces
+  std::vector<std::unique_ptr<Mesh>> walls = room(Vec3f(-1, -1, -1), Vec3f(1, 1, 1));
+  std::vector<LightBakeInstance> instances = roomInstances(walls, nullptr);
+  Light spot(Vec3f(0, 0.9f, 0), Vec3f(0, -1, 0), 30);
+  spot.setAttenuation(0);
+  spot.setSourceRadius(0);
+  LightBakeSettings settings;
+  settings.texelsPerUnit = 5;
+  settings.bounceSamples = 32;
+  std::vector<LightBakeResult> results(3);
+  for (int bounces = 0; bounces < 3; ++bounces){
+    settings.bounces = bounces;
+    ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, results[bounces]));
+  }
+  //the ceiling is instance 1, the floor 0
+  EXPECT_EQ(meanLight(results[0], 1).x, 0.0f);
+  EXPECT_GT(meanLight(results[1], 1).x, 0.01f);
+  EXPECT_GT(meanLight(results[2], 1).x, meanLight(results[1], 1).x*1.1f);
+  EXPECT_GT(meanLight(results[1], 0).x, meanLight(results[0], 0).x);
+  //the same seed: the same light, on any number of threads
+  settings.threads = 1;
+  LightBakeResult single;
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, single));
+  settings.threads = 4;
+  LightBakeResult threaded;
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, threaded));
+  EXPECT_TRUE(sameLight(single, threaded));
+  EXPECT_TRUE(sameLight(single, results[2]));
+  settings.seed = 2;
+  LightBakeResult reseeded;
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, reseeded));
+  EXPECT_FALSE(sameLight(single, reseeded));
+}
+
+TEST(LightBaker, TheSkyLightsWhatSeesIt){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  LightBakeSettings settings;
+  settings.sky = Vec3f(0.2f, 0.3f, 0.4f);
+  settings.bounces = 1;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {}, settings, result));
+  EXPECT_EQ(forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
+    EXPECT_NEAR(baked.x, 0.2f, 1e-6f) << x << " " << y;
+    EXPECT_NEAR(baked.z, 0.4f, 1e-6f) << x << " " << y;
+  }), 400);
+  //under a roof (that has no light of its own), less of it
+  std::unique_ptr<Mesh> roof = flat(-0.5f, -0.5f, 0.5f, 0.5f, 0.3f, false, false);
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(roof.get(), false)}, {}, settings, result));
+  Vec3f middle, edge;
+  forFloor(result, [&](int, int, const Vec3f& p, const Vec3f& baked){
+    if (std::fabs(p.x) < 0.1f && std::fabs(p.z) < 0.1f)
+      middle = baked;
+    if (p.x > 0.9f && p.z > 0.9f)
+      edge = baked;
+  });
+  EXPECT_LT(middle.x, 0.1f);
+  EXPECT_GT(edge.x, 0.15f);
+  //without bounces, none
+  settings.bounces = 0;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {}, settings, result));
+  forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
+    EXPECT_EQ(baked.x, 0.0f) << x << " " << y;
+  });
+}
+
+TEST(LightBaker, SurfacesWithoutAPlaceInTheLightmapsReflectTheirDirectLight){
+  //a spot light between a floor and a ceiling, pointing up: it lights the ceiling only, and the floor gets the ceiling's light
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  std::unique_ptr<Mesh> ceiling = flat(-1, -1, 1, 1, 1, false);
+  Light spot(Vec3f(0, 0.5f, 0), Vec3f(0, 1, 0), 70);
+  spot.setAttenuation(0);
+  spot.setSourceRadius(0);
+  LightBakeSettings settings;
+  settings.bounces = 0;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(ceiling.get(), false)}, {&spot}, settings, result));
+  EXPECT_EQ(meanLight(result, 0).x, 0.0f);
+  //the ceiling's light worked out where the rays hit it, or read from its lightmap: about the same
+  settings.bounces = 1;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(ceiling.get(), false)}, {&spot}, settings, result));
+  float unplaced = meanLight(result, 0).x;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(ceiling.get())}, {&spot}, settings, result));
+  float placed = meanLight(result, 0).x;
+  EXPECT_GT(unplaced, 0.1f);
+  EXPECT_NEAR(unplaced, placed, placed*0.05f);
+}
+
+TEST(LightBaker, TheFilterSmoothsTheBouncesNoise){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  std::unique_ptr<Mesh> ceiling = flat(-1, -1, 1, 1, 1, false, false);
+  Light spot(Vec3f(0, 0.5f, 0), Vec3f(0, 1, 0), 70);
+  spot.setAttenuation(0);
+  spot.setSourceRadius(0);
+  std::vector<LightBakeInstance> instances = {instance(floor.get()), instance(ceiling.get(), false)};
+  LightBakeSettings settings;
+  settings.bounces = 1;
+  settings.bounceSamples = 4;
+  //the mean change from a texel to the next, and the mean light
+  auto roughness = [&](const LightBakeResult& result, float& mean){
+    float change = 0, sum = 0;
+    int count = 0;
+    std::map<std::pair<int, int>, float> at;
+    forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
+      at[{x, y}] = baked.x;
+      sum += baked.x;
+    });
+    for (const auto& entry : at){
+      auto right = at.find({entry.first.first+1, entry.first.second});
+      if (right != at.end()){
+        change += std::fabs(right->second-entry.second);
+        ++count;
+      }
+    }
+    mean = sum/at.size();
+    return change/count;
+  };
+  settings.denoise = 0;
+  LightBakeResult noisy;
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, noisy));
+  settings.denoise = 3;
+  LightBakeResult smooth;
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, smooth));
+  float noisyMean, smoothMean;
+  float noisyChange = roughness(noisy, noisyMean);
+  float smoothChange = roughness(smooth, smoothMean);
+  EXPECT_LT(smoothChange, noisyChange*0.3f);
+  //a little darker: the filter trusts bright outliers less (1 to 3 % with 4 rays)
+  EXPECT_NEAR(smoothMean, noisyMean, noisyMean*0.05f);
 }

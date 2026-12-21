@@ -30,6 +30,19 @@ struct LightBakeSettings{
   int maxAtlasSize = 2048;
   //! the rays per texel and light towards points on the light's source (Light::setSourceRadius); 1 for a source of size 0
   int shadowSamples = 16;
+  //! the light's bounces off surfaces; 0: the lights' direct light only
+  /*! Each bounce gathers at every texel the light from around it: the
+      light the surfaces it sees had after the bounce before (their colour
+      times their light), what they give off (emissive) and the sky's light
+      (sky). So the sky's and emissive surfaces' light comes with the
+      first bounce, and has one bounce less than the lights' light. */
+  int bounces = 3;
+  //! the rays per texel and bounce
+  int bounceSamples = 64;
+  //! the sky's light where a bounce's ray leaves the scene (linear, as the lightmaps hold it); black by default
+  Vec3f sky = Vec3f(0, 0, 0);
+  //! the passes of the edge-aware filter over each bounce's light (each reaches twice as far as the one before: 2, 6, 14, 30 texels); 0: none
+  int denoise = 3;
   //! the random numbers' seed: the same seed gives the same lightmaps
   unsigned seed = 1;
   //! the threads that bake; 0: as many as the machine has cores
@@ -76,13 +89,24 @@ struct LightBakeResult{
 //! called now and then while baking with how much is done (0 to 1) and what is being done; false cancels the bake
 using LightBakeProgress = std::function<bool(float done, const std::string& what)>;
 
-//! bakes the direct light of lights into lightmaps for instances
+//! bakes the light of lights, its bounces, emissive surfaces and the sky into lightmaps for instances
 /*! Every light given is baked (the level's part takes its static ones): a
     light's colour (sRGB, made linear) times the cosine to the surface,
     the falloff (Light::falloff), a spot light's cone and the share of the
     rays to points on the light's source (its source radius) that nothing
     blocks; a double-sided material's surface on the side that faces the
-    light. All instances block light from both sides; a material with an
+    light. Then the bounces (LightBakeSettings::bounces): rays from each
+    texel (cosine-weighted, around its normal) take the light of what they
+    hit: its lightmap's light of the bounce before, or, for a surface
+    without a place in the lightmaps, its direct light; times its diffuse
+    colour (the material's diffuse colour, texture and the vertices'
+    colours, made linear, without a metal's share: the metalness times the
+    metallic-roughness texture's blue channel), plus its emissive light
+    (colour, strength and texture). A ray that hits the back of a surface
+    that isn't double-sided brings no light; one that hits nothing brings
+    the sky's. A missing material is white. Each bounce's light is
+    filtered (LightBakeSettings::denoise) by texels that are near in the
+    world and face the same way. All instances block light from both sides; a material with an
     alpha mask (or blended) lets light through where its base texture's
     alpha is below the cutoff (0.5 for a blended one). Each receiving
     instance gets a square in an atlas as large as its mesh's surface
@@ -111,7 +135,7 @@ struct LevelBakeReport{
   std::vector<std::string> warnings;
 };
 
-//! bakes a level's lightmaps: its static model copies, lit by its static lights
+//! bakes a level's lightmaps: its static model copies, lit by its static lights, their emissive materials and the sky (bakeLightmaps)
 /*! Static copies are the level's model copies that are static, with all
     nodes above (SceneNode::setStatic); others neither receive nor block
     light, nor do skinned meshes. Meshes of glTF files (.gltf, .glb)

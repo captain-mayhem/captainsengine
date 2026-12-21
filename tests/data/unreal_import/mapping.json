@@ -13,7 +13,13 @@
  },
  "materials": {
   "/Game/Materials/M_Leaf": {
-   "alphaCutoff": 0.25
+   "alphaCutoff": 0.25,
+   "baseColorFactor": [
+    1,
+    1,
+    1,
+    0.6
+   ]
   }
  }
 }
