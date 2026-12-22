@@ -22,6 +22,7 @@ add_executable(cge_tests
 	test_level.cpp
 	test_lightbaker.cpp
 	test_lightmaps.cpp
+	test_lightprobes.cpp
 	test_modelfile.cpp
 	test_modelwriter.cpp
 	test_particles.cpp

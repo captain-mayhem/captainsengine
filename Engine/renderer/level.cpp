@@ -17,6 +17,7 @@
 #include "../platform/assets.h"
 #include "../renderer/scenenode.h"
 #include "lightmap.h"
+#include "lightprobes.h"
 
 using namespace CGE;
 
@@ -231,6 +232,13 @@ JsonValue Level::toJson() const{
     model.set("materials", changed);
     models.append(model);
   }
+  if (getSkyStrength() > 0){
+    JsonValue& sky = json.set("sky", JsonValue::object());
+    sky.set("color", color(getSkyColor(), false));
+    sky.set("strength", getSkyStrength());
+  }
+  if (!mLightProbesFile.empty())
+    json.set("lightProbes", mLightProbesFile);
   if (!mLightmapFiles.empty()){
     JsonValue& lightmaps = json.set("lightmaps", JsonValue::array());
     for (const std::string& file : mLightmapFiles)
@@ -283,6 +291,10 @@ bool Level::fromJson(const JsonValue& json, std::string* error){
       materialFromJson(*slots[index], slot);
     }
   }
+  if (json["sky"].isObject())
+    setSkyLight(readColor(json["sky"]["color"], Color(1, 1, 1, 1)), json["sky"]["strength"].getFloat(1));
+  if (!json["lightProbes"].getString().empty())
+    setLightProbes(json["lightProbes"].getString());
   //before the nodes, which take their places in them
   std::vector<std::string> lightmaps;
   for (const JsonValue& file : json["lightmaps"].getElements())
@@ -307,6 +319,8 @@ void Level::clear(){
   mTypesFile.clear();
   mLightmapFiles.clear();
   mLightmaps.clear();
+  setLightProbes("");
+  setSkyLight(Color(1, 1, 1, 1), 0);
   //the models' materials as in their files
   for (const auto& entry : mModelFiles){
     for (Material* material : getMaterialSlots(*entry.second)){
@@ -590,6 +604,21 @@ int Level::getLightmapIndex(const Model* model) const{
       return (int)i;
   }
   return -1;
+}
+
+bool Level::setLightProbes(const std::string& file){
+  mLightProbesFile = slashes(file);
+  mScene.setLightProbes(nullptr);
+  if (mLightProbesFile.empty())
+    return true;
+  std::shared_ptr<LightProbeGrid> probes = std::make_shared<LightProbeGrid>();
+  std::string error;
+  if (!probes->load(mLightProbesFile, &error)){
+    mWarnings.push_back("cannot load the light probes "+error);
+    return false;
+  }
+  mScene.setLightProbes(probes);
+  return true;
 }
 
 std::vector<Model*> Level::getLightmapModels(const SceneNode* copy) const{

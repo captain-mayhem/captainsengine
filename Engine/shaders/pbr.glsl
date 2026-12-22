@@ -7,7 +7,8 @@
 // of the specular reflection of an even surrounding (Karis' analytic
 // environment BRDF), dimmed by the occlusion texture. On lightmapped
 // surfaces, the lightmap's light takes the place of the ambient light and of
-// the static lights' diffuse light. Includes lighting.glsl.
+// the static lights' diffuse light, and so does CGE_Ambient's light (from
+// the sky or light probes) on others. Includes lighting.glsl.
 #include "engine/lighting.glsl"
 
 #define CGE_PI 3.14159265358979
@@ -109,11 +110,11 @@ vec2 cge_pbrEnvironment(float roughness, float NdotV){
 // the surface lit by the lights, in linear colours; position in view space
 /*! Without lights, the base and the emissive colour (unlit). A light of
     colour c shining straight onto a white rough dielectric gives about c.
-    lightmapped: baked is the light from the lightmap (linear), in place of
-    the ambient light and of the static lights' diffuse light. */
-vec3 cge_pbrShadeBaked(CGE_PbrSurface surface, vec3 position, bool lightmapped, vec3 baked){
+    given: surrounding is the light from everywhere (linear), in place of
+    the ambient light; baked: the static lights' diffuse light is in it. */
+vec3 cge_pbrShadeIn(CGE_PbrSurface surface, vec3 position, bool given, bool baked, vec3 surrounding){
   int count = min(cge_lightCount.x, CGE_MAX_LIGHTS);
-  if (count == 0 && !lightmapped)
+  if (count == 0 && !given)
     return surface.baseColor + surface.emissive;
   vec3 n = surface.normal;
   vec3 v = normalize(-position);
@@ -128,8 +129,8 @@ vec3 cge_pbrShadeBaked(CGE_PbrSurface surface, vec3 position, bool lightmapped, 
     float att;
     vec3 l = cge_lightVector(cge_lightPosition[i], cge_lightDirection[i], cge_lightAttenuation[i], position, att);
     vec3 lightColor = cge_srgbToLinear(cge_lightColor[i].rgb);
-    // a static light's diffuse light is in the lightmap
-    bool bakedLight = lightmapped && cge_lightAttenuation[i].z != 0.0;
+    // a static light's diffuse light is in the lightmap or the light probes
+    bool bakedLight = baked && cge_lightAttenuation[i].z != 0.0;
     if (!bakedLight)
       lightSum += lightColor;
     float NdotL = dot(n, l);
@@ -149,17 +150,18 @@ vec3 cge_pbrShadeBaked(CGE_PbrSurface surface, vec3 position, bool lightmapped, 
     color += brdf*lightColor*NdotL*att;
   }
   vec2 env = cge_pbrEnvironment(surface.roughness, NdotV);
-  vec3 ambient = lightmapped ? baked : cge_srgbToLinear(cge_ambient.rgb)*lightSum;
+  vec3 ambient = given ? surrounding : cge_srgbToLinear(cge_ambient.rgb)*lightSum;
   color += ambient*(diffuseColor + max(f0*env.x + env.y, 0.0))*surface.occlusion;
   return color + surface.emissive;
 }
 
-// the surface lit by the lights, in linear colours; position in view space
+// the surface lit by the lights and CGE_Ambient's light, in linear colours; position in view space
 vec3 cge_pbrShade(CGE_PbrSurface surface, vec3 position){
-  return cge_pbrShadeBaked(surface, position, false, vec3(0.0));
+  bool given = cge_ambientFlags.x != 0;
+  return cge_pbrShadeIn(surface, position, given, cge_ambientFlags.y != 0, given ? cge_ambientAt(surface.normal) : vec3(0.0));
 }
 
 // the surface lit by the lights and the lightmap's light baked (cge_lightmapLight)
 vec3 cge_pbrShadeLightmapped(CGE_PbrSurface surface, vec3 position, vec3 baked){
-  return cge_pbrShadeBaked(surface, position, true, baked);
+  return cge_pbrShadeIn(surface, position, true, true, baked);
 }

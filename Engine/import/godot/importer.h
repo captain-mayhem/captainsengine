@@ -72,7 +72,9 @@ namespace Godot{
     AnimationPlayer, ...) are plain nodes with their class as the property
     "godotClass"; a node's script is its property "script" (its res://
     path); a WorldEnvironment keeps its ambient light as "ambientColor" and
-    "ambientEnergy". What is left out is counted in the notes.
+    "ambientEnergy", and the light from everywhere it makes (the background
+    colour's, or the ambient colour's and a ProceduralSkyMaterial's by the
+    sky's contribution) is the level's sky light. What is left out is counted in the notes.
 
     Other files: without a selection, the project's images, sounds, music
     and fonts (.png, .jpg, .jpeg, .wav, .ogg, .mp3, .flac, .ttf, .otf), and

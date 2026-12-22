@@ -120,8 +120,8 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   if (skinned)
     ctx.setJointMatrices(joints.data(), (int)joints.size());
   const std::vector<Material*>* materials = mMaterials.empty() ? nullptr : &mMaterials;
-  //the bounds in world space choose the lights when there are more than a draw takes
-  bool bounded = ctx.getNumLights() > Gfx::MAX_LIGHTS;
+  //the bounds in world space choose the lights when there are more than a draw takes, and their middle the light probes
+  bool bounded = ctx.getNumLights() > Gfx::MAX_LIGHTS || ctx.getLightProbes();
   if (bounded){
     BBox local = skinned ? mesh_->getSkinnedExtents(joints) : mesh_->getExtents();
     const Matrix& world = ctx.model().top();

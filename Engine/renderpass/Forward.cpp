@@ -52,7 +52,12 @@ void ForwardRenderer::render(Gfx::DrawContext& ctx, Mesh::DrawPart part){
     qsort(lights.data(), lights.size(), sizeof(Light*), compareLightDist);
   }
   ctx.setLights(lights);
+  if (mScene->getSkyStrength() > 0)
+    ctx.setAmbientLight(SphericalLight(mScene->getSkyLight()));
+  ctx.setLightProbes(mScene->getLightProbes().get());
   ctx.setDepth(true, true);
   mScene->render(ctx, part);
+  ctx.setLightProbes(nullptr);
+  ctx.clearAmbientLight();
   ctx.clearLights();
 }

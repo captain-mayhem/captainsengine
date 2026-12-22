@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "lightprobes.h"
 #include "../math/matrix.h"
 #include "../math/vector.h"
 
@@ -41,8 +42,16 @@ struct LightBakeSettings{
   int bounceSamples = 64;
   //! the sky's light where a bounce's ray leaves the scene (linear, as the lightmaps hold it); black by default
   Vec3f sky = Vec3f(0, 0, 0);
+  //! bakeLevel takes the level's sky light (Level::setSkyLight) in place of sky
+  bool levelSky = true;
   //! the passes of the edge-aware filter over each bounce's light (each reaches twice as far as the one before: 2, 6, 14, 30 texels); 0: none
   int denoise = 3;
+  //! the distance between the light probes in world units, about (the grid fits the instances' extents); 0: no probes
+  float probeSpacing = 1;
+  //! the rays per light probe
+  int probeSamples = 256;
+  //! the most light probes: the spacing grows until there are at most as many
+  int maxProbes = 32768;
   //! the random numbers' seed: the same seed gives the same lightmaps
   unsigned seed = 1;
   //! the threads that bake; 0: as many as the machine has cores
@@ -82,6 +91,10 @@ struct LightBakeResult{
   long long texels = 0;
   //! the atlases in RGBM (encodeRgbmImage)
   std::vector<std::unique_ptr<Image>> images;
+  //! the light probes (LightBakeSettings::probeSpacing); empty without
+  LightProbeGrid probes;
+  //! the probes inside geometry, which have their neighbours' light
+  int insideProbes = 0;
   //! what was left out or taken as it is, and why (e.g. a mask texture that can't be read)
   std::vector<std::string> warnings;
 };
@@ -113,7 +126,13 @@ using LightBakeProgress = std::function<bool(float done, const std::string& what
     takes at texelsPerUnit. Texels inside other geometry (a ray along the
     surface within a texel, or straight off it, meets a back face that
     isn't double-sided) and those no triangle covers take the light of
-    the texels next to them. False (with
+    the texels next to them. Light probes (LightBakeSettings::probeSpacing)
+    in a grid within the instances' extents (where they are flat, a layer
+    on each side) take the same light from all directions: the lights' and
+    with bounces what their rays bring, as a texel's of the last bounce. A
+    probe that sees the backs of surfaces that aren't double-sided in more
+    than a quarter of the directions is inside geometry and takes its
+    neighbours' light. False (with
     the reason) if cancelled, or if nothing receives light. */
 CGE_API bool bakeLightmaps(const std::vector<LightBakeInstance>& instances, const std::vector<const Light*>& lights,
   const LightBakeSettings& settings, LightBakeResult& result, const LightBakeProgress& progress = LightBakeProgress(),
@@ -123,6 +142,11 @@ CGE_API bool bakeLightmaps(const std::vector<LightBakeInstance>& instances, cons
 struct LevelBakeReport{
   //! the lightmap files written
   std::vector<std::string> files;
+  //! the light probes' file; empty if there are none
+  std::string probesFile;
+  int probes = 0;
+  //! of them the ones inside geometry (LightBakeResult::insideProbes)
+  int insideProbes = 0;
   //! the model files that were given lightmap coordinates and written again
   std::vector<std::string> rewritten;
   //! meshes baked and static lights used
@@ -135,7 +159,7 @@ struct LevelBakeReport{
   std::vector<std::string> warnings;
 };
 
-//! bakes a level's lightmaps: its static model copies, lit by its static lights, their emissive materials and the sky (bakeLightmaps)
+//! bakes a level's lightmaps: its static model copies, lit by its static lights, their emissive materials and its sky light (bakeLightmaps)
 /*! Static copies are the level's model copies that are static, with all
     nodes above (SceneNode::setStatic); others neither receive nor block
     light, nor do skinned meshes. Meshes of glTF files (.gltf, .glb)
@@ -145,7 +169,9 @@ struct LevelBakeReport{
     out something the file has (e.g. animations: a warning, and the file
     stays as it is). Meshes that get no coordinates only block light. The
     atlases are written as prefix_lightmap0.png, ... in
-    the file system and set (Level::setLightmaps, Level::setLightmap); the
+    the file system and set (Level::setLightmaps, Level::setLightmap), and
+    the light probes as prefix_probes.bin (Level::setLightProbes; without
+    probes, the level has none afterwards); the
     level itself isn't saved. False (with the reason) if cancelled, if
     nothing can be baked, or if a file can't be written. */
 CGE_API bool bakeLevel(Level& level, const std::string& prefix, const LightBakeSettings& settings,

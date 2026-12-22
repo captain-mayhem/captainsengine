@@ -556,7 +556,7 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: rect lights made spot lights: 1"));
   EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: its mesh /Engine/MapTemplates/SM_Template_Map_Floor is left out: it is outside the project's content"));
   EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: left out: DecalActor (1), copies of meshes that aren't imported (1)"));
-  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: the sky light Sky is a plain node"));
+  EXPECT_TRUE(has(report.notes, "/Game/Maps/L_Test: the sky light Sky is the level's sky light"));
   EXPECT_TRUE(has(report.notes, "/Engine/BasicShapes/Plane: Unreal's basic shape, made by the importer"));
   EXPECT_TRUE(fs::exists(dir/"Engine/BasicShapes/Plane.gltf"));
 
@@ -649,6 +649,9 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   EXPECT_EQ(sky["properties"]["light"].getString(), "sky");
   EXPECT_EQ(sky["properties"]["intensity"].getString(), "2");
   EXPECT_EQ(sky["properties"]["mobility"].getString(), "static");
+  //the level's sky light: white, pi times the light scale (0.1) times its intensity
+  EXPECT_NEAR(json["sky"]["color"][0].getFloat(), 1, 1e-5f);
+  EXPECT_NEAR(json["sky"]["strength"].getFloat(), 0.62832f, 1e-4f);
 
   // cameras: 90 degrees across at an aspect of 2 are 2 atan(1/2) up; the first the start camera
   const JsonValue& shot = *nodeNamed(nodes, "Shot");

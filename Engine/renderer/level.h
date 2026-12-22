@@ -49,6 +49,12 @@ class SceneNode;
     mobility (Light::setMobility) says whether it is in them. All three are
     saved. A level without lightmaps draws as before.
 
+    The sky light (setSkyLight): the light from everywhere, in place of the
+    materials' ambient colours. The light baker takes it as the light of
+    the sky. Light probes (setLightProbes), baked with the lightmaps, light
+    the models that aren't lightmapped (what moves), in place of the sky
+    light and the static lights. Both are the scene's, and saved.
+
     Materials: the materials of a model file are shared by its copies;
     changes to them are saved as the model's materials. The level also has
     materials of its own (addMaterial), which a model's copy draws in place
@@ -199,6 +205,18 @@ public:
   //! the Model nodes of a model copy that may have a place in a lightmap: the copy's own nodes, depth first, without level nodes below
   std::vector<Model*> getLightmapModels(const SceneNode* copy) const;
 
+  // --- the sky light and light probes ---
+  //! the light from everywhere (Scene::setSkyLight): an sRGB colour times a strength; 0 (the default): none
+  void setSkyLight(const Color& color, float strength) {mScene.setSkyLight(color, strength);}
+  const Color& getSkyColor() const {return mScene.getSkyColor();}
+  float getSkyStrength() const {return mScene.getSkyStrength();}
+  //! the level's light probes: a file (an asset, LightProbeGrid), read now, in place of the ones before; empty: none
+  /*! False if it can't be read: a warning (getWarnings), and the level
+      draws without but keeps the name. */
+  bool setLightProbes(const std::string& file);
+  //! the light probes' file, as setLightProbes was given it
+  const std::string& getLightProbesFile() const {return mLightProbesFile;}
+
   // --- cameras ---
   //! the camera nodes, depth first
   std::vector<SceneNode*> getCameras() const;
@@ -277,6 +295,7 @@ private:
   std::vector<std::string> mWarnings;
   std::string mScript;
   std::string mTypesFile;
+  std::string mLightProbesFile;
   std::vector<std::string> mLightmapFiles;
   //! one per file; one that couldn't be read has no image, so its models keep their places and draw without
   std::vector<std::shared_ptr<MaterialTexture>> mLightmaps;

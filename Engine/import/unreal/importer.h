@@ -110,8 +110,10 @@ namespace Unreal{
     properties: "mobility" (static, stationary, movable), "castShadows",
     "intensity" (candelas, or lux), and a rect light's "sourceWidth" and
     "sourceHeight". The sky
-    light is a plain node with its "light" (sky), "intensity", "color" and
-    "mobility" (the engine has no light from the sky). Cine cameras and
+    light becomes the level's sky light (its colour, with pi times
+    options.lightScale times its intensity as the strength, as from a white
+    sky: what it captured isn't taken), and a plain node with its "light"
+    (sky), "intensity", "color" and "mobility". Cine cameras and
     cameras become the level's cameras with their vertical field of view,
     the first one the start camera. The outliner's folders (FolderPath) are
     plain nodes, an actor attached to another is below it, and markers

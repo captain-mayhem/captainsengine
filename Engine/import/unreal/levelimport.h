@@ -45,7 +45,7 @@ struct LevelReport{
 
 //! makes a CGE level (Level's JSON) of an Unreal level package; false (with error) if it has no level
 /*! The static mesh actors become copies of their models, foliage instances
-    one copy each, lights lights (and the sky light a plain node with its
+    one copy each, lights lights (the sky light the level's, and a plain node with its
     values), cine cameras and cameras the level's cameras (the first the
     start camera), the outliner's folders plain nodes; markers (PlayerStart,
     TargetPoint, Note) plain nodes. What else the level has is counted in

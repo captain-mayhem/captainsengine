@@ -44,6 +44,14 @@ namespace fs = std::filesystem;
 
 const double kPi = 3.14159265358979323846;
 
+double linearOf(double srgb){
+  return srgb <= 0.04045 ? srgb / 12.92 : std::pow((srgb + 0.055) / 1.055, 2.4);
+}
+
+double srgbOf(double linear){
+  return linear <= 0.0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1 / 2.4) - 0.055;
+}
+
 fs::path utf8Path(const std::string& s){
   return fs::path(std::u8string(s.begin(), s.end()));
 }
@@ -654,6 +662,8 @@ private:
   size_t addScene(const std::string& rel, const Section* over, const TextResource* overRes, const std::string& overFile,
                   size_t parent, std::map<std::string, size_t>* paths, std::vector<std::string>& stack);
   size_t addNode(const NodeView& node, size_t parent, const std::string& scene, const std::string& path);
+  //! a WorldEnvironment's light from everywhere as the level's "sky"; an empty object if it has none
+  JsonValue skyLight(const Ref& env, const std::string& name);
   JsonValue writeLevelNode(size_t index);
 
   const ImportOptions& options_;
@@ -683,6 +693,8 @@ private:
   std::vector<LevelNode> nodes_;
   std::vector<size_t> top_;
   std::map<std::string, int> leftOut_;
+  //! the level's sky light (its first WorldEnvironment's); null: no environment yet, an empty object: one without light
+  JsonValue sky_;
   std::string level_;
   std::set<std::string> levelModelFiles_;
 };
@@ -1339,6 +1351,10 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
         std::vector<double> a = colorOf(env.section->property("ambient_light_color"), {0, 0, 0, 1});
         properties.set("ambientColor", numberText(a[0]) + " " + numberText(a[1]) + " " + numberText(a[2]));
         properties.set("ambientEnergy", numberText(env.section->property("ambient_light_energy").getNumber(1)));
+        if (sky_.isNull())
+          sky_ = skyLight(env, name);
+        else
+          note(level_, "more than one WorldEnvironment: the sky light is the first one's, not " + name + "'s");
       }
     }
   }
@@ -1360,6 +1376,81 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
   else
     nodes_[parent].children.push_back(index);
   return index;
+}
+
+// the light from everywhere, as Godot's renderer takes it from an environment
+// (RenderSceneDataRD::update_ubo): the background's colour, or the ambient
+// colour mixed with the sky's by the sky's contribution. Of a sky, the light
+// a surface facing up takes, since what is below the horizon is mostly
+// hidden by the level itself
+JsonValue ProjectImport::skyLight(const Ref& env, const std::string& name){
+  const Section& s = *env.section;
+  // Environment.BGMode: 0 the clear colour, 1 a colour, 2 a sky; Environment.AmbientSource: 0 the background, 1 none, 2 the colour, 3 the sky
+  int background = s.property("background_mode").getInt(0);
+  int source = s.property("ambient_light_source").getInt(0);
+  double backgroundEnergy = s.property("background_energy_multiplier").getNumber(1);
+  double light[3] = {0, 0, 0};
+  if (source == 1)
+    return JsonValue::object();
+  if (source == 0 && (background == 0 || background == 1)){
+    std::vector<double> c = {0.3, 0.3, 0.3, 1};
+    if (background == 1)
+      c = colorOf(s.property("background_color"), {0, 0, 0, 1});
+    else{
+      // the project's clear colour
+      TextResource project;
+      std::string error;
+      if (project_.readProjectFile(project, error)){
+        for (const Section* section : project.sectionsTagged("rendering"))
+          c = colorOf(section->property("environment/defaults/default_clear_color"), c);
+      }
+    }
+    for (int i = 0; i < 3; ++i)
+      light[i] = linearOf(c[i]) * backgroundEnergy;
+  }
+  else{
+    std::vector<double> c = colorOf(s.property("ambient_light_color"), {0, 0, 0, 1});
+    double energy = s.property("ambient_light_energy").getNumber(1);
+    for (int i = 0; i < 3; ++i)
+      light[i] = linearOf(c[i]) * energy;
+    if (source == 3 || (source == 0 && background == 2)){
+      double share = s.property("ambient_light_sky_contribution").getNumber(1);
+      double fromSky[3] = {0, 0, 0};
+      Ref sky = resolve(s.property("sky"), env.res, env.file);
+      Ref material = sky.section ? resolve(sky.section->property("sky_material"), sky.res, sky.file) : Ref();
+      if (material.section && material.type() == "ProceduralSkyMaterial"){
+        const Section& m = *material.section;
+        std::vector<double> top = colorOf(m.property("sky_top_color"), {0.385, 0.454, 0.55, 1});
+        std::vector<double> horizon = colorOf(m.property("sky_horizon_color"), {0.6463, 0.6558, 0.6708, 1});
+        double curve = (std::max)(m.property("sky_curve").getNumber(0.15), 1e-4);
+        double brightness = m.property("sky_energy_multiplier").getNumber(1) * m.property("energy_multiplier").getNumber(1);
+        // the sky's colour by the height over the horizon (its shader), weighted by the cosine to straight up
+        const int steps = 256;
+        double toTop = 0;
+        for (int i = 0; i < steps; ++i){
+          double sine = std::sqrt((i + 0.5) / steps);
+          double c = 1 - std::acos(sine) / (kPi / 2);
+          toTop += (1 - std::pow(1 - c, 1 / curve)) / steps;
+        }
+        for (int i = 0; i < 3; ++i)
+          fromSky[i] = (linearOf(horizon[i]) * (1 - toTop) + linearOf(top[i]) * toTop) * brightness * backgroundEnergy;
+      }
+      else
+        note(level_, "the sky of " + name + " isn't a ProceduralSkyMaterial: its light is left out of the sky light");
+      for (int i = 0; i < 3; ++i)
+        light[i] = light[i] * (1 - share) + fromSky[i] * share;
+    }
+  }
+  double brightest = (std::max)(light[0], (std::max)(light[1], light[2]));
+  JsonValue json = JsonValue::object();
+  if (brightest <= 0)
+    return json;
+  JsonValue color = JsonValue::array();
+  for (double v : light)
+    color.append(tidy(srgbOf(v / brightest)));
+  json.set("color", color);
+  json.set("strength", tidy(brightest));
+  return json;
 }
 
 size_t ProjectImport::addScene(const std::string& rel, const Section* over, const TextResource* overRes, const std::string& overFile,
@@ -1494,6 +1585,7 @@ void ProjectImport::importLevel(const std::string& rel){
   nodes_.clear();
   top_.clear();
   leftOut_.clear();
+  sky_ = JsonValue();
   level_ = resOf(rel);
   std::vector<std::string> stack;
   addScene(rel, nullptr, nullptr, std::string(), SIZE_MAX, nullptr, stack);
@@ -1524,6 +1616,8 @@ void ProjectImport::importLevel(const std::string& rel){
   level.set("version", CGE::Level::FILE_VERSION);
   level.set("materials", JsonValue::array());
   level.set("models", JsonValue::array());
+  if (sky_.has("strength"))
+    level.set("sky", sky_);
   JsonValue& list = level.set("nodes", JsonValue::array());
   for (size_t n : top_)
     list.append(writeLevelNode(n));

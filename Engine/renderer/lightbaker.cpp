@@ -30,6 +30,8 @@ namespace{
 
 const float kPi = 3.14159265358979f;
 const float kFar = 1e30f;
+//! a probe that sees more than this share of backs is inside geometry
+const float kInsideShare = 0.25f;
 
 float srgbToLinear(float c){
   if (c <= 0.04045f)
@@ -376,6 +378,89 @@ bool packShelves(std::vector<Rect>& rects, int size, int padding, int& atlases){
     shelf = (std::max)(shelf, extent);
   }
   atlases = atlas+1;
+  return true;
+}
+
+//! a grid of probes about spacing apart (at most max of them) in the middle of the cells the triangles' extents are divided into
+LightProbeGrid placeProbes(const std::vector<Vec3f>& corners, float spacing, int max){
+  if (corners.empty())
+    return LightProbeGrid();
+  Vec3f lo = corners[0], hi = corners[0];
+  for (const Vec3f& corner : corners){
+    for (int a = 0; a < 3; ++a){
+      lo[a] = (std::min)(lo[a], corner[a]);
+      hi[a] = (std::max)(hi[a], corner[a]);
+    }
+  }
+  max = (std::max)(max, 2);
+  //a flat floor alone still has probes above it (and below)
+  bool flat[3];
+  for (int a = 0; a < 3; ++a)
+    flat[a] = hi[a]-lo[a] < spacing/2;
+  int count[3];
+  Vec3f origin, distance;
+  while (true){
+    double total = 1;
+    for (int a = 0; a < 3; ++a){
+      float size = flat[a] ? 2*spacing : hi[a]-lo[a];
+      double cells = (std::max)(1.0, std::ceil(size/spacing-1e-3));
+      total *= cells;
+      if (total > max)
+        break;
+      count[a] = (int)cells;
+      distance[a] = size/count[a];
+      origin[a] = (lo[a]+hi[a]-size+distance[a])/2;
+    }
+    if (total <= max)
+      break;
+    spacing *= 1.05f;
+  }
+  return LightProbeGrid(origin, distance, count[0], count[1], count[2]);
+}
+
+//! the probes inside geometry take the mean light of the probes next to them, from the outside in; false if all are inside
+bool fillProbes(LightProbeGrid& probes, std::vector<uint8_t> inside, int& count){
+  count = 0;
+  for (uint8_t in : inside)
+    count += in;
+  if (count == probes.getNumProbes())
+    return false;
+  for (int i = 0; i < probes.getNumProbes(); ++i){
+    if (inside[i]){
+      for (float& reach : probes.getProbe(i).reach)
+        reach = 0;
+    }
+  }
+  int left = count;
+  while (left > 0){
+    std::vector<uint8_t> next = inside;
+    for (int i = 0; i < probes.getNumProbes(); ++i){
+      if (!inside[i])
+        continue;
+      int x[3] = {i%probes.getCount(0), i/probes.getCount(0)%probes.getCount(1), i/probes.getCount(0)/probes.getCount(1)};
+      SphericalLight sum;
+      int found = 0;
+      for (int k = 0; k < 6; ++k){
+        int n[3] = {x[0], x[1], x[2]};
+        n[k/2] += k%2 ? -1 : 1;
+        if (n[k/2] < 0 || n[k/2] >= probes.getCount(k/2))
+          continue;
+        int other = probes.getIndex(n[0], n[1], n[2]);
+        if (!inside[other]){
+          sum.add(probes.getProbe(other).light);
+          ++found;
+        }
+      }
+      if (found > 0){
+        SphericalLight light;
+        light.add(sum, 1.0f/found);
+        probes.getProbe(i).light = light;
+        next[i] = 0;
+        --left;
+      }
+    }
+    inside.swap(next);
+  }
   return true;
 }
 
@@ -786,79 +871,83 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   int samples = (std::max)(settings.shadowSamples, 1);
   float sceneEps = 1e-5f*(1+sceneSize);
 
-  //the lights' direct light at position, with the shading normal; the shadow rays leave from front, or for
-  //a double-sided surface lit from behind from back; count: the rays to each light with a source of a size
+  //a light's direct light at position, with the shading normal; the shadow rays leave from front, or for
+  //a double-sided surface lit from behind from back; count: the rays to a light with a source of a size
+  auto lightFrom = [&](const BakeLight& bake, const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng){
+    const Vec3f none(0, 0, 0);
+    Vec3f toLight;
+    float distance = kFar;
+    float att = 1;
+    if (bake.directional)
+      toLight = bake.position;
+    else{
+      Vec3f delta = bake.position-position;
+      distance = delta.length();
+      if (distance <= 0)
+        return none;
+      toLight = delta/distance;
+      float cosine = (std::max)(-1.0f, (std::min)(1.0f, (toLight*-1.0f).dot(bake.spot)));
+      if (std::acos(cosine) > bake.cutoff)
+        return none;
+      att = bake.light->falloff(distance);
+    }
+    float cosine = normal.dot(toLight);
+    //a double-sided surface is lit on the side that faces the light (the rays leave from there)
+    Vec3f from = front;
+    if (cosine < 0 && back){
+      cosine = -cosine;
+      from = *back;
+    }
+    if (cosine <= 0 || att <= 0)
+      return none;
+    //the share of the light's source that is seen
+    int rays = bake.source > 0 ? count : 1;
+    int seen = 0;
+    Vec3f lt, lb;
+    frame(toLight, lt, lb);
+    for (int s = 0; s < rays; ++s){
+      Vec3f dir;
+      float reach;
+      if (bake.directional){
+        dir = toLight;
+        if (bake.source > 0){
+          //uniformly in the cone of the sun's disc
+          float cosMax = std::cos(bake.source);
+          float z = 1-rng.next()*(1-cosMax);
+          float r = std::sqrt((std::max)(0.0f, 1-z*z));
+          float phi = 2*kPi*rng.next();
+          dir = toLight*z+lt*(r*std::cos(phi))+lb*(r*std::sin(phi));
+        }
+        reach = kFar;
+      }
+      else{
+        Vec3f target = bake.position;
+        if (bake.source > 0){
+          //uniformly on the disc of the bulb that faces the texel
+          float r = bake.source*std::sqrt(rng.next());
+          float phi = 2*kPi*rng.next();
+          target = target+lt*(r*std::cos(phi))+lb*(r*std::sin(phi));
+        }
+        Vec3f delta = target-from;
+        reach = delta.length();
+        if (reach <= 0){
+          ++seen;
+          continue;
+        }
+        dir = delta/reach;
+        reach *= 1-1e-4f;
+      }
+      if (!bvh.occluded(from, dir, reach, filter))
+        ++seen;
+    }
+    float visibility = (float)seen/rays;
+    return bake.color*(cosine*att*visibility);
+  };
+  //all lights' direct light there
   auto directLight = [&](const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng){
     Vec3f light(0, 0, 0);
-    for (const BakeLight& bake : bakeLights){
-      Vec3f toLight;
-      float distance = kFar;
-      float att = 1;
-      if (bake.directional)
-        toLight = bake.position;
-      else{
-        Vec3f delta = bake.position-position;
-        distance = delta.length();
-        if (distance <= 0)
-          continue;
-        toLight = delta/distance;
-        float cosine = (std::max)(-1.0f, (std::min)(1.0f, (toLight*-1.0f).dot(bake.spot)));
-        if (std::acos(cosine) > bake.cutoff)
-          continue;
-        att = bake.light->falloff(distance);
-      }
-      float cosine = normal.dot(toLight);
-      //a double-sided surface is lit on the side that faces the light (the rays leave from there)
-      Vec3f from = front;
-      if (cosine < 0 && back){
-        cosine = -cosine;
-        from = *back;
-      }
-      if (cosine <= 0 || att <= 0)
-        continue;
-      //the share of the light's source that is seen
-      int rays = bake.source > 0 ? count : 1;
-      int seen = 0;
-      Vec3f lt, lb;
-      frame(toLight, lt, lb);
-      for (int s = 0; s < rays; ++s){
-        Vec3f dir;
-        float reach;
-        if (bake.directional){
-          dir = toLight;
-          if (bake.source > 0){
-            //uniformly in the cone of the sun's disc
-            float cosMax = std::cos(bake.source);
-            float z = 1-rng.next()*(1-cosMax);
-            float r = std::sqrt((std::max)(0.0f, 1-z*z));
-            float phi = 2*kPi*rng.next();
-            dir = toLight*z+lt*(r*std::cos(phi))+lb*(r*std::sin(phi));
-          }
-          reach = kFar;
-        }
-        else{
-          Vec3f target = bake.position;
-          if (bake.source > 0){
-            //uniformly on the disc of the bulb that faces the texel
-            float r = bake.source*std::sqrt(rng.next());
-            float phi = 2*kPi*rng.next();
-            target = target+lt*(r*std::cos(phi))+lb*(r*std::sin(phi));
-          }
-          Vec3f delta = target-from;
-          reach = delta.length();
-          if (reach <= 0){
-            ++seen;
-            continue;
-          }
-          dir = delta/reach;
-          reach *= 1-1e-4f;
-        }
-        if (!bvh.occluded(from, dir, reach, filter))
-          ++seen;
-      }
-      float visibility = (float)seen/rays;
-      light = light+bake.color*(cosine*att*visibility);
-    }
+    for (const BakeLight& bake : bakeLights)
+      light = light+lightFrom(bake, position, normal, front, back, count, rng);
     return light;
   };
 
@@ -970,7 +1059,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     return mean;
   };
 
-  //row by row, in threads: f(atlas, x, y, index) for each texel a triangle covers; false if cancelled
+  //runRows: row by row, f(atlas, x, y, index) for each texel a triangle covers
   std::vector<int> rowAtlas, rowY;
   for (int a = 0; a < atlases; ++a){
     for (int y = 0; y < result.heights[a]; ++y){
@@ -984,10 +1073,42 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
 #endif
   threads = (std::max)(threads, 1);
   int totalRows = (int)rowAtlas.size();
-  auto runRows = [&](const std::string& what, float from, float to, const std::function<void(int, int, int, size_t)>& f){
-    std::atomic<int> nextRow(0), doneRows(0);
+  //f(i) for i from 0 to count-1, in threads; false if cancelled
+  auto runAll = [&](const std::string& what, float from, float to, int count, const std::function<void(int)>& f){
+    std::atomic<int> next(0), done(0);
     std::atomic<bool> cancelled(false);
-    auto bakeRow = [&](int row){
+    if (threads == 1){
+      for (int i = 0; i < count && !cancelled; ++i){
+        f(i);
+        if ((i & 15) == 15 && !report(from+(to-from)*(i+1)/(float)count, what))
+          cancelled = true;
+      }
+    }
+    else{
+      auto work = [&](){
+        while (!cancelled){
+          int i = next++;
+          if (i >= count)
+            break;
+          f(i);
+          ++done;
+        }
+      };
+      std::vector<std::thread> pool;
+      for (int i = 0; i < threads; ++i)
+        pool.emplace_back(work);
+      while (done < count && !cancelled){
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (!report(from+(to-from)*done/(float)count, what))
+          cancelled = true;
+      }
+      for (std::thread& thread : pool)
+        thread.join();
+    }
+    return !cancelled;
+  };
+  auto runRows = [&](const std::string& what, float from, float to, const std::function<void(int, int, int, size_t)>& f){
+    return runAll(what, from, to, totalRows, [&](int row){
       int a = rowAtlas[row];
       int y = rowY[row];
       int width = result.widths[a];
@@ -996,36 +1117,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
         if (texels[a][index].instance >= 0)
           f(a, x, y, index);
       }
-    };
-    if (threads == 1){
-      for (int row = 0; row < totalRows && !cancelled; ++row){
-        bakeRow(row);
-        if ((row & 15) == 15 && !report(from+(to-from)*(row+1)/(float)totalRows, what))
-          cancelled = true;
-      }
-    }
-    else{
-      auto work = [&](){
-        while (!cancelled){
-          int row = nextRow++;
-          if (row >= totalRows)
-            break;
-          bakeRow(row);
-          ++doneRows;
-        }
-      };
-      std::vector<std::thread> pool;
-      for (int i = 0; i < threads; ++i)
-        pool.emplace_back(work);
-      while (doneRows < totalRows && !cancelled){
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        if (!report(from+(to-from)*doneRows/(float)totalRows, what))
-          cancelled = true;
-      }
-      for (std::thread& thread : pool)
-        thread.join();
-    }
-    return !cancelled;
+    });
   };
 
   //each texel's random numbers: the same with any threads; another stream for each bounce
@@ -1035,11 +1127,59 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     return pass == 0 ? seed : hashInt(seed+(uint32_t)pass*0x85ebca6bu);
   };
 
-  //the direct light
   int bounces = (std::max)(settings.bounces, 0);
+  //a light probe's light and how far it sees; false if it is inside geometry
+  int probeSamples = (std::max)(settings.probeSamples, 16);
+  auto bakeProbe = [&](int index, const std::vector<std::vector<Vec3f>>& before){
+    LightProbeGrid::Probe& probe = result.probes.getProbe(index);
+    probe.light = SphericalLight();
+    Vec3f position = result.probes.getPosition(index);
+    Rng rng(hashInt(baseSeed ^ hashInt((uint32_t)index+0x51ed270bu)));
+    for (int i = 0; i < 6; ++i){
+      Vec3f dir(0, 0, 0);
+      dir[i/2] = i%2 ? -1.0f : 1.0f;
+      float reach = 2*result.probes.getSpacing()[i/2];
+      TriangleBvh::Hit hit;
+      probe.reach[i] = bvh.intersect(position, dir, reach, hit, filter) ? hit.t : reach;
+    }
+    //evenly over the sphere (a spiral), turned at random
+    const float kGolden = 2.39996322972865f;
+    float turn = 2*kPi*rng.next();
+    int backs = 0;
+    for (int s = 0; s < probeSamples; ++s){
+      float z = 1-(2*s+1)/(float)probeSamples;
+      float r = std::sqrt((std::max)(0.0f, 1-z*z));
+      float phi = turn+s*kGolden;
+      Vec3f dir(r*std::cos(phi), z, r*std::sin(phi));
+      TriangleBvh::Hit hit;
+      if (bvh.intersect(position, dir, kFar, hit, filter) && !hit.front && !infos[hit.triangle].doubleSided){
+        ++backs;
+        continue;
+      }
+      //each ray stands for 4 pi/probeSamples of the sphere
+      if (bounces > 0)
+        probe.light.addLight(dir, incoming(position, dir, rng, before)*(4.0f/probeSamples));
+    }
+    if (backs > kInsideShare*probeSamples)
+      return false;
+    for (const BakeLight& bake : bakeLights){
+      //what a surface facing the light takes
+      Vec3f toLight = bake.directional ? bake.position : bake.position-position;
+      if (toLight.length() <= 0)
+        continue;
+      toLight.normalize();
+      probe.light.addLight(toLight, lightFrom(bake, position, toLight, position, nullptr, samples, rng));
+    }
+    return true;
+  };
+
+  //the direct light
   if (bounces == 0 && emissive)
     result.warnings.push_back("emissive surfaces light nothing without bounces");
-  const float kBakeShare = 0.9f;
+  if (bounces == 0 && (settings.sky.x > 0 || settings.sky.y > 0 || settings.sky.z > 0))
+    result.warnings.push_back("the sky lights nothing without bounces");
+  const float kProbeShare = 0.05f;
+  const float kBakeShare = 0.9f-kProbeShare;
   float share = kBakeShare/(1+bounces);
   result.light.resize(atlases);
   std::vector<std::vector<uint8_t>> validity(atlases);
@@ -1069,6 +1209,20 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   std::vector<std::vector<Vec3f>> before = result.light;
   for (int a = 0; a < atlases; ++a)
     dilate(before[a], validity[a], result.widths[a], result.heights[a], padding+2);
+  //the light probes: with the light of the bounce before the last, so that they have as many bounces as the lightmaps
+  if (settings.probeSpacing > 0)
+    result.probes = placeProbes(corners, settings.probeSpacing, settings.maxProbes);
+  std::vector<uint8_t> probeInside(result.probes.getNumProbes(), 0);
+  auto bakeProbes = [&](){
+    if (result.probes.isEmpty())
+      return true;
+    float from = 0.05f+kBakeShare;
+    return runAll("Baking light probes", from, from+kProbeShare, result.probes.getNumProbes(), [&](int i){
+      probeInside[i] = bakeProbe(i, before) ? 0 : 1;
+    });
+  };
+  if (bounces == 0 && !bakeProbes())
+    return fail("cancelled");
   std::vector<std::vector<Vec3f>> bounced(atlases);
   std::vector<std::vector<float>> variance(atlases);
   for (int bounce = 1; bounce <= bounces; ++bounce){
@@ -1082,7 +1236,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       if (validity[a][index])
         bounced[a][index] = gather(texels[a][index], seedOf(a, x, y, bounce), before, variance[a][index]);
     });
-    if (!baked)
+    if (!baked || (bounce == bounces && !bakeProbes()))
       return fail("cancelled");
     for (int a = 0; a < atlases; ++a){
       int width = result.widths[a];
@@ -1093,6 +1247,10 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
         before[a][i] = result.light[a][i]+bounced[a][i];
       dilate(before[a], validity[a], width, height, padding+2);
     }
+  }
+  if (!result.probes.isEmpty() && !fillProbes(result.probes, probeInside, result.insideProbes)){
+    result.warnings.push_back("no light probes: all of them are inside geometry");
+    result.probes = LightProbeGrid();
   }
   if (!report(0.95f, "Writing the atlases"))
     return fail("cancelled");
@@ -1277,9 +1435,12 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
     instance.receives = instance.mesh->hasLightmapCoords();
     instances.push_back(instance);
   }
+  LightBakeSettings bakeSettings = settings;
+  if (settings.levelSky)
+    bakeSettings.sky = level.getScene().getSkyLight();
   LightBakeResult result;
   std::string bakeError;
-  if (!bakeLightmaps(instances, lights, settings, result, progress, &bakeError))
+  if (!bakeLightmaps(instances, lights, bakeSettings, result, progress, &bakeError))
     return fail(bakeError);
   for (const std::string& warning : result.warnings)
     report.warnings.push_back(warning);
@@ -1294,6 +1455,15 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
       return fail("cannot write "+path);
     report.files.push_back(path);
   }
+  if (!result.probes.isEmpty()){
+    report.probesFile = prefix+"_probes.bin";
+    if (!result.probes.save(report.probesFile))
+      return fail("cannot write "+report.probesFile);
+    report.probes = result.probes.getNumProbes();
+    report.insideProbes = result.insideProbes;
+  }
+  if (!level.setLightProbes(report.probesFile))
+    report.warnings.push_back("the light probes written can't be read again");
   level.clearLightmaps();
   if (!level.setLightmaps(report.files))
     report.warnings.push_back("a lightmap written can't be read again");

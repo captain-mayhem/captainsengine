@@ -25,6 +25,7 @@
 #include <renderer/forms.h>
 #include <renderer/light.h>
 #include <renderer/lightmap.h>
+#include <renderer/lightprobes.h>
 #include <renderer/material.h>
 #include <renderer/renderdevice.h>
 #include <renderer/scene.h>
@@ -891,6 +892,104 @@ TEST_F(Drawing, LightmappedSurfacesTakeOnlyTheHighlightsOfStaticLights){
     else
       EXPECT_TRUE(isNear(pixels[0], 255, 255, 252, 3));
   }
+}
+
+TEST_F(Drawing, TheLightFromEverywhereLightsSurfacesByTheirWorldNormal){
+  //the white rough quad under a surrounding of linear (0.5, 0.25, 0) as in
+  //LightmapsLightSurfacesInPlaceOfTheAmbientLight: the same colours. Then
+  //light from the world's +x only (17/16 of it facing it, 1/16 behind),
+  //with the quad and the camera turned so that the quad faces +x or -x in
+  //the world and looks the same on the screen: red 0.5*17/16 = 0.53 and
+  //0.03, by hand 194 and 50 (Phong 191 and 53)
+  for (Material::Shading shading : {Material::Shading::MetallicRoughness, Material::Shading::Phong}){
+    bool phong = shading == Material::Shading::Phong;
+    SCOPED_TRACE(phong ? "Phong" : "metallic-roughness");
+    std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+    ASSERT_NE(model, nullptr);
+    model->getMeshes()[0]->getMaterials()[1]->setShading(shading);
+    auto draw = [&](const SphericalLight& light, float turn){
+      auto rt = target(2, 1);
+      begin(rt.get());
+      viewFromAfar(*ctx_, *device_, 2, 1);
+      Matrix world(Matrix::Rotation, Vec3f(0, 1, 0), turn);
+      ctx_->setView(ctx_->getView()*world.inverse());
+      ctx_->setAmbientLight(light);
+      ctx_->model().push();
+      ctx_->model().multiply(world);
+      model->render(*ctx_);
+      ctx_->model().pop();
+      ctx_->clearAmbientLight();
+      EXPECT_FALSE(ctx_->hasAmbientLight());
+      end();
+      return read(rt.get())[0];
+    };
+    SphericalLight even(Vec3f(0.5f, 0.25f, 0));
+    EXPECT_TRUE(phong ? isNear(draw(even, 0), 186, 136, 0, 3) : isNear(draw(even, 0), 189, 138, 0, 3));
+    SphericalLight side;
+    side.addLight(Vec3f(1, 0, 0), Vec3f(0.5f, 0, 0));
+    const float quarter = 1.57079632679f;
+    EXPECT_TRUE(isNear(draw(side, quarter), phong ? 191 : 194, 0, 0, 3));
+    EXPECT_TRUE(isNear(draw(side, -quarter), phong ? 53 : 50, 0, 0, 3));
+  }
+}
+
+TEST_F(Drawing, LightProbesLightModelsWhereTheyAre){
+  //a grid of two probes, red at x = 0 and green at x = 10: the quad placed
+  //at 0, 5 and 10 in the world takes the light there, in place of the sky
+  //light (blue); a static light adds only its highlight (0.01), a movable
+  //one its diffuse light too. A lightmapped model keeps its lightmap
+  std::shared_ptr<LightProbeGrid> probes = std::make_shared<LightProbeGrid>(Vec3f(0, 0, 0), Vec3f(10, 1, 1), 2, 1, 1);
+  probes->getProbe(0).light = SphericalLight(Vec3f(0.5f, 0, 0));
+  probes->getProbe(1).light = SphericalLight(Vec3f(0, 0.5f, 0));
+  std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+  ASSERT_NE(model, nullptr);
+  Model* quad = dynamic_cast<Model*>(model->findNode("lightmapped"));
+  ASSERT_NE(quad, nullptr);
+  Vec3f middle = quad->getMesh()->getExtents().getCenter();
+  auto draw = [&](float x, bool withProbes, Light* light){
+    Scene scene;
+    SceneNode* copy = model->getRoot()->clone();
+    copy->setTrafo(Matrix(Matrix::Translation, Vec3f(x-middle.x, 0, 0)));
+    scene.addNode(copy);
+    if (light)
+      scene.addLight(new Light(*light));
+    scene.setSkyLight(Color(0, 0, 1, 1), 0.5f);
+    if (withProbes)
+      scene.setLightProbes(probes);
+    ForwardRenderer forward;
+    forward.setScene(scene);
+    auto rt = target(2, 1);
+    begin(rt.get());
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    ctx_->setView(ctx_->getView()*Matrix(Matrix::Translation, Vec3f(middle.x-x, 0, 0)));
+    forward.render(*ctx_, Mesh::DRAW_ALL);
+    EXPECT_FALSE(ctx_->hasAmbientLight());
+    EXPECT_EQ(ctx_->getLightProbes(), nullptr);
+    end();
+    return read(rt.get())[0];
+  };
+  EXPECT_TRUE(isNear(draw(0, false, nullptr), 0, 0, 189, 3));
+  EXPECT_TRUE(isNear(draw(0, true, nullptr), 189, 0, 0, 3));
+  EXPECT_TRUE(isNear(draw(10, true, nullptr), 0, 189, 0, 3));
+  //half of each, 0.25
+  EXPECT_TRUE(isNear(draw(5, true, nullptr), 138, 138, 0, 3));
+  Light sun(Light::Directional, Vec3f(0, 0, 1));
+  sun.setMobility(Light::Static);
+  EXPECT_TRUE(isNear(draw(0, true, &sun), 190, 25, 25, 3));
+  //without probes, the static light lights as others do
+  EXPECT_TRUE(isNear(draw(0, false, &sun), 252, 252, 255, 3));
+  sun.setMobility(Light::Movable);
+  EXPECT_TRUE(isNear(draw(0, true, &sun), 255, 252, 252, 3));
+  std::vector<Vec3f> light = {Vec3f(0.5f, 0.25f, 0), Vec3f(0.5f, 0.25f, 0)};
+  quad->setLightmap(std::make_shared<MaterialTexture>(encodeRgbmImage(light, 2, 1), "lightmap"));
+  auto rt = target(2, 1);
+  begin(rt.get());
+  viewFromAfar(*ctx_, *device_, 2, 1);
+  ctx_->setLightProbes(probes.get());
+  model->render(*ctx_);
+  ctx_->setLightProbes(nullptr);
+  end();
+  EXPECT_TRUE(isNear(read(rt.get())[0], 189, 138, 0, 3));
 }
 
 TEST_F(Drawing, NormalMapsTurnTheNormalsAlongTheTexture){

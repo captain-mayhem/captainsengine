@@ -46,6 +46,8 @@ const int SLOT_LIGHTS = 3;
 const int SLOT_SKIN = 4;
 //! uniform buffer slot of the CGE_Shadows block (ShadowUniforms) of lit shaders
 const int SLOT_SHADOWS = 5;
+//! uniform buffer slot of the CGE_Ambient block (AmbientUniforms) of lit shaders
+const int SLOT_AMBIENT = 6;
 //! the lights a lit draw takes into account
 const int MAX_LIGHTS = 8;
 //! the shadow views (ShadowView) a lit draw takes: six for each of its lights
@@ -148,6 +150,16 @@ struct ShadowUniforms{
 };
 static_assert(sizeof(ShadowUniforms) == 16+3*16*MAX_LIGHTS+64+(64+32)*MAX_SHADOW_VIEWS, "ShadowUniforms must match CGE_Shadows");
 
+//! the CGE_Ambient block (std140) of lit shaders (lighting.glsl): the light from everywhere (DrawContext::setAmbientLight, setLightProbes)
+struct AmbientUniforms{
+  //! x: 1 if there is one (else it is the material's ambient colour times the lights' colours),
+  //! y: 1 if it has the static lights' diffuse light (from light probes), so that surfaces take only their specular light
+  int32_t flags[4] = {0, 0, 0, 0};
+  //! SphericalLight's coefficients (renderer/lightprobes.h), linear, for normals in world space
+  float light[9][4] = {};
+};
+static_assert(sizeof(AmbientUniforms) == 160, "AmbientUniforms must match CGE_Ambient");
+
 //! the CGE_Skin block (std140) of skinned shaders (skinning.glsl): the joint matrices
 /*! Each takes a vertex of the bind pose into the mesh node's space
     (Skin::computeJointMatrices); the block always has all MAX_JOINTS. */
@@ -231,7 +243,7 @@ public:
   static bool loadSource(const std::string& path, std::string& source);
   //! a shader description from a vertex and a fragment shader file
   /*! The description binds the engine's blocks and sampler (CGE_Frame,
-      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, CGE_Shadows,
+      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, CGE_Shadows, CGE_Ambient,
       cge_texture, cge_shadowMap and the samplers of pbr.glsl); add more bindings
       before creating the shader. */
   /*! defines: names #defined at the start of both sources, for variants of

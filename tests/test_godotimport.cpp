@@ -235,7 +235,9 @@ fs::path makeProject(const std::string& name){
     "height = 1.5\n"
     "\n"
     "[sub_resource type=\"Environment\" id=\"Env\"]\n"
+    "ambient_light_source = 2\n"
     "ambient_light_color = Color(0.1, 0.2, 0.3, 1)\n"
+    "ambient_light_energy = 2.0\n"
     "\n"
     "[node name=\"Main\" type=\"Node3D\"]\n"
     "\n"
@@ -530,6 +532,11 @@ TEST(GodotImport, ImportsModelsAndLevels){
   EXPECT_EQ("empty", (*env)["type"].getString());
   EXPECT_EQ("WorldEnvironment", (*env)["properties"]["godotClass"].getString());
   EXPECT_EQ("0.1 0.2 0.3", (*env)["properties"]["ambientColor"].getString());
+  // the level's sky light: the brightest channel (0.3 is 0.07324 linear) at full, the energy in the strength
+  const JsonValue& sky = level["sky"];
+  EXPECT_NEAR(1, sky["color"][2].getFloat(), 1e-4f);
+  EXPECT_NEAR(0.1465f, sky["strength"].getFloat(), 1e-3f);
+  EXPECT_NEAR(0.03310f, std::pow((sky["color"][1].getFloat()+0.055f)/1.055f, 2.4f)*sky["strength"].getFloat()/2, 1e-4f);
 
   // the walker, taken in under the instancing node's name and place, with the node added below its head
   const JsonValue* hero = findNode(nodes, "Hero");

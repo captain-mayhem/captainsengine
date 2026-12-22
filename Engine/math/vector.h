@@ -250,6 +250,7 @@ public:
   }
 
   T& operator[](int i){return data[i];}
+  const T& operator[](int i) const {return data[i];}
 
   //! performing the cross product.
   Vec3 cross(const Vec3& v) const;

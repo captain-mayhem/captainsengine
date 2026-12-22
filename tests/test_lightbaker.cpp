@@ -22,6 +22,7 @@
 #include <renderer/light.h>
 #include <renderer/lightbaker.h>
 #include <renderer/lightmap.h>
+#include <renderer/lightprobes.h>
 #include <renderer/material.h>
 #include <renderer/objecttypes.h>
 
@@ -677,6 +678,7 @@ TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
   SceneNode* lampNode = level.addLight(Light::Point);
   lampNode->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 0.5f, 0)));
   level.updateLights();
+  level.setSkyLight(Color(0, 0, 1, 1), 0.25f);
   ASSERT_GT(sun->getPosition().y, 0.99f);
 
   LightBakeSettings settings;
@@ -712,6 +714,17 @@ TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
   }
   EXPECT_GT(lit, 100);
 
+  //the light probes: the sun from above, and the level's sky light
+  EXPECT_EQ(report.probesFile, prefix+"_probes.bin");
+  //levels keep paths with slashes, also on Windows
+  std::string probesFile = std::filesystem::path(report.probesFile).generic_string();
+  EXPECT_EQ(level.getLightProbesFile(), probesFile);
+  ASSERT_NE(level.getScene().getLightProbes(), nullptr);
+  EXPECT_EQ(report.probes, level.getScene().getLightProbes()->getNumProbes());
+  SphericalLight above = level.getScene().getLightProbes()->sample(Vec3f(0, 0.5f, 0));
+  EXPECT_NEAR(above.evaluate(Vec3f(0, 1, 0)).x, 17.0f/16, 0.35f);
+  EXPECT_GT(above.evaluate(Vec3f(0, 1, 0)).z, above.evaluate(Vec3f(0, 1, 0)).x+0.2f);
+
   //the level keeps it all through its file, and a second bake keeps the coordinates
   std::string path = tempFile("cge_bake_level.json");
   ASSERT_TRUE(level.save(path, &error)) << error;
@@ -720,8 +733,16 @@ TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
   EXPECT_EQ(loaded.getLightmapIndex(loaded.getLightmapModels(loaded.findNode("still"))[0]), 0);
   EXPECT_FALSE(loaded.findNode("moving")->isStatic());
   EXPECT_TRUE(loaded.findNode("still")->isStatic());
+  EXPECT_EQ(loaded.getLightProbesFile(), probesFile);
+  EXPECT_NE(loaded.getScene().getLightProbes(), nullptr);
+  EXPECT_EQ(loaded.getSkyStrength(), 0.25f);
   ASSERT_TRUE(bakeLevel(loaded, prefix, settings, report, LightBakeProgress(), &error)) << error;
   EXPECT_TRUE(report.rewritten.empty());
+  //without probes, the level has none any more
+  settings.probeSpacing = 0;
+  ASSERT_TRUE(bakeLevel(loaded, prefix, settings, report, LightBakeProgress(), &error)) << error;
+  EXPECT_TRUE(loaded.getLightProbesFile().empty());
+  EXPECT_EQ(loaded.getScene().getLightProbes(), nullptr);
 }
 
 TEST(LightBaker, RewrittenModelFilesGoOnNamingTheirTextures){
@@ -1003,6 +1024,101 @@ TEST(LightBaker, TheSkyLightsWhatSeesIt){
   forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
     EXPECT_EQ(baked.x, 0.0f) << x << " " << y;
   });
+  EXPECT_EQ(result.warnings.size(), 1u);
+}
+
+TEST(LightBaker, ProbesInAClosedRoomTakeTheLightTheWallsTake){
+  //as in BouncesInAClosedRoomAddUpAsWorkedOutByHand: walls that give off
+  //0.4 and reflect half take 0.4 (1+1/2+1/4) after 3 bounces, and so does a
+  //probe, from every side. The room is 4 by 3 by 2: 24 probes 1 apart
+  std::vector<std::unique_ptr<Mesh>> walls = room(Vec3f(0, 0, 0), Vec3f(4, 3, 2));
+  Material material("walls");
+  float grey = 0.735357f;  //0.5 linear
+  material.setDiffuse(Color(grey, grey, grey, 1));
+  material.setEmissive(Color(1, 1, 1, 1));
+  material.setEmissiveStrength(0.4f);
+  LightBakeSettings settings;
+  settings.texelsPerUnit = 4;
+  settings.denoise = 0;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps(roomInstances(walls, &material), {}, settings, result));
+  ASSERT_EQ(result.probes.getNumProbes(), 24);
+  EXPECT_EQ(result.probes.getCount(0), 4);
+  EXPECT_EQ(result.probes.getCount(1), 3);
+  EXPECT_EQ(result.probes.getCount(2), 2);
+  EXPECT_NEAR(result.probes.getOrigin().x, 0.5f, 1e-5f);
+  EXPECT_EQ(result.insideProbes, 0);
+  for (int i = 0; i < 24; ++i){
+    for (Vec3f normal : {Vec3f(0, 1, 0), Vec3f(0, -1, 0), Vec3f(0.6f, 0, 0.8f)})
+      EXPECT_NEAR(result.probes.getProbe(i).light.evaluate(normal).x, 0.7f, 0.005f) << i;
+  }
+  //how far a corner's probe sees: to the walls half a unit away, or at most past the next probe
+  const float* reach = result.probes.getProbe(0).reach;
+  EXPECT_NEAR(reach[0], 2, 1e-4f);
+  EXPECT_NEAR(reach[1], 0.5f, 1e-4f);
+  EXPECT_NEAR(reach[3], 0.5f, 1e-4f);
+  EXPECT_NEAR(reach[4], 1.5f, 1e-4f);
+  //wider apart when there may be fewer; none when switched off
+  settings.maxProbes = 8;
+  ASSERT_TRUE(bakeLightmaps(roomInstances(walls, &material), {}, settings, result));
+  EXPECT_LE(result.probes.getNumProbes(), 8);
+  EXPECT_GT(result.probes.getNumProbes(), 0);
+  settings.probeSpacing = 0;
+  ASSERT_TRUE(bakeLightmaps(roomInstances(walls, &material), {}, settings, result));
+  EXPECT_TRUE(result.probes.isEmpty());
+}
+
+TEST(LightBaker, ProbesTakeTheLightsAndKnowWhereGeometryIs){
+  //a floor of 8 by 8 with a pillar of 2 by 2, 3 high, in its middle, and a
+  //static lamp beside it; the lamp's direct light alone
+  std::unique_ptr<Mesh> floor = flat(-4, -4, 4, 4, 0);
+  std::unique_ptr<Mesh> pillar = box(Vec3f(-1, 0, -1), Vec3f(1, 3, 1));
+  Light lamp(Light::Point, Vec3f(3, 1.5f, 0.5f));
+  LightBakeSettings settings;
+  settings.texelsPerUnit = 2;
+  settings.bounces = 0;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(pillar.get(), false)}, {&lamp}, settings, result));
+  const LightProbeGrid& probes = result.probes;
+  ASSERT_EQ(probes.getNumProbes(), 8*3*8);
+  //the probes in the pillar: 2 by 3 by 2
+  EXPECT_EQ(result.insideProbes, 12);
+  //between the lamp and the pillar, at (1.5, 1.5, 0.5): the falloff's share, from +x
+  int beside = probes.getIndex(5, 1, 4);
+  EXPECT_NEAR(probes.getPosition(beside).x, 1.5f, 1e-5f);
+  EXPECT_NEAR(probes.getPosition(beside).z, 0.5f, 1e-5f);
+  float att = lamp.falloff(1.5f);
+  EXPECT_NEAR(probes.getProbe(beside).light.evaluate(Vec3f(1, 0, 0)).x, att*17/16, 1e-4f);
+  EXPECT_NEAR(probes.getProbe(beside).light.evaluate(Vec3f(-1, 0, 0)).x, att/16, 1e-4f);
+  //behind the pillar nothing, also next to it, where the pillar's own probes are between
+  EXPECT_EQ(probes.getProbe(probes.getIndex(2, 1, 4)).light.evaluate(Vec3f(1, 0, 0)).x, 0.0f);
+  EXPECT_LT(probes.sample(Vec3f(-1.1f, 1.5f, 0.5f)).evaluate(Vec3f(1, 0, 0)).x, 0.01f);
+}
+
+TEST(LightBaker, ProbesOverAFloorTakeTheSkyTheSameWayEachTime){
+  std::unique_ptr<Mesh> floor = flat(-4, -4, 4, 4, 0);
+  LightBakeSettings settings;
+  settings.texelsPerUnit = 2;
+  settings.bounces = 1;
+  settings.sky = Vec3f(0.2f, 0.3f, 0.4f);
+  settings.threads = 1;
+  LightBakeResult result;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {}, settings, result));
+  //a layer above the floor, and one below, which is behind its back
+  ASSERT_EQ(result.probes.getCount(1), 2);
+  EXPECT_EQ(result.insideProbes, 64);
+  //all of the sky from above, and little from below (the floor is black before the first bounce)
+  SphericalLight above = result.probes.sample(Vec3f(0, 1, 0));
+  EXPECT_NEAR(above.evaluate(Vec3f(0, 1, 0)).y, 0.3f, 0.02f);
+  EXPECT_LT(above.evaluate(Vec3f(0, -1, 0)).y, 0.06f);
+  settings.threads = 4;
+  LightBakeResult again;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {}, settings, again));
+  std::string one = tempFile("cge_probes_1.bin"), four = tempFile("cge_probes_4.bin");
+  ASSERT_TRUE(result.probes.save(one));
+  ASSERT_TRUE(again.probes.save(four));
+  std::ifstream a(one, std::ios::binary), b(four, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(a), {}), std::string(std::istreambuf_iterator<char>(b), {}));
 }
 
 TEST(LightBaker, SurfacesWithoutAPlaceInTheLightmapsReflectTheirDirectLight){

@@ -9,12 +9,14 @@
 #include <memory>
 #include <string>
 #include <mesh/model.h>
+#include <renderer/material.h>
 
 namespace CGE{
 class Ray;
 class Mesh;
 class Light;
 class Camera;
+class LightProbeGrid;
 namespace Gfx{
 class DrawContext;
 class RenderDevice;
@@ -48,11 +50,22 @@ public:
   unsigned addLight(Light* light) { mLights.push_back(light); return (unsigned)mLights.size(); }
   //! Get the lights
   std::vector<Light*>& getLights() { return mLights; }
+  //! the sky's light: from everywhere, in place of the materials' ambient colours; a strength of 0 (the default): none
+  /*! color is sRGB; the strength multiplies the linear colour. */
+  void setSkyLight(const Color& color, float strength) {mSkyColor = color; mSkyStrength = strength;}
+  const Color& getSkyColor() const {return mSkyColor;}
+  float getSkyStrength() const {return mSkyStrength;}
+  //! the sky's light, linear; black without one
+  Vec3f getSkyLight() const;
+  //! the baked light for the models that aren't lightmapped, in place of the sky's (renderer/lightprobes.h); nullptr for none
+  void setLightProbes(const std::shared_ptr<const LightProbeGrid>& probes) {mLightProbes = probes;}
+  const std::shared_ptr<const LightProbeGrid>& getLightProbes() const {return mLightProbes;}
   //! renders the models through a render device (in a pass)
-  /*! The context's projection, view and lights stay as they are; see
-      ForwardRenderer for a pass with the scene's camera and lights. */
+  /*! The context's projection, view, lights and light from everywhere stay
+      as they are; see ForwardRenderer for a pass with the scene's camera
+      and lights. */
   void render(Gfx::DrawContext& ctx, Mesh::DrawPart part=Mesh::DRAW_ALL);
-  //! deletes the models, meshes and lights
+  //! deletes the models, meshes and lights; the sky light and the light probes go too
   /*! Also what is on a render device, so call it before the device goes
       when the scene lives longer. */
   void clear();
@@ -79,6 +92,9 @@ protected:
   std::vector<Light*> mLights;
   //! active camera
   Camera* mActiveCam;
+  Color mSkyColor = Color(1, 1, 1, 1);
+  float mSkyStrength = 0;
+  std::shared_ptr<const LightProbeGrid> mLightProbes;
 };
 
 }

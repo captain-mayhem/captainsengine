@@ -1,6 +1,6 @@
 // The engine's material, lights and shadows (std140) for lit shaders, and
 // the lighting of the old renderers. Includes common.glsl.
-// Gfx::MaterialUniforms, Gfx::LightUniforms and Gfx::ShadowUniforms
+// Gfx::MaterialUniforms, Gfx::LightUniforms, Gfx::ShadowUniforms and Gfx::AmbientUniforms
 // (renderer/shaderlibrary.h) have the same layout.
 #include "engine/common.glsl"
 
@@ -62,6 +62,17 @@ layout(std140) uniform CGE_Shadows{
   vec4 cge_shadowRect[CGE_MAX_SHADOW_VIEWS];
 };
 
+// uniform buffer slot 6 (Gfx::SLOT_AMBIENT): the light from everywhere, from
+// the sky or light probes (DrawContext::setAmbientLight, setLightProbes)
+layout(std140) uniform CGE_Ambient{
+  // x: 1 if there is one (else it is the material's ambient colour times the
+  // lights' colours), y: 1 if it has the static lights' diffuse light (from
+  // light probes), so surfaces take only their specular light
+  ivec4 cge_ambientFlags;
+  // spherical harmonics (CGE::SphericalLight), for normals in world space
+  vec4 cge_ambientLight[9];
+};
+
 // texture slot 0 (Gfx::SLOT_TEXTURE)
 uniform sampler2D cge_texture;
 // texture slot 5 (Gfx::SLOT_SHADOW_MAP): the shadow atlas, compared with the depth
@@ -106,6 +117,18 @@ vec3 cge_surfaceNormal(vec3 normal){
   if (cge_materialParams.y != 0.0 && !gl_FrontFacing)
     normal = -normal;
   return normal;
+}
+
+// CGE_Ambient's light on a surface with a normal in view space (normalised):
+// linear, in the units of the lights' colours, as the lightmap's
+vec3 cge_ambientAt(vec3 normal){
+  // the view's turn undone (its transpose)
+  vec3 n = normalize(normal*mat3(cge_view));
+  vec3 light = cge_ambientLight[0].rgb + cge_ambientLight[1].rgb*n.y + cge_ambientLight[2].rgb*n.z +
+    cge_ambientLight[3].rgb*n.x + cge_ambientLight[4].rgb*(n.x*n.y) + cge_ambientLight[5].rgb*(n.y*n.z) +
+    cge_ambientLight[6].rgb*(3.0*n.z*n.z - 1.0) + cge_ambientLight[7].rgb*(n.x*n.z) +
+    cge_ambientLight[8].rgb*(n.x*n.x - n.y*n.y);
+  return max(light, vec3(0.0));
 }
 
 // a light's direction from position (normalised) and its attenuation
@@ -208,11 +231,11 @@ float cge_shadow(int light, vec4 lightPos, vec3 position, vec3 normal, vec3 ligh
 }
 
 // colour lit by the lights (Phong, per pixel); normal and position in view
-// space. lightmapped: baked is the light from the lightmap, in place of the
-// ambient light and of the static lights' diffuse light.
-vec4 cge_shadeBaked(vec4 color, vec3 normal, vec3 position, bool lightmapped, vec3 baked){
+// space. given: surrounding is the light from everywhere (linear), in place
+// of the ambient light; baked: the static lights' diffuse light is in it.
+vec4 cge_shadeIn(vec4 color, vec3 normal, vec3 position, bool given, bool baked, vec3 surrounding){
   int count = min(cge_lightCount.x, CGE_MAX_LIGHTS);
-  if (count == 0 && !lightmapped)
+  if (count == 0 && !given)
     return color;
   vec3 eye = normalize(-position);
   vec3 diffuse = vec3(0.0);
@@ -230,23 +253,25 @@ vec4 cge_shadeBaked(vec4 color, vec3 normal, vec3 position, bool lightmapped, ve
         att *= cge_shadow(i, cge_lightPosition[i], position, normal, lightvec);
     }
     specular += cge_lightColor[i].rgb*spec*att;
-    if (lightmapped && cge_lightAttenuation[i].z != 0.0)
+    if (baked && cge_lightAttenuation[i].z != 0.0)
       continue;
     diffuse += cge_lightColor[i].rgb*NL*att;
     ambient += cge_lightColor[i].rgb*cge_ambient.rgb;
   }
-  // Phong's colours aren't linear: the lightmap's light is taken into them as sRGB roughly is
-  if (lightmapped)
-    ambient = pow(max(baked, vec3(0.0)), vec3(1.0/2.2));
+  // Phong's colours aren't linear: the light is taken into them as sRGB roughly is
+  if (given)
+    ambient = pow(max(surrounding, vec3(0.0)), vec3(1.0/2.2));
   return vec4(color.rgb*(ambient + diffuse) + specular*cge_specular.rgb, color.a);
 }
 
-// colour lit by the lights (Phong, per pixel); normal and position in view space
+// colour lit by the lights and CGE_Ambient's light (Phong, per pixel);
+// normal and position in view space
 vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
-  return cge_shadeBaked(color, normal, position, false, vec3(0.0));
+  bool given = cge_ambientFlags.x != 0;
+  return cge_shadeIn(color, normal, position, given, cge_ambientFlags.y != 0, given ? cge_ambientAt(normal) : vec3(0.0));
 }
 
 // colour lit by the lights and the lightmap's light baked (cge_lightmapLight)
 vec4 cge_shadeLightmapped(vec4 color, vec3 normal, vec3 position, vec3 baked){
-  return cge_shadeBaked(color, normal, position, true, baked);
+  return cge_shadeIn(color, normal, position, true, true, baked);
 }
