@@ -10,7 +10,8 @@
 namespace CGE{
 
 //! Draws the models lit by up to 8 of the scene's lights (the nearest ones to the camera)
-/*! With its resources created, the lights that cast shadows (Light::setCastShadows) get them (ShadowMaps). */
+/*! With its resources created, the lights that cast shadows (Light::setCastShadows) get them (ShadowMaps).
+    The scene's sky light and light probes light the models that aren't lightmapped. */
 class CGE_API ForwardRenderer : public RenderTechnique{
 public:
   //! the shadow maps' shaders

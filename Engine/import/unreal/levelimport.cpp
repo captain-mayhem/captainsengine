@@ -384,6 +384,8 @@ private:
   std::map<std::string, int> leftOut_;
   int mirrored_ = 0;
   int rectLights_ = 0;
+  //! the level's sky light (the first one's); null: none
+  JsonValue sky_;
 };
 
 size_t LevelImport::folder(const std::string& path){
@@ -526,7 +528,17 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
   node.json = JsonValue::object();
   node.json.set("name", name);
   if (sky){
-    // the engine has no light from the sky: a plain node keeps its values
+    // the level's sky light; a plain node keeps Unreal's values. The sky's radiance in the units the
+    // lights have: a sun of pi lux lights a surface as a sky of radiance 1 does
+    double lit = intensity * brightest * options_.lightScale * kPi;
+    if (sky_.isNull() && lit > 0){
+      sky_ = JsonValue::object();
+      sky_.set("color", vec3(srgbOf(color[0]), srgbOf(color[1]), srgbOf(color[2])));
+      sky_.set("strength", tidy(lit));
+      note("the sky light " + name + " is the level's sky light, as from an evenly white sky: what it captured isn't taken");
+    }
+    else if (lit > 0)
+      note("more than one sky light: " + name + " only keeps its values");
     node.json.set("type", "empty");
     node.world = toEngine(world);
     properties.set("light", "sky");
@@ -534,7 +546,6 @@ void LevelImport::light(const std::string& cls, const Object& c, const std::stri
     properties.set("color", numberText(srgbOf(color[0])) + " " + numberText(srgbOf(color[1])) + " " + numberText(srgbOf(color[2])));
     properties.set("mobility", mobility);
     node.json.set("properties", properties);
-    note("the sky light " + name + " is a plain node with its values (properties): the engine has no light from the sky");
     return;
   }
   node.json.set("type", "light");
@@ -820,6 +831,8 @@ bool LevelImport::run(JsonValue& level, std::string& error){
   level.set("version", CGE::Level::FILE_VERSION);
   level.set("materials", materials_);
   level.set("models", JsonValue::array());
+  if (!sky_.isNull())
+    level.set("sky", sky_);
   JsonValue& list = level.set("nodes", JsonValue::array());
   for (size_t n : top_)
     list.append(write(n, Mat::identity()));

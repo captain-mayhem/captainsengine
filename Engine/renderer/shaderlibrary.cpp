@@ -117,7 +117,7 @@ bool ShaderLibrary::loadDesc(const std::string& vertexPath, const std::string& f
     desc.fragmentSource = header+desc.fragmentSource;
   }
   desc.uniformBlocks = {{"CGE_Frame", SLOT_FRAME}, {"CGE_Draw", SLOT_DRAW}, {"CGE_Material", SLOT_MATERIAL}, {"CGE_Lights", SLOT_LIGHTS},
-    {"CGE_Skin", SLOT_SKIN}, {"CGE_Shadows", SLOT_SHADOWS}};
+    {"CGE_Skin", SLOT_SKIN}, {"CGE_Shadows", SLOT_SHADOWS}, {"CGE_Ambient", SLOT_AMBIENT}};
   desc.textures = {{"cge_texture", SLOT_TEXTURE}, {"cge_metallicRoughnessTexture", SLOT_METALLIC_ROUGHNESS},
     {"cge_normalTexture", SLOT_NORMAL_MAP}, {"cge_occlusionTexture", SLOT_OCCLUSION}, {"cge_emissiveTexture", SLOT_EMISSIVE},
     {"cge_shadowMap", SLOT_SHADOW_MAP}, {"cge_lightmap", SLOT_LIGHTMAP}};

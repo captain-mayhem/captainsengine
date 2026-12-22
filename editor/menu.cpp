@@ -26,6 +26,7 @@
 #include "mesh/model.h"
 #include "mesh/modelfile.h"
 #include "renderer/level.h"
+#include "renderer/lightprobes.h"
 #include "renderer/material.h"
 #include "renderer/objecttypes.h"
 #include "renderer/scenenode.h"
@@ -1367,6 +1368,21 @@ void levelWindow(){
       level().addMaterial("Material");
       changed();
     }
+  }
+  if (ImGui::CollapsingHeader("Sky light", ImGuiTreeNodeFlags_DefaultOpen)){
+    CGE::Color sky = level().getSkyColor();
+    float strength = level().getSkyStrength();
+    bool edited = colorEdit("Colour##sky", sky, false);
+    edited = ImGui::DragFloat("Strength##sky", &strength, 0.01f, 0, 100, "%.3f") || edited;
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("The light from everywhere, in place of the materials' ambient colours; 0: none.\n"
+        "The bake takes it as the sky's light (bake again after a change)");
+    if (edited){
+      level().setSkyLight(sky, (std::max)(strength, 0.0f));
+      changed();
+    }
+    if (const CGE::LightProbeGrid* probes = level().getScene().getLightProbes().get())
+      ImGui::TextDisabled("Light probes: %d x %d x %d", probes->getCount(0), probes->getCount(1), probes->getCount(2));
   }
   if (ImGui::CollapsingHeader("Game object types", ImGuiTreeNodeFlags_DefaultOpen)){
     ImGui::TextDisabled("A JSON file of the game's types (the engine's ObjectTypes); drop one from the Assets here");

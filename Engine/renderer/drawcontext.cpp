@@ -120,6 +120,35 @@ struct DrawContext::Impl{
     return true;
   }
 
+  //! the light from everywhere at the next draw
+  void updateAmbient(){
+    Vec3f point(0, 0, 0);
+    if (probes){
+      point = boundsCenter;
+      if (boundsRadius < 0){
+        Vec4f origin = model.top()*Vec4f(0, 0, 0, 1);
+        point = Vec3f(origin.x, origin.y, origin.z);
+      }
+      if (point.x != probePoint.x || point.y != probePoint.y || point.z != probePoint.z)
+        ambientStale = true;
+    }
+    if (!ambientStale)
+      return;
+    ambientStale = false;
+    ambientDirty = true;
+    probePoint = point;
+    ambientData = AmbientUniforms();
+    if (!probes && !ambientOn)
+      return;
+    ambientData.flags[0] = 1;
+    ambientData.flags[1] = probes ? 1 : 0;
+    SphericalLight light = probes ? probes->sample(point) : ambientLight;
+    for (int i = 0; i < SphericalLight::COUNT; ++i){
+      const Vec3f& c = light.coefficients[i];
+      copy4(ambientData.light[i], c.x, c.y, c.z, 0);
+    }
+  }
+
   RenderDevice& device;
   UniformStream stream;
 
@@ -153,6 +182,17 @@ struct DrawContext::Impl{
   bool shadowsDirty = true;
   Bound shadowsBound;
   bool drawingShadows = false;
+  //! the light from everywhere, unless there are probes
+  SphericalLight ambientLight;
+  bool ambientOn = false;
+  const LightProbeGrid* probes = nullptr;
+  //! where probePoint's light in ambientData was taken
+  Vec3f probePoint;
+  AmbientUniforms ambientData;
+  //! what ambientData is made of changed (besides the point)
+  bool ambientStale = true;
+  bool ambientDirty = true;
+  Bound ambientBound;
   //! bound in SLOT_SHADOW_MAP without shadows, so the lit shaders' cge_shadowMap always has a depth texture
   std::unique_ptr<Texture> noShadowTexture;
   std::unique_ptr<Sampler> noShadowSampler;
@@ -344,6 +384,30 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   const Color& col = light.getColor();
   copy4(uniforms.color[index], col.r, col.g, col.b, col.a);
   copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), light.getMobility() == Light::Static ? 1.0f : 0.0f, 0);
+}
+
+void DrawContext::setAmbientLight(const SphericalLight& light){
+  impl_->ambientLight = light;
+  impl_->ambientOn = true;
+  impl_->ambientStale = true;
+}
+
+void DrawContext::clearAmbientLight(){
+  impl_->ambientOn = false;
+  impl_->ambientStale = true;
+}
+
+bool DrawContext::hasAmbientLight() const{
+  return impl_->ambientOn;
+}
+
+void DrawContext::setLightProbes(const LightProbeGrid* probes){
+  impl_->probes = probes && !probes->isEmpty() ? probes : nullptr;
+  impl_->ambientStale = true;
+}
+
+const LightProbeGrid* DrawContext::getLightProbes() const{
+  return impl_->probes;
 }
 
 void DrawContext::setShadows(const ShadowData& shadows){
@@ -677,6 +741,9 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
   if (!d.bind(SLOT_SHADOWS, &d.shadowData, sizeof(d.shadowData), d.shadowsDirty, d.shadowsBound))
     return false;
   bindShadowMap();
+  d.updateAmbient();
+  if (!d.bind(SLOT_AMBIENT, &d.ambientData, sizeof(d.ambientData), d.ambientDirty, d.ambientBound))
+    return false;
   //a skinned shader reads the whole block; the matrices past jointCount are left as they were
   if (d.jointCount > 0 && !d.bind(SLOT_SKIN, &d.joints, sizeof(d.joints), d.jointsDirty, d.jointsBound))
     return false;

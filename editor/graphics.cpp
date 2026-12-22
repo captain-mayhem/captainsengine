@@ -139,10 +139,10 @@ void Graphic::resize_(int width, int height){
 
 void Graphic::render_(){
   Gfx::DrawContext& ctx = *Engine::instance()->getDrawContext();
-  //a scene without lights would be drawn unlit: a key and a fill light
-  //from the camera's side, turning with it
+  //a scene without lights, a sky light or light probes would be drawn unlit:
+  //a key and a fill light from the camera's side, turning with it
   std::vector<Light*>& lights = getScene().getLights();
-  bool defaultLights = mDefaultLights && lights.empty();
+  bool defaultLights = mDefaultLights && lights.empty() && getScene().getSkyStrength() <= 0 && !getScene().getLightProbes();
   Light key(Light::Directional, Vec3f());
   Light fill(Light::Directional, Vec3f());
   if (defaultLights){

@@ -16,6 +16,7 @@
 #include <float.h>
 #include <limits.h>
 #include <algorithm>
+#include <cmath>
 
 using std::string;
 
@@ -55,6 +56,18 @@ void Scene::clear(){
     SAFE_DELETE(mLights[i]);
   }
   mLights.clear();
+  mSkyColor = Color(1, 1, 1, 1);
+  mSkyStrength = 0;
+  mLightProbes.reset();
+}
+
+Vec3f Scene::getSkyLight() const{
+  if (mSkyStrength <= 0)
+    return Vec3f(0, 0, 0);
+  auto linear = [](float c){
+    return c <= 0.04045f ? c/12.92f : std::pow((c+0.055f)/1.055f, 2.4f);
+  };
+  return Vec3f(linear(mSkyColor.r), linear(mSkyColor.g), linear(mSkyColor.b))*mSkyStrength;
 }
 
 void Scene::render(Gfx::DrawContext& ctx, Mesh::DrawPart part){

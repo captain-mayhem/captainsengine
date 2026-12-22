@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "gfxtypes.h"
+#include "lightprobes.h"
 #include "material.h"
 #include "shaderlibrary.h"
 #include "shadows.h"
@@ -93,8 +94,9 @@ public:
       draw. A draw uses all of them while there are at most MAX_LIGHTS;
       with more, the MAX_LIGHTS that reach the draw's bounds most
       (setDrawBounds, chooseLights in light.h), or the first MAX_LIGHTS
-      without bounds. The light from everywhere (the materials' ambient
-      colour times the lights' colours) is that of the lights used. */
+      without bounds. Without setAmbientLight or setLightProbes, the light
+      from everywhere is the materials' ambient colour times the colours
+      of the lights used. */
   void setLights(const std::vector<Light*>& lights);
   void clearLights();
   int getNumLights() const;
@@ -115,6 +117,25 @@ public:
       replacements, and the meshes stay in their bind pose. */
   void setLitShader(Shader* shader, Shader* vertexColorShader = nullptr, Shader* skinnedShader = nullptr,
     Shader* skinnedVertexColorShader = nullptr);
+
+  // --- CGE_Ambient, for lit draws ---
+
+  //! the light from everywhere (e.g. the sky's) of the next lit draws, in world space
+  /*! In place of the materials' ambient colour times the lights' colours;
+      without lights, surfaces are lit by it alone. Lightmapped draws
+      (setLightmap) take the lightmap's light instead. */
+  void setAmbientLight(const SphericalLight& light);
+  void clearAmbientLight();
+  bool hasAmbientLight() const;
+  //! light probes for the next lit draws; nullptr (or an empty grid) for none
+  /*! In place of setAmbientLight's light: a draw takes the probes' light at
+      the middle of its bounds (setDrawBounds, which Model sets), or without
+      bounds at the origin of its model matrix. It has the static lights'
+      diffuse light (Light::Static), so they add only their highlights.
+      The probes aren't copied: they must stay as they are until the draws
+      are done. */
+  void setLightProbes(const LightProbeGrid* probes);
+  const LightProbeGrid* getLightProbes() const;
 
   // --- CGE_Shadows, for lit draws ---
 
