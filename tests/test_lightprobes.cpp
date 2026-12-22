@@ -42,7 +42,7 @@ TEST(LightProbes, SphericalLightIsTheCosineOfALight){
   light.addLight(from, Vec3f(1, 0.5f, 0));
   for (Vec3f n : {from, from*-1.0f, Vec3f(1, 0, 0), Vec3f(0, 1, 0), Vec3f(0, 0, 1), Vec3f(0.6f, -0.8f, 0), Vec3f(0, 0.6f, 0.8f)}){
     float c = n.dot(from);
-    float expected = std::max(0.0f, 0.25f+c/2+5.0f/32*(3*c*c-1));
+    float expected = (std::max)(0.0f, 0.25f+c/2+5.0f/32*(3*c*c-1));
     Vec3f got = light.evaluate(n);
     EXPECT_NEAR(got.x, expected, 1e-5f) << c;
     EXPECT_NEAR(got.y, expected/2, 1e-5f) << c;
