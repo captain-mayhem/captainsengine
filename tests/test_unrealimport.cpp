@@ -548,6 +548,8 @@ TEST(UnrealImport, LevelsBecomeCgeLevels){
   ImportOptions options;
   // the models and textures by their paths in the file system, so Level loads them
   options.assetFolder = utf8(dir);
+  // the lights' values below are worked out at 0.1 per lux
+  options.lightScale = 0.1;
   ImportReport report;
   std::string error;
   ASSERT_TRUE(importProject(project(), utf8(dir), options, report, error)) << error;

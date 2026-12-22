@@ -951,23 +951,55 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     return light;
   };
 
-  //the direct light at a texel; valid: false if it is inside other geometry
-  auto shade = [&](const Texel& texel, uint32_t seed, bool& valid){
-    float offset = texel.size*0.05f+sceneEps;
-    Vec3f origin = texel.position+texel.away*offset;
-    //inside other geometry: rays along the surface, or the one straight off it, see back faces
-    Vec3f t, b;
-    frame(texel.away, t, b);
-    valid = true;
+  //whether a point off a surface (origin, away from it) is inside other geometry: rays along the surface, or the one
+  //straight off it, see back faces. The nearest back face along the surface: its direction and distance (-1: none)
+  auto insideAt = [&](const Vec3f& origin, const Vec3f& away, float reach, Vec3f& toBack, float& backDistance){
+    backDistance = -1;
     TriangleBvh::Hit above;
-    if (bvh.intersect(origin, texel.away, kFar, above, filter) && !above.front && !infos[above.triangle].doubleSided)
-      valid = false;
-    for (int k = 0; k < 8 && valid; ++k){
+    bool covered = bvh.intersect(origin, away, kFar, above, filter) && !above.front && !infos[above.triangle].doubleSided;
+    Vec3f t, b;
+    frame(away, t, b);
+    for (int k = 0; k < 8; ++k){
       float angle = k*kPi/4;
       Vec3f dir = t*std::cos(angle)+b*std::sin(angle);
       TriangleBvh::Hit hit;
-      if (bvh.intersect(origin, dir, texel.size, hit, filter) && !hit.front && !infos[hit.triangle].doubleSided)
-        valid = false;
+      if (bvh.intersect(origin, dir, reach, hit, filter) && !hit.front && !infos[hit.triangle].doubleSided &&
+          (backDistance < 0 || hit.t < backDistance)){
+        backDistance = hit.t;
+        toBack = dir;
+      }
+    }
+    return covered || backDistance >= 0;
+  };
+
+  //the direct light at a texel; valid: false if it is inside other geometry. A texel whose surface goes on behind
+  //another one (a ceiling's bars above its tiles) moves its point past that one's back, onto the part that is seen
+  auto shade = [&](Texel& texel, uint32_t seed, bool& valid){
+    float offset = texel.size*0.05f+sceneEps;
+    Vec3f origin = texel.position+texel.away*offset;
+    Vec3f toBack;
+    float backDistance;
+    valid = !insideAt(origin, texel.away, texel.size, toBack, backDistance);
+    if (!valid && backDistance >= 0){
+      //past the back face along the surface, if that is still within the texel (as far as a triangle that touches it
+      //reaches) and still on the texel's own surface: the instance's front, as far off as the texel's own point. Past the
+      //surface's edge (a tile's rim) the point would take the light of a gap
+      float step = backDistance+offset;
+      Vec3f moved = texel.position+toBack*step;
+      Vec3f movedOrigin = moved+texel.away*offset;
+      TriangleBvh::Hit surface;
+      bool onSurface = step <= texel.size*kTouch &&
+        bvh.intersect(movedOrigin, texel.away*-1.0f, 2*offset, surface, filter) && surface.front &&
+        infos[surface.triangle].instance == texel.instance && std::fabs(surface.t-offset) < 0.5f*offset;
+      if (onSurface){
+        Vec3f unusedDir;
+        float unusedDistance;
+        if (!insideAt(movedOrigin, texel.away, texel.size, unusedDir, unusedDistance)){
+          texel.position = moved;
+          origin = moved+texel.away*offset;
+          valid = true;
+        }
+      }
     }
     if (!valid)
       return Vec3f(0, 0, 0);

@@ -27,8 +27,9 @@ struct ImportOptions{
   int threads = 0;
   //! the target folder as the game's assets name it ("levels/house"): the levels name their models and textures by it; empty: the target as given
   std::string assetFolder;
-  //! the brightness of a lux in the engine's light colours (a lit white surface): the project's light units to the engine's colours and falloff
-  double lightScale = 0.1;
+  //! the brightness of a lux in the engine's light colours (a lit white surface): the project's light units to the engine's colours and falloff;
+  //! 1 set by eye on the hospital's Showcase (2026-12-22)
+  double lightScale = 1.0;
   //! Unreal: every mesh from its package's source geometry, also where an FBX file of it is there (to compare the two)
   bool meshDescriptionsOnly = false;
 };

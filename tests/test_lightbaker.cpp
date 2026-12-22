@@ -40,11 +40,15 @@ std::string tempFile(const std::string& name){
   return testing::TempDir()+name;
 }
 
-//! adds a quad a, b, c, d facing along normal (the corners in either order), with lightmap coordinates (0,0), (1,0), (1,1), (0,1) at them
-void addQuad(Mesh& mesh, Vec3f a, Vec3f b, Vec3f c, Vec3f d, const Vec3f& normal, bool lightmap = true){
+//! adds a quad a, b, c, d facing along normal (the corners in either order), with lightmap coordinates (0,0), (1,0), (1,1), (0,1) at them, or those given
+void addQuad(Mesh& mesh, Vec3f a, Vec3f b, Vec3f c, Vec3f d, const Vec3f& normal, bool lightmap = true, const Vec2f* given = nullptr){
   int first = mesh.getNumVertices();
   Vec3f corners[4] = {a, b, c, d};
   Vec2f coords[4] = {Vec2f(0, 0), Vec2f(1, 0), Vec2f(1, 1), Vec2f(0, 1)};
+  if (given){
+    for (int k = 0; k < 4; ++k)
+      coords[k] = given[k];
+  }
   for (int k = 0; k < 4; ++k){
     mesh.addVertex(corners[k]);
     mesh.addNormal(normal.x, normal.y, normal.z);
@@ -553,6 +557,56 @@ TEST(LightBaker, TexelsInsideOtherGeometryTakeTheirNeighboursLight){
       EXPECT_NEAR(baked.x, cosine, 1e-4f) << x << " " << y;
   });
   (void)width;
+}
+
+TEST(LightBaker, SurfacesThatGoOnBehindAnotherTakeTheLightOfTheirSeenPart){
+  //a ceiling's bar: its side (facing +x) is 5 cm high, half a texel, from 3 cm below the ceiling's tiles to 2 cm
+  //above them, where the space is dark. The tiles face down and don't receive. The mesh has a second quad far below,
+  //facing down and unlit, that fills its place in the lightmap: 2 by 2 units, so 10 texels a unit as in the level
+  std::unique_ptr<Mesh> bar(new Mesh());
+  const float bottom = -0.03f, top = 0.02f;
+  Vec2f sideCoords[4] = {Vec2f(0, 0), Vec2f(1, 0), Vec2f(1, 0.024f), Vec2f(0, 0.024f)};
+  addQuad(*bar, Vec3f(0, bottom, -1), Vec3f(0, bottom, 1), Vec3f(0, top, 1), Vec3f(0, top, -1), Vec3f(1, 0, 0), true, sideCoords);
+  Vec2f fillCoords[4] = {Vec2f(0, 0.1f), Vec2f(1, 0.1f), Vec2f(1, 1), Vec2f(0, 1)};
+  addQuad(*bar, Vec3f(-1, -5, -1), Vec3f(-1, -5, 1), Vec3f(1, -5, 1), Vec3f(1, -5, -1), Vec3f(0, -1, 0), true, fillCoords);
+  finish(*bar);
+  //the tiles reach a little into the bar. They are a tray, as the hospital's are: a rim at their far edge goes up, so
+  //from above the tiles the side's normal sees the rim's back, as from inside geometry
+  std::unique_ptr<Mesh> tiles(new Mesh());
+  addQuad(*tiles, Vec3f(-0.01f, 0, -1.5f), Vec3f(1, 0, -1.5f), Vec3f(1, 0, 1.5f), Vec3f(-0.01f, 0, 1.5f), Vec3f(0, -1, 0), false);
+  addQuad(*tiles, Vec3f(1, 0, -1.5f), Vec3f(1, 0, 1.5f), Vec3f(1, top, 1.5f), Vec3f(1, top, -1.5f), Vec3f(1, 0, 0), false);
+  finish(*tiles);
+  Light light(Light::Point, Vec3f(1, -1, 0));
+  light.setAttenuation(0.5f);
+  light.setSourceRadius(0);
+  LightBakeSettings settings;
+  settings.bounces = 0;
+  LightBakeResult result;
+  std::string error;
+  ASSERT_TRUE(bakeLightmaps({instance(bar.get()), instance(tiles.get(), false)}, {&light}, settings, result, LightBakeProgress(), &error)) << error;
+  const LightBakeResult::Place& place = result.places[0];
+  int width = result.widths[place.atlas];
+  float side = place.scale.x*width;
+  EXPECT_NEAR(side/2, 10, 1);
+  //the side's texels: the first row of its place. Without moving their points below the tiles, they were inside
+  //geometry and took the unlit quad's light
+  int row = (int)std::floor(place.offset.y*result.heights[place.atlas]);
+  int checked = 0;
+  for (int x = 0; x < width; ++x){
+    float u = (x+0.5f-place.offset.x*width)/side;
+    if (u < 0.05f || u > 0.95f)
+      continue;
+    size_t index = (size_t)row*width+x;
+    EXPECT_EQ(result.inside[place.atlas][index], 0) << x;
+    //the light at the side's seen part, just below the tiles
+    Vec3f p(0, -0.005f, 2*u-1);
+    Vec3f toLight = Vec3f(1, -1, 0)-p;
+    float d = toLight.length();
+    float expected = toLight.x/d/(1+0.5f*d*d);
+    EXPECT_NEAR(result.light[place.atlas][index].x, expected, 0.03f*expected) << x;
+    ++checked;
+  }
+  EXPECT_GE(checked, 16);
 }
 
 TEST(LightBaker, MasksLetLightThroughWhereTheirTextureIsClear){

@@ -28,7 +28,7 @@
 //   file), --asset-folder is the output folder as the game's assets name it
 //   (the levels name their models and textures by it; the output folder as
 //   given by default), --light-scale the engine's brightness of a lux
-//   (0.1 by default), --only chooses a model or level (by its name in the
+//   (1 by default), --only chooses a model or level (by its name in the
 //   project, as --scan lists it; more than one --only for more; a level
 //   brings the models it places)
 // --bake <level.json> [--density <n>] [--samples <n>] [--max-atlas <n>]
