@@ -716,7 +716,9 @@ TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
 
   //the light probes: the sun from above, and the level's sky light
   EXPECT_EQ(report.probesFile, prefix+"_probes.bin");
-  EXPECT_EQ(level.getLightProbesFile(), report.probesFile);
+  //levels keep paths with slashes, also on Windows
+  std::string probesFile = std::filesystem::path(report.probesFile).generic_string();
+  EXPECT_EQ(level.getLightProbesFile(), probesFile);
   ASSERT_NE(level.getScene().getLightProbes(), nullptr);
   EXPECT_EQ(report.probes, level.getScene().getLightProbes()->getNumProbes());
   SphericalLight above = level.getScene().getLightProbes()->sample(Vec3f(0, 0.5f, 0));
@@ -731,7 +733,7 @@ TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
   EXPECT_EQ(loaded.getLightmapIndex(loaded.getLightmapModels(loaded.findNode("still"))[0]), 0);
   EXPECT_FALSE(loaded.findNode("moving")->isStatic());
   EXPECT_TRUE(loaded.findNode("still")->isStatic());
-  EXPECT_EQ(loaded.getLightProbesFile(), report.probesFile);
+  EXPECT_EQ(loaded.getLightProbesFile(), probesFile);
   EXPECT_NE(loaded.getScene().getLightProbes(), nullptr);
   EXPECT_EQ(loaded.getSkyStrength(), 0.25f);
   ASSERT_TRUE(bakeLevel(loaded, prefix, settings, report, LightBakeProgress(), &error)) << error;
