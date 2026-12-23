@@ -8,9 +8,11 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -25,7 +27,9 @@
 #include "mesh/mesh.h"
 #include "mesh/model.h"
 #include "mesh/modelfile.h"
+#include "renderer/drawcontext.h"
 #include "renderer/level.h"
+#include "renderer/lightbaker.h"
 #include "renderer/lightprobes.h"
 #include "renderer/material.h"
 #include "renderer/objecttypes.h"
@@ -265,6 +269,30 @@ struct ImportState{
 };
 
 ImportState importState;
+
+//! the bake window: the settings, the bake in the background and its report
+struct BakeState{
+  bool show = false;
+  CGE::LightBakeSettings settings;
+  //the bake: prepared here, run in the worker, finished here
+  std::unique_ptr<CGE::LevelBake> bake;
+  std::thread worker;
+  std::atomic<bool> running{false};
+  std::atomic<bool> cancel{false};
+  std::atomic<float> done{0};
+  std::mutex whatLock;
+  string what;
+  bool ok = false;
+  string error;
+  //the last bake's result
+  bool baked = false;
+  string bakeError;
+  CGE::LevelBakeReport report;
+  double seconds = 0;
+  std::chrono::steady_clock::time_point started;
+};
+
+BakeState bakeState;
 
 //! a file the import takes as a project (zip archives, Unreal's .uproject, Godot's project.godot)
 bool isImportFile(const string& file){
@@ -1232,8 +1260,15 @@ void lightEditor(Light& light){
     changed();
   }
   if (ImGui::IsItemHovered())
-    ImGui::SetTooltip("Movable: drawn in real time only. Mixed: its bounced light is baked into the lightmaps,\n"
-      "its direct light drawn in real time. Static: baked; lightmapped surfaces take only its highlights in real time");
+    ImGui::SetTooltip("Movable: drawn in real time only. Mixed: its bounced light and its shadows of what doesn't move are baked\n"
+      "(the shadow masks), its direct light is drawn in real time, and only what moves casts its real-time shadows.\n"
+      "Static: baked; lightmapped surfaces take only its highlights in real time");
+  if (light.getMobility() == Light::Mixed){
+    if (light.getShadowMaskChannel() >= 0)
+      ImGui::TextDisabled("Baked shadow: channel %d of the shadow masks", light.getShadowMaskChannel());
+    else
+      ImGui::TextDisabled("No baked shadow yet: bake the lighting (Lighting, Bake)");
+  }
   if (light.getMobility() != Light::Movable){
     float source = light.getSourceRadius();
     bool directional = light.getType() == Light::Directional;
@@ -2153,6 +2188,200 @@ void importChoice(const char* label, const vector<string>& names){
   ImGui::TreePop();
 }
 
+// --- the bake ---
+
+//! where the bake's files go: next to the level, named after it
+string bakePrefix(){
+  string prefix = gfx()->getLevelFile();
+  size_t dot = prefix.find_last_of('.');
+  size_t slash = prefix.find_last_of("/\\");
+  if (dot != string::npos && (slash == string::npos || dot > slash))
+    prefix.erase(dot);
+  return prefix;
+}
+
+void startBake(){
+  BakeState& b = bakeState;
+  if (b.running || gfx()->getLevelFile().empty())
+    return;
+  b.bake.reset(new CGE::LevelBake());
+  b.baked = false;
+  b.cancel = false;
+  b.done = 0;
+  b.what = "Preparing";
+  b.started = std::chrono::steady_clock::now();
+  //the model files get their lightmap coordinates here, while nothing draws them
+  string error;
+  if (!CGE::prepareLevelBake(level(), bakePrefix(), b.settings, *b.bake, CGE::LightBakeProgress(), &error)){
+    b.baked = true;
+    b.bakeError = error;
+    b.report = b.bake->report;
+    b.bake.reset();
+    return;
+  }
+  b.running = true;
+  CGE::LevelBake* bake = b.bake.get();
+  b.worker = std::thread([bake](){
+    BakeState& state = bakeState;
+    auto progress = [&state](float done, const std::string& what){
+      state.done = done;
+      {
+        std::lock_guard<std::mutex> lock(state.whatLock);
+        state.what = what;
+      }
+      return !state.cancel;
+    };
+    state.ok = CGE::runLevelBake(*bake, progress, &state.error);
+    state.running = false;
+  });
+  ImGui::OpenPopup("Baking the lighting");
+}
+
+//! takes in the bake's result once it is done
+void finishBake(){
+  BakeState& b = bakeState;
+  if (b.running || !b.worker.joinable())
+    return;
+  b.worker.join();
+  b.baked = true;
+  b.bakeError.clear();
+  if (b.ok && !CGE::finishLevelBake(level(), *b.bake, &b.bakeError))
+    b.ok = false;
+  else if (!b.ok)
+    b.bakeError = b.error;
+  b.report = b.bake->report;
+  b.bake.reset();
+  b.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-b.started).count();
+  if (b.ok){
+    //the new files in the assets, and the bake in the history
+    state.assetsListed = false;
+    changed();
+  }
+}
+
+//! stops the bake and waits for it (when the editor ends)
+void stopBake(){
+  bakeState.cancel = true;
+  if (bakeState.worker.joinable())
+    bakeState.worker.join();
+  bakeState.running = false;
+  bakeState.bake.reset();
+}
+
+void bakeWindow(){
+  BakeState& b = bakeState;
+  finishBake();
+  if (!b.show && !b.running)
+    return;
+  const float size = ImGui::GetFontSize();
+  ImGui::SetNextWindowSize(ImVec2(34*size, 30*size), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+  if (!ImGui::Begin("Bake lighting", &b.show, ImGuiWindowFlags_NoDocking)){
+    ImGui::End();
+    return;
+  }
+  //what the level has to bake
+  int statics = 0, mixed = 0, models = 0;
+  for (SceneNode* node : level().getNodes()){
+    const Level::NodeInfo* info = level().getInfo(node);
+    if (!info)
+      continue;
+    if (info->kind == Level::NodeKind::Light && info->light){
+      statics += info->light->getMobility() == Light::Static;
+      mixed += info->light->getMobility() == Light::Mixed;
+    }
+    if (info->kind == Level::NodeKind::Model && node->isStatic())
+      ++models;
+  }
+  ImGui::TextWrapped("%d static model copies, %d static and %d mixed lights%s", models, statics, mixed,
+    level().getSkyStrength() > 0 ? ", the sky light" : "");
+  CGE::LightBakeSettings& s = b.settings;
+  ImGui::SeparatorText("Lightmaps");
+  ImGui::DragFloat("Texels per unit", &s.texelsPerUnit, 0.1f, 0.5f, 200, "%.1f");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The lightmaps' texel density (View the texel density in the Lighting menu)");
+  const int atlasSizes[] = {256, 512, 1024, 2048, 4096};
+  int atlas = 3;
+  for (int i = 0; i < 5; ++i){
+    if (atlasSizes[i] == s.maxAtlasSize)
+      atlas = i;
+  }
+  if (ImGui::Combo("Largest atlas", &atlas, "256\0" "512\0" "1024\0" "2048\0" "4096\0"))
+    s.maxAtlasSize = atlasSizes[atlas];
+  ImGui::SliderInt("Shadow rays", &s.shadowSamples, 1, 64);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Rays per texel and light to its source: the soft shadows' smoothness");
+  ImGui::SliderInt("Bounces", &s.bounces, 0, 8);
+  ImGui::SliderInt("Rays per bounce", &s.bounceSamples, 4, 512);
+  ImGui::SliderInt("Filter passes", &s.denoise, 0, 5);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The edge-aware filter over the bounced light (0: none)");
+  ImGui::SeparatorText("Light probes");
+  ImGui::DragFloat("Spacing", &s.probeSpacing, 0.05f, 0, 20, s.probeSpacing > 0 ? "%.2f" : "no probes");
+  ImGui::SliderInt("Rays per probe", &s.probeSamples, 16, 2048);
+  ImGui::SeparatorText("The bake");
+  ImGui::SliderInt("Threads", &s.threads, 0, 64, s.threads > 0 ? "%d" : "all cores");
+  int seed = (int)s.seed;
+  if (ImGui::InputInt("Seed", &seed))
+    s.seed = (unsigned)(std::max)(seed, 0);
+  bool unsaved = gfx()->getLevelFile().empty();
+  ImGui::BeginDisabled(unsaved || b.running);
+  if (ImGui::Button("Bake", ImVec2(7*size, 0)))
+    startBake();
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (unsaved)
+    ImGui::TextDisabled("Save the level first: the files go next to it");
+  else
+    ImGui::TextDisabled("Into %s_lightmap0.png, ...", bakePrefix().c_str());
+
+  //the bake runs: the level stays as it is
+  if (ImGui::BeginPopupModal("Baking the lighting", nullptr, ImGuiWindowFlags_AlwaysAutoResize)){
+    string what;
+    {
+      std::lock_guard<std::mutex> lock(b.whatLock);
+      what = b.what;
+    }
+    ImGui::TextUnformatted(what.c_str());
+    char overlay[32];
+    snprintf(overlay, sizeof(overlay), "%d%%", (int)(b.done*100));
+    ImGui::ProgressBar(b.done, ImVec2(24*size, 0), overlay);
+    ImGui::BeginDisabled(b.cancel);
+    if (ImGui::Button("Cancel", ImVec2(7*size, 0)))
+      b.cancel = true;
+    ImGui::EndDisabled();
+    if (!b.running)
+      ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+
+  //the report
+  if (b.baked && !b.running){
+    ImGui::Separator();
+    const CGE::LevelBakeReport& r = b.report;
+    if (!b.bakeError.empty())
+      ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "Not baked: %s", b.bakeError.c_str());
+    else{
+      ImGui::TextWrapped("Baked in %.1f s: %d meshes with %d lights into %d lightmaps; %lld texels, %lld of them inside other geometry",
+        b.seconds, r.meshes, r.lights, (int)r.files.size(), r.texels, r.insideTexels);
+      if (r.mixedLights > 0)
+        ImGui::TextWrapped("%d of %d mixed lights have their shadows in %d shadow masks", r.maskedLights, r.mixedLights,
+          (int)r.shadowMaskFiles.size());
+      if (r.probes > 0)
+        ImGui::TextWrapped("%d light probes, %d of them inside geometry", r.probes, r.insideProbes);
+      for (const string& file : r.rewritten)
+        ImGui::TextWrapped("Written with lightmap coordinates: %s", file.c_str());
+      ImGui::TextDisabled("Save the level to keep the bake");
+    }
+    if (!r.warnings.empty() && ImGui::TreeNode("##warnings", "%d warnings", (int)r.warnings.size())){
+      for (const string& warning : r.warnings)
+        ImGui::TextWrapped("%s", warning.c_str());
+      ImGui::TreePop();
+    }
+  }
+  ImGui::End();
+}
+
 void importWindow(){
   ImportState& imp = importState;
   finishImportJob();
@@ -2323,7 +2552,8 @@ void importWindow(){
 // --- the menus ---
 
 bool shortcut(ImGuiKeyChord chord){
-  return !ImGui::GetIO().WantTextInput && ImGui::IsKeyChordPressed(chord);
+  //nothing changes the level while its lighting is baked
+  return !ImGui::GetIO().WantTextInput && !bakeState.running && ImGui::IsKeyChordPressed(chord);
 }
 
 void mainMenu(){
@@ -2345,7 +2575,7 @@ void mainMenu(){
       if (ImGui::MenuItem("Save level as...", "Ctrl+Shift+S"))
         openFile(FileAction::SaveLevel);
       ImGui::Separator();
-      if (ImGui::MenuItem("Import..."))
+      if (ImGui::MenuItem("Import...", nullptr, false, !bakeState.running))
         openImport();
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Another program's project as models, textures and levels");
@@ -2419,6 +2649,26 @@ void mainMenu(){
       }
       if (types.getTypes().empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("The level has no object types: choose a types file in the Level window");
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Lighting")){
+      if (ImGui::MenuItem("Bake...", nullptr, false, !bakeState.running))
+        bakeState.show = true;
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Bakes the static and mixed lights into lightmaps, shadow masks and light probes");
+      ImGui::Separator();
+      CGE::Gfx::DrawContext& ctx = *CGE::Engine::instance()->getDrawContext();
+      CGE::Gfx::DrawContext::LightingView lighting = ctx.getLightingView();
+      if (ImGui::MenuItem("Lit", nullptr, lighting == CGE::Gfx::DrawContext::LightingView::Lit))
+        ctx.setLightingView(CGE::Gfx::DrawContext::LightingView::Lit);
+      if (ImGui::MenuItem("Baked light alone", nullptr, lighting == CGE::Gfx::DrawContext::LightingView::BakedLight))
+        ctx.setLightingView(CGE::Gfx::DrawContext::LightingView::BakedLight);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The lightmaps' light on white; what isn't lightmapped shows the light probes' or the sky's light");
+      if (ImGui::MenuItem("Texel density", nullptr, lighting == CGE::Gfx::DrawContext::LightingView::TexelDensity))
+        ctx.setLightingView(CGE::Gfx::DrawContext::LightingView::TexelDensity);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Each lightmap texel a square of the checker; what isn't lightmapped is purple");
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")){
@@ -2574,6 +2824,7 @@ void Menu::render(){
   assetsWindow();
   messageWindow();
   importWindow();
+  bakeWindow();
   if (state.showDemo)
     ImGui::ShowDemoWindow(&state.showDemo);
   switch (state.dialog){
@@ -2594,7 +2845,12 @@ void Menu::render(){
   }
 }
 
+bool Menu::isBusy(){
+  return bakeState.running;
+}
+
 void Menu::release(){
+  stopBake();
   stopImportJob();
   thumbnails.clear();
 }

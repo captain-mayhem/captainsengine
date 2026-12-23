@@ -55,12 +55,21 @@ public:
   void render(Gfx::DrawContext& ctx, Scene& scene);
   //! the shadows of the last render
   const ShadowData& getData() const {return mData;}
+  //! whether the lit draws take the shadows of what doesn't move from the shadow masks (DrawContext::setShadowMask); off by default
+  /*! On, the views of a light with a baked shadow (Light::hasBakedShadow)
+      leave out the casters in the shadow masks
+      (DrawContext::setLeaveOutBakedCasters): only what moves is drawn.
+      ForwardRenderer turns it on; the light prepass, which draws without
+      lightmaps, leaves it off. */
+  void setUseShadowMasks(bool use) {mUseShadowMasks = use;}
+  bool getUseShadowMasks() const {return mUseShadowMasks;}
 private:
   struct DeviceResources;
   std::unique_ptr<DeviceResources> mDevice;
   ShadowSettings mSettings;
   ShadowAtlas mAtlas;
   ShadowData mData;
+  bool mUseShadowMasks = false;
 };
 
 }

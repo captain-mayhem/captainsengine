@@ -19,7 +19,13 @@ void main(){
 #endif
   color = cge_alphaMode(color);
 #ifdef CGE_LIGHTMAP
-  o_color = cge_shadeLightmapped(color, cge_surfaceNormal(v_normal), v_position, cge_lightmapLight(v_lightmapCoord));
+  vec3 baked = cge_lightmapLight(v_lightmapCoord);
+  if (cge_ambientFlags.w != 0){
+    o_color = vec4(cge_lightingView(baked, v_lightmapCoord, true), 1.0);
+    return;
+  }
+  cge_useShadowMask(v_lightmapCoord);
+  o_color = cge_shadeLightmapped(color, cge_surfaceNormal(v_normal), v_position, baked);
 #else
   o_color = cge_shade(color, cge_surfaceNormal(v_normal), v_position);
 #endif

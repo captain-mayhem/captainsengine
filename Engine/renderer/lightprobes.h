@@ -48,10 +48,14 @@ struct CGE_API SphericalLight{
     lie along the axes. */
 class CGE_API LightProbeGrid{
 public:
+  //! the mixed lights a probe knows the shadows of (as SHADOW_MASK_CHANNELS in lightbaker.h)
+  static const int OCCLUSION_CHANNELS = 4;
   struct Probe{
     SphericalLight light;
     //! how far it sees towards +x, -x, +y, -y, +z, -z (at most to the next probe matters); 0 inside geometry
     float reach[6] = {0, 0, 0, 0, 0, 0};
+    //! how much of the mixed lights' light reaches it, by their channel of the shadow masks (LightBakeResult::shadowMaskChannels); 1: all
+    float occlusion[OCCLUSION_CHANNELS] = {1, 1, 1, 1};
   };
   //! no probes
   LightProbeGrid();
@@ -72,10 +76,13 @@ public:
   Vec3f getPosition(int index) const;
   //! the light at a point: between the eight probes around it that see it; outside the grid that of its border
   SphericalLight sample(const Vec3f& position) const;
+  //! the same, and the occlusion there (Probe::occlusion, OCCLUSION_CHANNELS of them), weighted as the light
+  SphericalLight sample(const Vec3f& position, float occlusion[OCCLUSION_CHANNELS]) const;
 
   //! writes the probes into a file (binary, little endian); false if it can't
   bool save(const std::string& path) const;
   //! reads a file (an asset) that save wrote; false (with the reason; the probes stay) if it isn't one
+  /*! Files of version 1 (before the occlusion) are read with the occlusion 1. */
   bool load(const std::string& path, std::string* error = nullptr);
 private:
   Vec3f mOrigin;

@@ -894,6 +894,88 @@ TEST_F(Drawing, LightmappedSurfacesTakeOnlyTheHighlightsOfStaticLights){
   }
 }
 
+TEST_F(Drawing, ShadowMasksHideTheLightOfMixedLightsWhereTheirShadowsAre){
+  //as LightmappedSurfacesTakeOnlyTheHighlightsOfStaticLights, with a shadow
+  //mask over the quad: the left pixel in its channel's shadow (0), the right
+  //lit (255). A mixed light with a baked shadow (its channel) adds no light
+  //on the left, not even its highlight: the lightmap's (189, 138, 0); on the
+  //right all of it. Without a channel the mask isn't taken
+  std::vector<Vec3f> light = {Vec3f(0.5f, 0.25f, 0), Vec3f(0.5f, 0.25f, 0)};
+  std::shared_ptr<MaterialTexture> lightmap = std::make_shared<MaterialTexture>(encodeRgbmImage(light, 2, 1), "lightmap");
+  std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+  ASSERT_NE(model, nullptr);
+  Model* quad = dynamic_cast<Model*>(model->findNode("lightmapped"));
+  ASSERT_NE(quad, nullptr);
+  quad->setLightmap(lightmap);
+  for (int channel : {0, 2, -1}){
+    SCOPED_TRACE(channel);
+    std::unique_ptr<Image> maskImage(new Image(4, 2, 1));
+    maskImage->allocateData();
+    for (int c = 0; c < 4; ++c){
+      maskImage->getData()[c] = c == channel ? 0 : 255;
+      maskImage->getData()[4+c] = 255;
+    }
+    quad->setShadowMask(std::make_shared<MaterialTexture>(std::move(maskImage), "mask"));
+    Light sun(Light::Directional, Vec3f(0, 0, 1));
+    sun.setMobility(Light::Mixed);
+    sun.setShadowMaskChannel(channel);
+    auto rt = target(2, 1);
+    begin(rt.get());
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    ctx_->setLights({&sun});
+    model->render(*ctx_);
+    EXPECT_EQ(ctx_->getShadowMask(), nullptr);
+    ctx_->clearLights();
+    end();
+    std::vector<Pixel> pixels = read(rt.get());
+    if (channel >= 0)
+      EXPECT_TRUE(isNear(pixels[0], 189, 138, 0, 3));
+    else
+      EXPECT_TRUE(isNear(pixels[0], 255, 255, 252, 3));
+    EXPECT_TRUE(isNear(pixels[1], 255, 255, 252, 3));
+  }
+}
+
+TEST_F(Drawing, LightingViewsShowTheBakedLightAloneAndTheTexelDensity){
+  //the lightmapped quad of LightmapsLightSurfacesInPlaceOfTheAmbientLight:
+  //the baked light alone is (0.5, 0.25, 0) as sRGB roughly is (^1/2.2):
+  //(186, 136, 0), whatever lights and materials there are; the texel
+  //density a checker of the lightmap's texels (2 by 1 on 2 pixels: one
+  //dark, one bright); surfaces without a lightmap flat purple
+  std::vector<Vec3f> light = {Vec3f(0.5f, 0.25f, 0), Vec3f(0.5f, 0.25f, 0)};
+  std::shared_ptr<MaterialTexture> lightmap = std::make_shared<MaterialTexture>(encodeRgbmImage(light, 2, 1), "lightmap");
+  std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+  ASSERT_NE(model, nullptr);
+  Model* quad = dynamic_cast<Model*>(model->findNode("lightmapped"));
+  ASSERT_NE(quad, nullptr);
+  auto draw = [&](DrawContext::LightingView view){
+    Light sun(Light::Directional, Vec3f(0, 0, 1));
+    auto rt = target(2, 1);
+    begin(rt.get());
+    ctx_->setLightingView(view);
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    ctx_->setLights({&sun});
+    model->render(*ctx_);
+    ctx_->clearLights();
+    ctx_->setLightingView(DrawContext::LightingView::Lit);
+    end();
+    return read(rt.get());
+  };
+  std::vector<Pixel> purple = draw(DrawContext::LightingView::TexelDensity);
+  if (!ctx_)
+    return;
+  for (const Pixel& p : purple)
+    EXPECT_TRUE(isNear(p, 115, 64, 115, 3)) << (int)p.r << " " << (int)p.g << " " << (int)p.b;
+  quad->setLightmap(lightmap);
+  for (const Pixel& p : draw(DrawContext::LightingView::BakedLight))
+    EXPECT_TRUE(isNear(p, 186, 136, 0, 3)) << (int)p.r << " " << (int)p.g << " " << (int)p.b;
+  std::vector<Pixel> checker = draw(DrawContext::LightingView::TexelDensity);
+  EXPECT_GT(std::abs(checker[0].r-checker[1].r), 40) << (int)checker[0].r << " " << (int)checker[1].r;
+  //and lit again as before
+  for (const Pixel& p : draw(DrawContext::LightingView::Lit))
+    EXPECT_TRUE(isNear(p, 255, 255, 252, 3));
+}
+
 TEST_F(Drawing, TheLightFromEverywhereLightsSurfacesByTheirWorldNormal){
   //the white rough quad under a surrounding of linear (0.5, 0.25, 0) as in
   //LightmapsLightSurfacesInPlaceOfTheAmbientLight: the same colours. Then
@@ -1441,6 +1523,47 @@ TEST_F(ShadowDrawing, NodesThatDontCastShadowsLeaveThemOut){
   if (!ctx_)
     return;
   EXPECT_GT(pixels[floorPixel(-2.5f, 0, kSize)].r, 120);
+}
+
+TEST_F(ShadowDrawing, LightmappedCastersWithShadowMasksLeaveTheShadowMapsOfLightsWithBakedShadows){
+  //as AlphaMasksCastShadowsWithHoles, with the lightmapped quad: its shadow
+  //is in its shadow mask, so the real-time shadows leave it out for a mixed
+  //light with a channel, not for one without, nor without the mask
+  std::unique_ptr<ModelFile> quadFile = ModelFile::load("gltf/quad_lightmap.gltf");
+  ASSERT_NE(quadFile, nullptr);
+  Model* quad = dynamic_cast<Model*>(quadFile->findNode("lightmapped"));
+  ASSERT_NE(quad, nullptr);
+  std::vector<Vec3f> light = {Vec3f(0.5f, 0.5f, 0.5f), Vec3f(0.5f, 0.5f, 0.5f)};
+  quad->setLightmap(std::make_shared<MaterialTexture>(encodeRgbmImage(light, 2, 1), "lightmap"));
+  std::unique_ptr<Image> maskImage(new Image(4, 1, 1));
+  maskImage->allocateData();
+  for (int c = 0; c < 4; ++c)
+    maskImage->getData()[c] = 255;
+  std::shared_ptr<MaterialTexture> mask = std::make_shared<MaterialTexture>(std::move(maskImage), "mask");
+  shadows_.setUseShadowMasks(true);
+  auto shadowAt = [&](int channel, bool masked){
+    quad->setShadowMask(masked ? mask : nullptr);
+    Light sun(Light::Directional, Vec3f(1, 0, 1));
+    sun.setMobility(Light::Mixed);
+    sun.setShadowMaskChannel(channel);
+    std::vector<Pixel> pixels = drawShadows(sun, [&](DrawContext& ctx){
+      ctx.model().push();
+      ctx.model().translate(-2, -1, 1);
+      ctx.model().scale(2, 2, 1);
+      quadFile->render(ctx);
+      ctx.model().pop();
+    });
+    return pixels.empty() ? 0 : (int)pixels[floorPixel(-2.5f, 0, kSize)].r;
+  };
+  int baked = shadowAt(0, true);
+  if (!ctx_)
+    return;
+  EXPECT_GT(baked, 120);
+  EXPECT_LT(shadowAt(-1, true), 10);
+  EXPECT_LT(shadowAt(0, false), 10);
+  //without shadow masks (the light prepass) it casts its shadow
+  shadows_.setUseShadowMasks(false);
+  EXPECT_LT(shadowAt(0, true), 10);
 }
 
 TEST_F(Drawing, ForwardAndLightPrepassShadowTheSame){

@@ -26,7 +26,7 @@ public:
   enum Mobility{
     //! drawn in real time only (the default)
     Movable,
-    //! its bounced light is baked; its direct light is drawn in real time everywhere
+    //! its bounced light is baked, its shadows of what doesn't move too (setShadowMaskChannel); its direct light is drawn in real time everywhere
     Mixed,
     //! baked: lightmapped surfaces take only its specular light in real time, the rest from the lightmap
     Static
@@ -54,6 +54,15 @@ public:
   //! whether the light is in the lightmaps; Movable by default
   void setMobility(Mobility mobility) { mMobility = mobility; }
   Mobility getMobility() const { return mMobility; }
+  //! a mixed light's channel of the level's shadow masks (0 to 3), which hold its shadows of what doesn't move; -1: none
+  /*! Set by the bake (bakeLevel). Drawn with one, a lightmapped surface
+      takes the light's shadow from its shadow mask and a model that isn't
+      lightmapped from the light probes' occlusion, and the real-time
+      shadow map only has what isn't baked (ShadowMaps). */
+  void setShadowMaskChannel(int channel) { mShadowMaskChannel = channel >= 0 && channel < 4 ? channel : -1; }
+  int getShadowMaskChannel() const { return mShadowMaskChannel; }
+  //! whether the light's baked shadow is in the shadow masks: a mixed light with a channel
+  bool hasBakedShadow() const { return mMobility == Mixed && mShadowMaskChannel >= 0; }
   //! the size of the light's source, for the lightmaps' soft shadows
   /*! A point or spot light's bulb radius, in world units; a directional
       light's angular radius, in degrees (the sun's, kDefaultSunRadius, by
@@ -94,6 +103,7 @@ protected:
   Color mColor;
   bool mCastShadows = false;
   Mobility mMobility = Movable;
+  int mShadowMaskChannel = -1;
   float mSourceRadius = 0;
   float mShadowBias = kDefaultShadowBias;
   float mShadowNormalOffset = kDefaultShadowNormalOffset;

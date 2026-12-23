@@ -701,6 +701,194 @@ TEST(LightBaker, PacksMeshesIntoAtlasesApart){
   EXPECT_EQ(error, "cancelled");
 }
 
+TEST(LightBaker, MixedLightsBakeTheirShadowsAndBouncesButNotTheirDirectLight){
+  //a floor 1 below and a ceiling 1 above, a spot light at 0.9 straight down, and a box above the floor that blocks
+  //its light: its shadow on the floor reaches out to 0.2*1.9/1.1 = 0.345
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, -1);
+  std::unique_ptr<Mesh> ceiling = flat(-1, -1, 1, 1, 1, false);
+  std::unique_ptr<Mesh> blocker = box(Vec3f(-0.2f, -0.6f, -0.2f), Vec3f(0.2f, -0.2f, 0.2f));
+  std::vector<LightBakeInstance> instances = {instance(floor.get()), instance(ceiling.get()), instance(blocker.get(), false)};
+  Light spot(Vec3f(0, 0.9f, 0), Vec3f(0, -1, 0), 30);
+  spot.setAttenuation(0);
+  spot.setSourceRadius(0);
+  LightBakeSettings settings;
+  settings.bounces = 1;
+  settings.bounceSamples = 16;
+  settings.denoise = 0;
+  settings.probeSpacing = 0.25f;
+  settings.probeSamples = 64;
+  LightBakeResult baked, mixed;
+  std::string error;
+  spot.setMobility(Light::Static);
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, baked, LightBakeProgress(), &error)) << error;
+  EXPECT_TRUE(baked.shadowMasks.empty());
+  EXPECT_TRUE(baked.shadowMaskImages.empty());
+  EXPECT_EQ(baked.shadowMaskChannels, std::vector<int>{-1});
+  spot.setMobility(Light::Mixed);
+  ASSERT_TRUE(bakeLightmaps(instances, {&spot}, settings, mixed, LightBakeProgress(), &error)) << error;
+  EXPECT_TRUE(mixed.warnings.empty());
+  ASSERT_EQ(mixed.shadowMaskChannels, std::vector<int>{0});
+  ASSERT_EQ(mixed.shadowMasks.size(), mixed.light.size());
+  ASSERT_EQ(mixed.shadowMaskImages.size(), mixed.images.size());
+  //the ceiling's light is the floor's bounced light, the same in both
+  Vec3f ceilingLight = meanLight(baked, 1);
+  EXPECT_GT(ceilingLight.x, 0.05f);
+  EXPECT_NEAR(meanLight(mixed, 1).x, ceilingLight.x, 0.01f*ceilingLight.x);
+  //the floor's lacks the direct light; the mask holds where the spot's light reaches it
+  int atlas = mixed.places[0].atlas;
+  int width = mixed.widths[atlas];
+  const Image& image = *mixed.shadowMaskImages[atlas];
+  int shadowed = 0, lit = 0;
+  forFloor(mixed, [&](int x, int y, const Vec3f& p, const Vec3f& light){
+    size_t texel = (size_t)y*width+x;
+    Vec3f direct = baked.light[atlas][texel]-light;
+    const float* mask = &mixed.shadowMasks[atlas][texel*SHADOW_MASK_CHANNELS];
+    float edge = (std::max)(std::fabs(p.x), std::fabs(p.z));
+    float r = std::sqrt(p.x*p.x+p.z*p.z);
+    if (edge < 0.3f){
+      EXPECT_NEAR(direct.x, 0.0f, 1e-4f) << x << " " << y;
+      EXPECT_EQ(mask[0], 0.0f) << x << " " << y;
+      EXPECT_EQ(image.getPixelChannel(x, y, 0), 0) << x << " " << y;
+      ++shadowed;
+    }
+    else if (edge > 0.4f && r < 1.0f){
+      EXPECT_NEAR(direct.x, 1.9f/std::sqrt(1.9f*1.9f+r*r), 1e-3f) << x << " " << y;
+      EXPECT_EQ(mask[0], 1.0f) << x << " " << y;
+      EXPECT_EQ(image.getPixelChannel(x, y, 0), 255) << x << " " << y;
+      ++lit;
+    }
+    //the channels without a light are 1
+    for (int c = 1; c < SHADOW_MASK_CHANNELS; ++c){
+      EXPECT_EQ(mask[c], 1.0f) << x << " " << y;
+      EXPECT_EQ(image.getPixelChannel(x, y, c), 255) << x << " " << y;
+    }
+  });
+  EXPECT_GT(shadowed, 25);
+  EXPECT_GT(lit, 100);
+  //the probes: occlusion in the spot's channel, without the spot's direct light. Under the box at y -0.875 the shadow
+  //reaches out to 0.2*1.775/1.5 = 0.237; at x 0.625 the light passes the box at 0.39
+  ASSERT_EQ(mixed.probes.getNumProbes(), baked.probes.getNumProbes());
+  ASSERT_GT(mixed.probes.getNumProbes(), 0);
+  auto probeAt = [&](const LightProbeGrid& probes, const Vec3f& at) -> const LightProbeGrid::Probe&{
+    int nearest = 0;
+    for (int i = 0; i < probes.getNumProbes(); ++i){
+      if ((probes.getPosition(i)-at).length() < (probes.getPosition(nearest)-at).length())
+        nearest = i;
+    }
+    EXPECT_LT((probes.getPosition(nearest)-at).length(), 1e-4f);
+    return probes.getProbe(nearest);
+  };
+  Vec3f under(0.125f, -0.875f, 0.125f), beside(0.625f, -0.875f, 0.125f);
+  EXPECT_EQ(probeAt(mixed.probes, under).occlusion[0], 0.0f);
+  EXPECT_EQ(probeAt(mixed.probes, beside).occlusion[0], 1.0f);
+  EXPECT_EQ(probeAt(mixed.probes, beside).occlusion[1], 1.0f);
+  EXPECT_EQ(probeAt(baked.probes, under).occlusion[0], 1.0f);
+  //from above only the spot (the ceiling has no light of its own); from below the floor's light, bounced, in both
+  EXPECT_GT(probeAt(baked.probes, beside).light.evaluate(Vec3f(0, 1, 0)).x, 0.5f);
+  EXPECT_NEAR(probeAt(mixed.probes, beside).light.evaluate(Vec3f(0, 1, 0)).x, 0.0f, 0.02f);
+  float bounced = probeAt(baked.probes, beside).light.evaluate(Vec3f(0, -1, 0)).x;
+  EXPECT_GT(bounced, 0.1f);
+  EXPECT_NEAR(probeAt(mixed.probes, beside).light.evaluate(Vec3f(0, -1, 0)).x, bounced, 0.05f*bounced);
+}
+
+TEST(LightBaker, MixedLightsThatReachEachOtherGetDifferentChannels){
+  std::unique_ptr<Mesh> floor = flat(-1, -1, 1, 1, 0);
+  LightBakeSettings settings;
+  settings.texelsPerUnit = 2;
+  settings.bounces = 0;
+  settings.probeSpacing = 0;
+  //five lights that reach everywhere: the fifth finds no channel free
+  std::vector<std::unique_ptr<Light>> owned;
+  std::vector<const Light*> lights;
+  for (int i = 0; i < 5; ++i){
+    owned.emplace_back(new Light(Light::Point, Vec3f(0.1f*i, 1, 0)));
+    owned.back()->setAttenuation(0);
+    owned.back()->setMobility(Light::Mixed);
+    lights.push_back(owned.back().get());
+  }
+  LightBakeResult result;
+  std::string error;
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, lights, settings, result, LightBakeProgress(), &error)) << error;
+  EXPECT_EQ(result.shadowMaskChannels, (std::vector<int>{0, 1, 2, 3, -1}));
+  ASSERT_EQ(result.warnings.size(), 1u);
+  EXPECT_NE(result.warnings[0].find("shadow masks"), std::string::npos) << result.warnings[0];
+  //lights with radii that don't reach each other share a channel; a static light has none, a directional one reaches all
+  Light still(Light::Point, Vec3f(0, 1, 0));
+  Light left(Light::Point, Vec3f(-10, 1, 0)), right(Light::Point, Vec3f(10, 1, 0));
+  Light sun(Light::Directional, Vec3f(0, 1, 0));
+  for (Light* light : {&left, &right, &sun})
+    light->setMobility(Light::Mixed);
+  left.setRadius(5);
+  right.setRadius(5);
+  still.setMobility(Light::Static);
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {&still, &left, &right, &sun}, settings, result, LightBakeProgress(), &error)) << error;
+  EXPECT_EQ(result.shadowMaskChannels, (std::vector<int>{-1, 0, 0, 1}));
+  EXPECT_TRUE(result.warnings.empty());
+  //nearer, they overlap
+  right.setPosition(Vec4f(-4, 1, 0, 1));
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {&left, &right}, settings, result, LightBakeProgress(), &error)) << error;
+  EXPECT_EQ(result.shadowMaskChannels, (std::vector<int>{0, 1}));
+}
+
+TEST(LightBaker, LevelsKeepTheirShadowMasksAndTheMixedLightsChannels){
+  std::string file = tempFile("cge_bake_masked_floor.gltf");
+  {
+    std::unique_ptr<ModelFile> model = ModelFile::create();
+    std::unique_ptr<Mesh> mesh = flat(-1, -1, 1, 1, 0, true, false);
+    mesh->setName("floor");
+    model->getRoot()->addChild(new Model(model->addMesh(std::move(mesh))));
+    std::string error;
+    ASSERT_TRUE(model->save(file, &error)) << error;
+  }
+  Level level;
+  std::string error;
+  SceneNode* floorNode = level.addModel(file, nullptr, &error);
+  ASSERT_NE(floorNode, nullptr) << error;
+  floorNode->setName("floor");
+  SceneNode* sunNode = level.addLight(Light::Directional);
+  sunNode->setName("sun");
+  sunNode->setTrafo(Matrix(Matrix::Rotation, Vec3f(1, 0, 0), -kPi/2));
+  Light* sun = level.getInfo(sunNode)->light;
+  sun->setMobility(Light::Mixed);
+  level.updateLights();
+  LightBakeSettings settings;
+  settings.bounces = 0;
+  settings.probeSpacing = 0;
+  LevelBakeReport report;
+  std::string prefix = tempFile("cge_bake_masked");
+  ASSERT_TRUE(bakeLevel(level, prefix, settings, report, LightBakeProgress(), &error)) << error;
+  EXPECT_EQ(report.mixedLights, 1);
+  EXPECT_EQ(report.maskedLights, 1);
+  ASSERT_EQ(report.shadowMaskFiles.size(), 1u);
+  EXPECT_EQ(report.shadowMaskFiles[0], prefix+"_shadowmask0.png");
+  EXPECT_TRUE(std::filesystem::exists(report.shadowMaskFiles[0]));
+  EXPECT_EQ(sun->getShadowMaskChannel(), 0);
+  EXPECT_TRUE(sun->hasBakedShadow());
+  Model* placed = level.getLightmapModels(floorNode)[0];
+  EXPECT_NE(placed->getShadowMask(), nullptr);
+  EXPECT_EQ(placed->getShadowMask(), level.getShadowMask(0));
+  //through the level's file
+  std::string path = tempFile("cge_bake_masked.json");
+  ASSERT_TRUE(level.save(path, &error)) << error;
+  Level loaded;
+  ASSERT_TRUE(loaded.load(path, &error)) << error;
+  ASSERT_EQ(loaded.getShadowMaskFiles().size(), 1u);
+  EXPECT_EQ(loaded.getShadowMaskFiles()[0], std::filesystem::path(report.shadowMaskFiles[0]).generic_string());
+  SceneNode* loadedSun = loaded.findNode("sun");
+  ASSERT_NE(loadedSun, nullptr);
+  EXPECT_EQ(loaded.getInfo(loadedSun)->light->getShadowMaskChannel(), 0);
+  EXPECT_NE(loaded.getLightmapModels(loaded.findNode("floor"))[0]->getShadowMask(), nullptr);
+  //baked again as a static light: the masks and the channel are gone
+  Light* loadedLight = loaded.getInfo(loadedSun)->light;
+  loadedLight->setMobility(Light::Static);
+  ASSERT_TRUE(bakeLevel(loaded, prefix, settings, report, LightBakeProgress(), &error)) << error;
+  EXPECT_EQ(report.mixedLights, 0);
+  EXPECT_TRUE(report.shadowMaskFiles.empty());
+  EXPECT_TRUE(loaded.getShadowMaskFiles().empty());
+  EXPECT_EQ(loadedLight->getShadowMaskChannel(), -1);
+  EXPECT_EQ(loaded.getLightmapModels(loaded.findNode("floor"))[0]->getShadowMask(), nullptr);
+}
+
 TEST(LightBaker, BakesALevelAndGivesItsModelFilesLightmapCoordinates){
   //a floor model without lightmap coordinates
   std::string file = tempFile("cge_bake_floor.gltf");
@@ -861,19 +1049,26 @@ TEST(LightBaker, RewrittenModelFilesGoOnNamingTheirTextures){
 }
 
 TEST(LightBaker, LeavesModelFilesAsTheyAreIfWritingThemWouldLoseSomething){
-  //an animated model (the writer leaves animations out) and a floor with lightmap coordinates
+  //a quad whose texture file is missing (the writer would leave the texture out), and a floor with lightmap coordinates
   auto read = [](const std::string& path){
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   };
-  std::string animated = tempFile("cge_bake_animated.gltf");
+  std::string pictured = tempFile("cge_bake_pictured.gltf");
   std::vector<uint8> bytes;
-  ASSERT_TRUE(Assets::load("gltf/animated.gltf", bytes));
+  ASSERT_TRUE(Assets::load("gltf/quad_picture_file.gltf", bytes));
   std::string original(bytes.begin(), bytes.end());
   {
-    std::ofstream out(animated, std::ios::binary);
+    std::ofstream out(pictured, std::ios::binary);
     out << original;
   }
+  std::vector<uint8> buffer;
+  ASSERT_TRUE(Assets::load("gltf/quad_picture_file.bin", buffer));
+  {
+    std::ofstream out(tempFile("quad_picture_file.bin"), std::ios::binary);
+    out.write((const char*)buffer.data(), (std::streamsize)buffer.size());
+  }
+  std::remove(tempFile("picture.png").c_str());
   std::string floorFile = tempFile("cge_bake_lit_floor.gltf");
   {
     std::unique_ptr<ModelFile> model = ModelFile::create();
@@ -883,21 +1078,79 @@ TEST(LightBaker, LeavesModelFilesAsTheyAreIfWritingThemWouldLoseSomething){
   }
   Level level;
   std::string error;
+  ASSERT_NE(level.addModel(pictured, nullptr, &error), nullptr) << error;
+  ASSERT_NE(level.addModel(floorFile, nullptr, &error), nullptr) << error;
+  SceneNode* sun = level.addLight(Light::Directional);
+  level.getInfo(sun)->light->setMobility(Light::Static);
+  LevelBakeReport report;
+  ASSERT_TRUE(bakeLevel(level, tempFile("cge_bake_pictured_level"), LightBakeSettings(), report, LightBakeProgress(), &error)) << error;
+  EXPECT_TRUE(report.rewritten.empty());
+  EXPECT_EQ(report.meshes, 1);
+  bool said = false;
+  for (const std::string& warning : report.warnings)
+    said = said || (warning.find("cge_bake_pictured.gltf: not written again") != std::string::npos && warning.find("picture.png") != std::string::npos);
+  EXPECT_TRUE(said);
+  EXPECT_EQ(read(pictured), original);
+  //nor is the trial left behind
+  EXPECT_TRUE(read(tempFile("cge_bake_pictured.cge_bake_trial.gltf")).empty());
+}
+
+TEST(LightBaker, AnimatedModelFilesGetLightmapCoordinatesAndKeepTheirAnimations){
+  //a rigid part that an animation turns (as a robot's head), without lightmap coordinates
+  std::string animated = tempFile("cge_bake_animated.gltf");
+  std::string error;
+  {
+    std::unique_ptr<ModelFile> model = ModelFile::create();
+    Model* head = new Model(model->addMesh(flat(-0.5f, -0.5f, 0.5f, 0.5f, 1, true, false)));
+    head->setName("head");
+    model->getRoot()->addChild(head);
+    AnimationClip scan("scan");
+    ASSERT_TRUE(scan.addRotation("head", {0, 1, 2}, {Quaternion::identity(), Quaternion(0, 0.7071068f, 0, 0.7071068f),
+      Quaternion::identity()}));
+    model->addAnimation(scan);
+    ASSERT_TRUE(model->save(animated, &error)) << error;
+  }
+  std::unique_ptr<ModelFile> before = ModelFile::load(animated, &error);
+  ASSERT_NE(before, nullptr) << error;
+  ASSERT_FALSE(before->getAnimations().empty());
+  std::string floorFile = tempFile("cge_bake_lit_floor.gltf");
+  {
+    std::unique_ptr<ModelFile> model = ModelFile::create();
+    model->getRoot()->addChild(new Model(model->addMesh(flat(-1, -1, 1, 1, 0))));
+    ASSERT_TRUE(model->save(floorFile, &error)) << error;
+  }
+  Level level;
   ASSERT_NE(level.addModel(animated, nullptr, &error), nullptr) << error;
   ASSERT_NE(level.addModel(floorFile, nullptr, &error), nullptr) << error;
   SceneNode* sun = level.addLight(Light::Directional);
   level.getInfo(sun)->light->setMobility(Light::Static);
   LevelBakeReport report;
-  ASSERT_TRUE(bakeLevel(level, tempFile("cge_bake_animated_level"), LightBakeSettings(), report, LightBakeProgress(), &error)) << error;
-  EXPECT_TRUE(report.rewritten.empty());
-  EXPECT_EQ(report.meshes, 1);
-  bool said = false;
+  LightBakeSettings settings;
+  settings.bounces = 0;
+  settings.probeSpacing = 0;
+  ASSERT_TRUE(bakeLevel(level, tempFile("cge_bake_animated_level"), settings, report, LightBakeProgress(), &error)) << error;
+  std::string warnings;
   for (const std::string& warning : report.warnings)
-    said = said || (warning.find("cge_bake_animated.gltf: not written again") != std::string::npos && warning.find("animations") != std::string::npos);
-  EXPECT_TRUE(said);
-  EXPECT_EQ(read(animated), original);
-  //nor is the trial left behind
-  EXPECT_TRUE(read(tempFile("cge_bake_animated.cge_bake_trial.gltf")).empty());
+    warnings += warning+"\n";
+  ASSERT_EQ(report.rewritten.size(), 1u) << warnings;
+  EXPECT_NE(report.rewritten[0].find("cge_bake_animated.gltf"), std::string::npos);
+  std::unique_ptr<ModelFile> after = ModelFile::load(animated, &error);
+  ASSERT_NE(after, nullptr) << error;
+  EXPECT_TRUE(after->getWarnings().empty()) << after->getWarnings()[0];
+  for (const auto& mesh : after->getMeshes())
+    EXPECT_TRUE(mesh->hasLightmapCoords()) << mesh->getName();
+  ASSERT_EQ(after->getAnimations().size(), before->getAnimations().size());
+  for (size_t i = 0; i < after->getAnimations().size(); ++i){
+    const AnimationClip& a = before->getAnimations()[i];
+    const AnimationClip& b = after->getAnimations()[i];
+    EXPECT_EQ(a.getName(), b.getName());
+    EXPECT_FLOAT_EQ(a.getDuration(), b.getDuration());
+    ASSERT_EQ(a.getChannels().size(), b.getChannels().size());
+    for (size_t c = 0; c < a.getChannels().size(); ++c){
+      EXPECT_EQ(a.getChannels()[c].targetName, b.getChannels()[c].targetName);
+      EXPECT_EQ(a.getChannels()[c].values, b.getChannels()[c].values);
+    }
+  }
 }
 
 TEST(LightBaker, LevelsAndObjectTypesKeepTheStaticFlagAndTheSourceSize){

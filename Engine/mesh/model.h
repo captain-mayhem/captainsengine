@@ -78,6 +78,12 @@ public:
   const std::shared_ptr<MaterialTexture>& getLightmap() const {return mLightmap;}
   const Vec2f& getLightmapScale() const {return mLightmapScale;}
   const Vec2f& getLightmapOffset() const {return mLightmapOffset;}
+  //! the mixed lights' baked shadows at the lightmap's coordinates (DrawContext::setShadowMask); nullptr: none
+  /*! With one, the model draws the shadows of the lights with a baked
+      shadow (Light::hasBakedShadow) from it, and isn't drawn into their
+      shadow maps (DrawContext::setLeaveOutBakedCasters). Copies have none. */
+  void setShadowMask(const std::shared_ptr<MaterialTexture>& mask) {mShadowMask = mask;}
+  const std::shared_ptr<MaterialTexture>& getShadowMask() const {return mShadowMask;}
 protected:
   //! draws the mesh
   /*! The mesh's materials decide the textures. Submeshes without a
@@ -97,6 +103,7 @@ protected:
   std::vector<Material*> mMaterials;
   //! the lightmap and the place of the mesh's lightmap coordinates in it
   std::shared_ptr<MaterialTexture> mLightmap;
+  std::shared_ptr<MaterialTexture> mShadowMask;
   Vec2f mLightmapScale;
   Vec2f mLightmapOffset;
 };

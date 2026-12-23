@@ -106,6 +106,8 @@ public:
   Mesh* addMesh(std::unique_ptr<Mesh> mesh);
   //! takes over a material, for the meshes to use (Mesh::addMaterial with owned false); returns it
   Material* addMaterial(std::unique_ptr<Material> material);
+  //! adds an animation (e.g. made in code) to the file's; its channels name their nodes below the root
+  void addAnimation(const AnimationClip& clip);
   //! how save writes
   struct SaveOptions{
     //! .gltf: images from files in the file system (an absolute MaterialTexture::getPath) are referred to by their path relative to the model, not copied next to it
@@ -128,9 +130,14 @@ public:
       written as PNG. A texture whose image is only on the render device
       (MaterialTexture::getImage is nullptr) and not in a file is left out.
       In a .gltf, the images are files named after their files or textures.
-      Left out, with a warning each: skins (the joints and weights),
-      animations, models' own materials (Model::setMaterial) and opacity
-      texture files. warnings: what was left out, one message each. */
+      Skins are written with the joints and weights of the vertices (four
+      each), the joint nodes and their inverse bind matrices; a skin whose
+      joints aren't nodes of the file is left out. Animations are written
+      with their channels' keys and interpolation, and the nodes they move
+      with translation, rotation and scale (glTF allows no matrix there); a
+      channel whose node isn't found is left out. Left out, with a warning
+      each: models' own materials (Model::setMaterial) and opacity texture
+      files. warnings: what was left out, one message each. */
   bool save(const std::string& path, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr) const;
   //! writes the model as glTF 2.0 with options (see SaveOptions and the other save)
   bool save(const std::string& path, const SaveOptions& options, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr) const;

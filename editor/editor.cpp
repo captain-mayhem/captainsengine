@@ -4,6 +4,7 @@
 
 #include "editor.h"
 #include "graphics.h"
+#include "menu.h"
 
 #include "math/arcball.h"
 #include "math/ray.h"
@@ -93,6 +94,9 @@ void Editor::_keypress(int key){
     return;
   //Ctrl and the letters are the menus' shortcuts (menu.cpp)
   if (ImGui::GetCurrentContext() && ImGui::GetIO().KeyCtrl)
+    return;
+  //nothing changes the level while its lighting is baked
+  if (Menu::isBusy())
     return;
   Graphic* gfx = Graphic::instance();
   //W, A, S, D fly while the right button is held

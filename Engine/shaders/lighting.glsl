@@ -37,7 +37,9 @@ layout(std140) uniform CGE_Lights{
   vec4 cge_lightColor[CGE_MAX_LIGHTS];
   // x: the quadratic attenuation, y: the radius where the light ends (0: none),
   // z: 1 if its direct light is in the lightmaps (a static light), so
-  // lightmapped surfaces take only its specular light
+  // lightmapped surfaces take only its specular light, w: a mixed light's
+  // channel of the shadow masks plus 1 (0: none), whose baked shadow
+  // (cge_bakedShadow) joins its real-time one
   vec4 cge_lightAttenuation[CGE_MAX_LIGHTS];
 };
 
@@ -67,11 +69,21 @@ layout(std140) uniform CGE_Shadows{
 layout(std140) uniform CGE_Ambient{
   // x: 1 if there is one (else it is the material's ambient colour times the
   // lights' colours), y: 1 if it has the static lights' diffuse light (from
-  // light probes), so surfaces take only their specular light
+  // light probes), so surfaces take only their specular light, z: 1 if
+  // cge_probeOcclusion holds the probes' shadows of the mixed lights, w: what
+  // is drawn (DrawContext::LightingView): 0 the lit surfaces, 1 the baked
+  // light alone, 2 the lightmaps' texels as a checker
   ivec4 cge_ambientFlags;
   // spherical harmonics (CGE::SphericalLight), for normals in world space
   vec4 cge_ambientLight[9];
+  // the light probes' occlusion of the mixed lights, by their channel
+  vec4 cge_probeOcclusion;
 };
+
+// the baked shadows of the mixed lights at the surface being drawn, by their
+// channel: a lightmapped surface's shadow mask (cge_useShadowMask), else the
+// light probes' occlusion; 1 where there is none
+vec4 cge_bakedShadow = vec4(1.0);
 
 // texture slot 0 (Gfx::SLOT_TEXTURE)
 uniform sampler2D cge_texture;
@@ -80,6 +92,14 @@ uniform highp sampler2DShadow cge_shadowMap;
 #ifdef CGE_LIGHTMAP
 // texture slot 6 (Gfx::SLOT_LIGHTMAP): the lightmap, RGBM (renderer/lightmap.h)
 uniform sampler2D cge_lightmap;
+// texture slot 7 (Gfx::SLOT_SHADOW_MASK): the mixed lights' baked shadows, one
+// per channel, at the lightmap's coordinates (white without)
+uniform sampler2D cge_shadowMask;
+
+// the shadow mask at coord gives the mixed lights' baked shadows
+void cge_useShadowMask(vec2 coord){
+  cge_bakedShadow = texture(cge_shadowMask, coord);
+}
 
 // the largest light a lightmap's texel holds (CGE::LIGHTMAP_RANGE)
 #define CGE_LIGHTMAP_RANGE 8.0
@@ -230,6 +250,33 @@ float cge_shadow(int light, vec4 lightPos, vec3 position, vec3 normal, vec3 ligh
   return mix(cge_shadowLookup(view, p), 1.0, fade);
 }
 
+// how much of light's light reaches position: its real-time shadow and, for a
+// mixed light with a channel, the baked one (the shadows of what doesn't move,
+// which the real-time one leaves out); in view space as cge_shadow
+float cge_lightShadow(int light, vec3 position, vec3 normal, vec3 lightvec){
+  float shadow = cge_shadow(light, cge_lightPosition[light], position, normal, lightvec);
+  int channel = int(cge_lightAttenuation[light].w + 0.5);
+  if (channel > 0)
+    shadow = min(shadow, cge_bakedShadow[channel - 1]);
+  return shadow;
+}
+
+// a draw that isn't lit: the lightmaps' or the probes' light alone, or the
+// lightmap's texels (cge_ambientFlags.w), as a colour to show
+vec3 cge_lightingView(vec3 baked, vec2 lightmapCoord, bool lightmapped){
+  if (cge_ambientFlags.w == 1)
+    return pow(clamp(baked, 0.0, 1.0), vec3(1.0/2.2));
+  // not in the lightmaps: a flat purple
+  vec3 color = vec3(0.45, 0.25, 0.45);
+#ifdef CGE_LIGHTMAP
+  if (lightmapped){
+    vec2 texel = floor(lightmapCoord*vec2(textureSize(cge_lightmap, 0)));
+    color = mod(texel.x + texel.y, 2.0) < 0.5 ? vec3(0.85) : vec3(0.3);
+  }
+#endif
+  return color;
+}
+
 // colour lit by the lights (Phong, per pixel); normal and position in view
 // space. given: surrounding is the light from everywhere (linear), in place
 // of the ambient light; baked: the static lights' diffuse light is in it.
@@ -250,7 +297,7 @@ vec4 cge_shadeIn(vec4 color, vec3 normal, vec3 position, bool given, bool baked,
     if (NL > 0.0){
       spec = pow(max(dot(refl, eye), 0.0), cge_specular.w);
       if (att > 0.0)
-        att *= cge_shadow(i, cge_lightPosition[i], position, normal, lightvec);
+        att *= cge_lightShadow(i, position, normal, lightvec);
     }
     specular += cge_lightColor[i].rgb*spec*att;
     if (baked && cge_lightAttenuation[i].z != 0.0)
@@ -268,6 +315,10 @@ vec4 cge_shadeIn(vec4 color, vec3 normal, vec3 position, bool given, bool baked,
 // normal and position in view space
 vec4 cge_shade(vec4 color, vec3 normal, vec3 position){
   bool given = cge_ambientFlags.x != 0;
+  if (cge_ambientFlags.z != 0)
+    cge_bakedShadow = cge_probeOcclusion;
+  if (cge_ambientFlags.w != 0)
+    return vec4(cge_lightingView(given ? cge_ambientAt(normal) : vec3(0.0), vec2(0.0), false), 1.0);
   return cge_shadeIn(color, normal, position, given, cge_ambientFlags.y != 0, given ? cge_ambientAt(normal) : vec3(0.0));
 }
 

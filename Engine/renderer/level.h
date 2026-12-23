@@ -193,7 +193,7 @@ public:
   const std::vector<std::string>& getLightmapFiles() const {return mLightmapFiles;}
   //! the lightmap of an index (without an image if its file couldn't be read); nullptr if there's none
   std::shared_ptr<MaterialTexture> getLightmap(int index) const;
-  //! the level has no lightmaps any more, and its models no places in them
+  //! the level has no lightmaps (nor shadow masks) any more, and its models no places in them
   void clearLightmaps();
   //! a Model node of a model copy (the copy or a node of its model below it) draws its light from a lightmap
   /*! atlas: the lightmap's index (setLightmaps); -1: none. scale and
@@ -204,6 +204,17 @@ public:
   int getLightmapIndex(const Model* model) const;
   //! the Model nodes of a model copy that may have a place in a lightmap: the copy's own nodes, depth first, without level nodes below
   std::vector<Model*> getLightmapModels(const SceneNode* copy) const;
+  //! the level's shadow masks: RGBA image files (assets), one per lightmap by its index, read now, in place of the ones before
+  /*! The mixed lights' baked shadows (Light::setShadowMaskChannel). A
+      Model node with a place in lightmap i draws with shadow mask i
+      (Model::setShadowMask). Files that can't be read are left out (a
+      warning); their models draw without. Empty: none. False if one
+      couldn't be read. */
+  bool setShadowMasks(const std::vector<std::string>& files);
+  //! the shadow masks' files, as setShadowMasks was given them
+  const std::vector<std::string>& getShadowMaskFiles() const {return mShadowMaskFiles;}
+  //! the shadow mask of a lightmap's index; nullptr if there's none
+  std::shared_ptr<MaterialTexture> getShadowMask(int index) const;
 
   // --- the sky light and light probes ---
   //! the light from everywhere (Scene::setSkyLight): an sRGB colour times a strength; 0 (the default): none
@@ -299,6 +310,8 @@ private:
   std::vector<std::string> mLightmapFiles;
   //! one per file; one that couldn't be read has no image, so its models keep their places and draw without
   std::vector<std::shared_ptr<MaterialTexture>> mLightmaps;
+  std::vector<std::string> mShadowMaskFiles;
+  std::vector<std::shared_ptr<MaterialTexture>> mShadowMasks;
 };
 
 }

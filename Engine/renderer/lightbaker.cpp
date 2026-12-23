@@ -17,6 +17,7 @@
 #include "lightmap.h"
 #include "material.h"
 #include "scenenode.h"
+#include "shadows.h"
 #include "../image/image.h"
 #include "../image/loader.h"
 #include "../mesh/mesh.h"
@@ -161,8 +162,27 @@ Vec3f sampleAtlas(const std::vector<Vec3f>& light, int width, int height, float 
   return top*(1-ay)+bottom*ay;
 }
 
+//! a shadow mask's texel: how much of each channel's light reaches it
+struct MaskTexel{
+  float v[SHADOW_MASK_CHANNELS] = {1, 1, 1, 1};
+  MaskTexel operator+(const MaskTexel& o) const{
+    MaskTexel r;
+    for (int c = 0; c < SHADOW_MASK_CHANNELS; ++c)
+      r.v[c] = v[c]+o.v[c];
+    return r;
+  }
+  MaskTexel operator*(float f) const{
+    MaskTexel r;
+    for (int c = 0; c < SHADOW_MASK_CHANNELS; ++c)
+      r.v[c] = v[c]*f;
+    return r;
+  }
+  MaskTexel operator/(float f) const {return *this*(1/f);}
+};
+
 //! fills the texels that aren't valid with the mean of their valid neighbours', passes times outwards
-void dilate(std::vector<Vec3f>& light, std::vector<uint8_t> valid, int width, int height, int passes){
+template<class T>
+void dilate(std::vector<T>& light, std::vector<uint8_t> valid, int width, int height, int passes){
   for (int pass = 0; pass < passes; ++pass){
     std::vector<uint8_t> next = valid;
     for (int y = 0; y < height; ++y){
@@ -170,7 +190,7 @@ void dilate(std::vector<Vec3f>& light, std::vector<uint8_t> valid, int width, in
         size_t index = (size_t)y*width+x;
         if (valid[index])
           continue;
-        Vec3f sum(0, 0, 0);
+        T sum = light[index]*0.0f;
         int count = 0;
         for (int dy = -1; dy <= 1; ++dy){
           for (int dx = -1; dx <= 1; ++dx){
@@ -439,6 +459,7 @@ bool fillProbes(LightProbeGrid& probes, std::vector<uint8_t> inside, int& count)
         continue;
       int x[3] = {i%probes.getCount(0), i/probes.getCount(0)%probes.getCount(1), i/probes.getCount(0)/probes.getCount(1)};
       SphericalLight sum;
+      float occlusion[LightProbeGrid::OCCLUSION_CHANNELS] = {0, 0, 0, 0};
       int found = 0;
       for (int k = 0; k < 6; ++k){
         int n[3] = {x[0], x[1], x[2]};
@@ -448,6 +469,8 @@ bool fillProbes(LightProbeGrid& probes, std::vector<uint8_t> inside, int& count)
         int other = probes.getIndex(n[0], n[1], n[2]);
         if (!inside[other]){
           sum.add(probes.getProbe(other).light);
+          for (int c = 0; c < LightProbeGrid::OCCLUSION_CHANNELS; ++c)
+            occlusion[c] += probes.getProbe(other).occlusion[c];
           ++found;
         }
       }
@@ -455,6 +478,8 @@ bool fillProbes(LightProbeGrid& probes, std::vector<uint8_t> inside, int& count)
         SphericalLight light;
         light.add(sum, 1.0f/found);
         probes.getProbe(i).light = light;
+        for (int c = 0; c < LightProbeGrid::OCCLUSION_CHANNELS; ++c)
+          probes.getProbe(i).occlusion[c] = occlusion[c]/found;
         next[i] = 0;
         --left;
       }
@@ -845,13 +870,20 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     Vec3f spot;
     float cutoff;
     float source;
+    //! drawn in real time: its direct light isn't baked, its shadow is in the shadow masks' channel
+    bool mixed = false;
+    int channel = -1;
   };
   std::vector<BakeLight> bakeLights;
-  for (const Light* light : lights){
+  result.shadowMaskChannels.assign(lights.size(), -1);
+  std::vector<int> lightIndex;
+  for (size_t l = 0; l < lights.size(); ++l){
+    const Light* light = lights[l];
     if (!light)
       continue;
     BakeLight bake;
     bake.light = light;
+    bake.mixed = light->getMobility() == Light::Mixed;
     const Color& color = light->getColor();
     bake.color = Vec3f(srgbToLinear(color.r), srgbToLinear(color.g), srgbToLinear(color.b));
     Vec4f pos = light->getPosition();
@@ -867,40 +899,76 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     bake.cutoff = light->getType() == Light::Spot ? light->getCutoff()/180.0f*kPi : kPi;
     bake.source = bake.directional ? light->getSourceRadius()/180.0f*kPi : light->getSourceRadius();
     bakeLights.push_back(bake);
+    lightIndex.push_back((int)l);
+  }
+  //the mixed lights' channels: the first free one among those of the lights they overlap (a directional light overlaps all)
+  int maskedLights = 0;
+  for (size_t i = 0; i < bakeLights.size(); ++i){
+    BakeLight& bake = bakeLights[i];
+    if (!bake.mixed)
+      continue;
+    bool used[SHADOW_MASK_CHANNELS] = {false, false, false, false};
+    float range = bake.directional ? kFar : shadowRange(*bake.light, kFar);
+    for (size_t j = 0; j < i; ++j){
+      const BakeLight& other = bakeLights[j];
+      if (other.channel < 0)
+        continue;
+      float otherRange = other.directional ? kFar : shadowRange(*other.light, kFar);
+      bool overlap = bake.directional || other.directional || range >= kFar || otherRange >= kFar ||
+        (bake.position-other.position).length() < range+otherRange;
+      if (overlap)
+        used[other.channel] = true;
+    }
+    for (int c = 0; c < SHADOW_MASK_CHANNELS && bake.channel < 0; ++c){
+      if (!used[c])
+        bake.channel = c;
+    }
+    if (bake.channel < 0)
+      result.warnings.push_back("a mixed light overlaps "+std::to_string(SHADOW_MASK_CHANNELS)+
+        " others: its shadows aren't in the shadow masks (they stay real-time, static models casting too)");
+    else{
+      result.shadowMaskChannels[lightIndex[i]] = bake.channel;
+      ++maskedLights;
+    }
   }
   int samples = (std::max)(settings.shadowSamples, 1);
   float sceneEps = 1e-5f*(1+sceneSize);
 
-  //a light's direct light at position, with the shading normal; the shadow rays leave from front, or for
-  //a double-sided surface lit from behind from back; count: the rays to a light with a source of a size
-  auto lightFrom = [&](const BakeLight& bake, const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng){
-    const Vec3f none(0, 0, 0);
+  //the way from position to a light: the direction, the cosine with the shading normal, the falloff, and where the
+  //shadow rays leave from (front, or for a double-sided surface lit from behind back); false if the light doesn't reach
+  struct LightPath{
     Vec3f toLight;
-    float distance = kFar;
+    float cosine = 0;
     float att = 1;
+    Vec3f from;
+  };
+  auto pathTo = [&](const BakeLight& bake, const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, LightPath& path){
     if (bake.directional)
-      toLight = bake.position;
+      path.toLight = bake.position;
     else{
       Vec3f delta = bake.position-position;
-      distance = delta.length();
+      float distance = delta.length();
       if (distance <= 0)
-        return none;
-      toLight = delta/distance;
-      float cosine = (std::max)(-1.0f, (std::min)(1.0f, (toLight*-1.0f).dot(bake.spot)));
+        return false;
+      path.toLight = delta/distance;
+      float cosine = (std::max)(-1.0f, (std::min)(1.0f, (path.toLight*-1.0f).dot(bake.spot)));
       if (std::acos(cosine) > bake.cutoff)
-        return none;
-      att = bake.light->falloff(distance);
+        return false;
+      path.att = bake.light->falloff(distance);
+      if (path.att <= 0)
+        return false;
     }
-    float cosine = normal.dot(toLight);
+    path.cosine = normal.dot(path.toLight);
     //a double-sided surface is lit on the side that faces the light (the rays leave from there)
-    Vec3f from = front;
-    if (cosine < 0 && back){
-      cosine = -cosine;
-      from = *back;
+    path.from = front;
+    if (path.cosine < 0 && back){
+      path.cosine = -path.cosine;
+      path.from = *back;
     }
-    if (cosine <= 0 || att <= 0)
-      return none;
-    //the share of the light's source that is seen
+    return true;
+  };
+  //the share of the light's source that is seen from a point; count: the rays to a light with a source of a size
+  auto visibility = [&](const BakeLight& bake, const Vec3f& from, const Vec3f& toLight, int count, Rng& rng){
     int rays = bake.source > 0 ? count : 1;
     int seen = 0;
     Vec3f lt, lb;
@@ -940,14 +1008,23 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       if (!bvh.occluded(from, dir, reach, filter))
         ++seen;
     }
-    float visibility = (float)seen/rays;
-    return bake.color*(cosine*att*visibility);
+    return (float)seen/rays;
   };
-  //all lights' direct light there
-  auto directLight = [&](const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng){
+  //a light's direct light at position, with the shading normal
+  auto lightFrom = [&](const BakeLight& bake, const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng){
+    LightPath path;
+    if (!pathTo(bake, position, normal, front, back, path) || path.cosine <= 0)
+      return Vec3f(0, 0, 0);
+    return bake.color*(path.cosine*path.att*visibility(bake, path.from, path.toLight, count, rng));
+  };
+  //the lights' direct light there: all of them, or the ones baked (not mixed)
+  auto directLight = [&](const Vec3f& position, const Vec3f& normal, const Vec3f& front, const Vec3f* back, int count, Rng& rng,
+      bool bakedOnly = false){
     Vec3f light(0, 0, 0);
-    for (const BakeLight& bake : bakeLights)
-      light = light+lightFrom(bake, position, normal, front, back, count, rng);
+    for (const BakeLight& bake : bakeLights){
+      if (!bakedOnly || !bake.mixed)
+        light = light+lightFrom(bake, position, normal, front, back, count, rng);
+    }
     return light;
   };
 
@@ -972,9 +1049,13 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
     return covered || backDistance >= 0;
   };
 
-  //the direct light at a texel; valid: false if it is inside other geometry. A texel whose surface goes on behind
-  //another one (a ceiling's bars above its tiles) moves its point past that one's back, onto the part that is seen
-  auto shade = [&](Texel& texel, uint32_t seed, bool& valid){
+  //the baked lights' direct light at a texel; valid: false if it is inside other geometry. A texel whose surface goes
+  //on behind another one (a ceiling's bars above its tiles) moves its point past that one's back, onto the part that
+  //is seen. mixed: the mixed lights' direct light (for the bounces); mask: the share of each channel's light that
+  //reaches it
+  auto shade = [&](Texel& texel, uint32_t seed, bool& valid, Vec3f& mixed, MaskTexel& mask){
+    mixed = Vec3f(0, 0, 0);
+    mask = MaskTexel();
     float offset = texel.size*0.05f+sceneEps;
     Vec3f origin = texel.position+texel.away*offset;
     Vec3f toBack;
@@ -1005,7 +1086,22 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       return Vec3f(0, 0, 0);
     Rng rng(seed);
     Vec3f back = texel.position-texel.away*offset;
-    return directLight(texel.position, texel.normal, origin, texel.twoSided ? &back : nullptr, samples, rng);
+    const Vec3f* behind = texel.twoSided ? &back : nullptr;
+    Vec3f light = directLight(texel.position, texel.normal, origin, behind, samples, rng, true);
+    for (const BakeLight& bake : bakeLights){
+      if (!bake.mixed)
+        continue;
+      //the mask also where the surface faces away (its filtering at the terminator), not where the light doesn't reach
+      LightPath path;
+      if (!pathTo(bake, texel.position, texel.normal, origin, behind, path))
+        continue;
+      float seen = visibility(bake, path.from, path.toLight, samples, rng);
+      if (bake.channel >= 0)
+        mask.v[bake.channel] = seen;
+      if (path.cosine > 0)
+        mixed = mixed+bake.color*(path.cosine*path.att*seen);
+    }
+    return light;
   };
 
   //the light a bounce's ray brings from what it hits: its light of the bounce before (before, by atlas) times its colour, and its own
@@ -1200,6 +1296,13 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       if (toLight.length() <= 0)
         continue;
       toLight.normalize();
+      //a mixed light's direct light is drawn in real time; the probe knows its shadow
+      if (bake.mixed){
+        LightPath path;
+        if (bake.channel >= 0 && pathTo(bake, position, toLight, position, nullptr, path))
+          probe.occlusion[bake.channel] = visibility(bake, position, path.toLight, samples, rng);
+        continue;
+      }
       probe.light.addLight(toLight, lightFrom(bake, position, toLight, position, nullptr, samples, rng));
     }
     return true;
@@ -1215,14 +1318,30 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   float share = kBakeShare/(1+bounces);
   result.light.resize(atlases);
   std::vector<std::vector<uint8_t>> validity(atlases);
+  bool anyMixed = false;
+  for (const BakeLight& bake : bakeLights)
+    anyMixed = anyMixed || bake.mixed;
+  std::vector<std::vector<Vec3f>> mixedLight(anyMixed ? atlases : 0);
+  std::vector<std::vector<MaskTexel>> masks(maskedLights > 0 ? atlases : 0);
   for (int a = 0; a < atlases; ++a){
-    result.light[a].assign((size_t)result.widths[a]*result.heights[a], Vec3f(0, 0, 0));
-    validity[a].assign((size_t)result.widths[a]*result.heights[a], 0);
+    size_t size = (size_t)result.widths[a]*result.heights[a];
+    result.light[a].assign(size, Vec3f(0, 0, 0));
+    validity[a].assign(size, 0);
+    if (anyMixed)
+      mixedLight[a].assign(size, Vec3f(0, 0, 0));
+    if (maskedLights > 0)
+      masks[a].assign(size, MaskTexel());
   }
   bool baked = runRows("Baking direct light", 0.05f, 0.05f+share, [&](int a, int x, int y, size_t index){
     bool valid;
-    result.light[a][index] = shade(texels[a][index], seedOf(a, x, y, 0), valid);
+    Vec3f mixed;
+    MaskTexel mask;
+    result.light[a][index] = shade(texels[a][index], seedOf(a, x, y, 0), valid, mixed, mask);
     validity[a][index] = valid ? 1 : 0;
+    if (anyMixed)
+      mixedLight[a][index] = mixed;
+    if (maskedLights > 0)
+      masks[a][index] = mask;
   });
   if (!baked)
     return fail("cancelled");
@@ -1237,10 +1356,16 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   }
 
   //texels inside geometry and those no triangle covers take their valid neighbours' light; the bounces
-  //read the light of the bounce before so, as the lightmaps will have it
+  //read the light of the bounce before so, as the lightmaps will have it. What the surfaces reflect has the
+  //mixed lights' light too
   std::vector<std::vector<Vec3f>> before = result.light;
-  for (int a = 0; a < atlases; ++a)
+  for (int a = 0; a < atlases; ++a){
+    if (anyMixed){
+      for (size_t i = 0; i < before[a].size(); ++i)
+        before[a][i] = before[a][i]+mixedLight[a][i];
+    }
     dilate(before[a], validity[a], result.widths[a], result.heights[a], padding+2);
+  }
   //the light probes: with the light of the bounce before the last, so that they have as many bounces as the lightmaps
   if (settings.probeSpacing > 0)
     result.probes = placeProbes(corners, settings.probeSpacing, settings.maxProbes);
@@ -1276,7 +1401,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
       if (settings.denoise > 0)
         denoise(bounced[a], variance[a], texels[a], validity[a], width, height, settings.denoise);
       for (size_t i = 0; i < before[a].size(); ++i)
-        before[a][i] = result.light[a][i]+bounced[a][i];
+        before[a][i] = result.light[a][i]+bounced[a][i]+(anyMixed ? mixedLight[a][i] : Vec3f(0, 0, 0));
       dilate(before[a], validity[a], width, height, padding+2);
     }
   }
@@ -1286,9 +1411,33 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   }
   if (!report(0.95f, "Writing the atlases"))
     return fail("cancelled");
-  result.light.swap(before);
-  for (int a = 0; a < atlases; ++a)
+  //the lightmaps: the baked lights' direct light and all bounced light (not the mixed lights' direct light)
+  for (int a = 0; a < atlases; ++a){
+    if (bounces > 0){
+      for (size_t i = 0; i < result.light[a].size(); ++i)
+        result.light[a][i] = result.light[a][i]+bounced[a][i];
+    }
+    dilate(result.light[a], validity[a], result.widths[a], result.heights[a], padding+2);
     result.images.push_back(encodeRgbmImage(result.light[a], result.widths[a], result.heights[a]));
+  }
+  //the shadow masks, filled as the lightmaps
+  for (size_t a = 0; a < masks.size(); ++a){
+    int width = result.widths[a];
+    int height = result.heights[a];
+    dilate(masks[a], validity[a], width, height, padding+2);
+    std::vector<float> values(masks[a].size()*SHADOW_MASK_CHANNELS);
+    std::unique_ptr<Image> image(new Image(SHADOW_MASK_CHANNELS, width, height));
+    uint8_t* data = image->getData();
+    for (size_t i = 0; i < masks[a].size(); ++i){
+      for (int c = 0; c < SHADOW_MASK_CHANNELS; ++c){
+        float v = (std::max)(0.0f, (std::min)(1.0f, masks[a][i].v[c]));
+        values[i*SHADOW_MASK_CHANNELS+c] = v;
+        data[i*SHADOW_MASK_CHANNELS+c] = (uint8_t)std::lround(v*255);
+      }
+    }
+    result.shadowMasks.push_back(std::move(values));
+    result.shadowMaskImages.push_back(std::move(image));
+  }
   report(1, "Done");
   return true;
 }
@@ -1331,23 +1480,68 @@ bool staticAll(const SceneNode* node){
 
 bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSettings& settings,
   LevelBakeReport& report, const LightBakeProgress& progress, std::string* error){
+  LevelBake bake;
+  bool done = prepareLevelBake(level, prefix, settings, bake, progress, error) && runLevelBake(bake, progress, error) &&
+    finishLevelBake(level, bake, error);
+  report = bake.report;
+  return done;
+}
+
+namespace{
+
+//! a copy of a texture with an image of its own (read from its file, else a copy of its image); nullptr if it has none
+std::shared_ptr<MaterialTexture> ownCopy(const std::shared_ptr<MaterialTexture>& texture,
+  std::map<const MaterialTexture*, std::shared_ptr<MaterialTexture>>& copies){
+  if (!texture)
+    return nullptr;
+  auto found = copies.find(texture.get());
+  if (found != copies.end())
+    return found->second;
+  std::unique_ptr<Image> image;
+  if (!texture->getPath().empty()){
+    std::vector<uint8> bytes;
+    if (Assets::load(texture->getPath(), bytes) && !bytes.empty())
+      image.reset(ImageLoader::load(bytes.data(), (unsigned)bytes.size(), ImageLoader::determineType(texture->getPath())));
+  }
+  if (!image && texture->getImage())
+    image.reset(texture->getImage()->convertImage(texture->getImage()->getNumChannels()));
+  std::shared_ptr<MaterialTexture> copy = image ? std::make_shared<MaterialTexture>(std::move(image), texture->getName()) : nullptr;
+  copies[texture.get()] = copy;
+  return copy;
+}
+
+}
+
+bool CGE::prepareLevelBake(Level& level, const std::string& prefix, const LightBakeSettings& settings, LevelBake& bake,
+  const LightBakeProgress& progress, std::string* error){
   auto fail = [&](const std::string& why){
     if (error)
       *error = why;
     return false;
   };
-  report = LevelBakeReport();
+  bake.prefix = prefix;
+  bake.settings = settings;
+  bake.models.clear();
+  bake.instances.clear();
+  bake.lights.clear();
+  bake.levelLights.clear();
+  bake.materials.clear();
+  bake.result = LightBakeResult();
+  bake.report = LevelBakeReport();
   level.updateLights();
   std::vector<SceneNode*> nodes = level.getNodes();
-  //the static models, and the lights
-  std::vector<Model*> models;
-  std::vector<const Light*> lights;
+  //the static models, and the lights baked: copies, since the level's follow their nodes while it is drawn
+  std::vector<Model*>& models = bake.models;
   for (SceneNode* node : nodes){
     const Level::NodeInfo* info = level.getInfo(node);
     if (!info)
       continue;
-    if (info->kind == Level::NodeKind::Light && info->light && info->light->getMobility() == Light::Static)
-      lights.push_back(info->light);
+    if (info->kind == Level::NodeKind::Light && info->light && info->light->getMobility() != Light::Movable){
+      bake.lights.push_back(std::make_unique<Light>(*info->light));
+      bake.levelLights.push_back(info->light);
+      if (info->light->getMobility() == Light::Mixed)
+        ++bake.report.mixedLights;
+    }
     if (info->kind != Level::NodeKind::Model)
       continue;
     for (Model* model : level.getLightmapModels(node)){
@@ -1355,7 +1549,7 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
       if (!mesh || mesh->getNumTriangles() == 0 || !staticAll(model))
         continue;
       if (mesh->isSkinned() || model->getSkin()){
-        report.warnings.push_back(node->getName()+": its skinned mesh "+mesh->getName()+" isn't baked");
+        bake.report.warnings.push_back(node->getName()+": its skinned mesh "+mesh->getName()+" isn't baked");
         continue;
       }
       models.push_back(model);
@@ -1363,8 +1557,8 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
   }
   if (models.empty())
     return fail("the level has no static model copies to bake");
-  if (lights.empty())
-    report.warnings.push_back("the level has no static lights: only emissive surfaces and the sky light the lightmaps");
+  if (bake.lights.empty())
+    bake.report.warnings.push_back("the level has no static or mixed lights: only emissive surfaces and the sky light the lightmaps");
 
   //meshes without lightmap coordinates get them, in their files too
   struct Place{
@@ -1393,7 +1587,7 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
     std::string ext = lowerExtension(file);
     if (file.empty() || (ext != "gltf" && ext != "glb")){
       for (Mesh* mesh : entry.second)
-        report.warnings.push_back((file.empty() ? std::string("a mesh") : file)+": "+mesh->getName()+
+        bake.report.warnings.push_back((file.empty() ? std::string("a mesh") : file)+": "+mesh->getName()+
           " has no lightmap coordinates and only glTF files get them: it only blocks light");
       continue;
     }
@@ -1405,7 +1599,7 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
       Mesh::LightmapUnwrap unwrap;
       std::string why;
       if (!mesh->computeLightmapUnwrap(unwrap, settings.texelsPerUnit, settings.padding, &why)){
-        report.warnings.push_back(file+": "+why);
+        bake.report.warnings.push_back(file+": "+why);
         continue;
       }
       unwraps.emplace_back(fileOf[mesh].index, std::move(unwrap));
@@ -1418,15 +1612,24 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
     std::string loadError;
     std::unique_ptr<ModelFile> fresh = ModelFile::load(path, &loadError);
     if (!fresh || fresh->getMeshes().size() != fileOf[entry.second.front()].model->getMeshes().size()){
-      report.warnings.push_back(file+": cannot be loaded again to be written with lightmap coordinates"+
+      bake.report.warnings.push_back(file+": cannot be loaded again to be written with lightmap coordinates"+
         (loadError.empty() ? std::string() : ": "+loadError));
+      continue;
+    }
+    //what reading left out (e.g. a texture whose image is missing) would be lost from the file
+    if (!fresh->getWarnings().empty()){
+      std::string lost;
+      for (const std::string& warning : fresh->getWarnings())
+        lost += (lost.empty() ? "" : "; ")+warning;
+      bake.report.warnings.push_back(file+": not written again, it would lose what reading leaves out ("+lost+
+        "); its meshes without lightmap coordinates only block light");
       continue;
     }
     bool applied = true;
     for (const auto& unwrap : unwraps)
       applied = applied && fresh->getMeshes()[unwrap.first]->applyLightmapUnwrap(unwrap.second);
     if (!applied){
-      report.warnings.push_back(file+": changed since it was loaded; not given lightmap coordinates");
+      bake.report.warnings.push_back(file+": changed since it was loaded; not given lightmap coordinates");
       continue;
     }
     ModelFile::SaveOptions options;
@@ -1445,7 +1648,7 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
       std::string lost;
       for (const std::string& warning : saveWarnings)
         lost += (lost.empty() ? "" : "; ")+warning;
-      report.warnings.push_back(file+": not written again, it would lose what the writer leaves out ("+lost+
+      bake.report.warnings.push_back(file+": not written again, it would lose what the writer leaves out ("+lost+
         "); its meshes without lightmap coordinates only block light");
       continue;
     }
@@ -1454,26 +1657,63 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
     const ModelFile* own = fileOf[entry.second.front()].model;
     for (const auto& unwrap : unwraps)
       own->getMeshes()[unwrap.first]->applyLightmapUnwrap(unwrap.second);
-    report.rewritten.push_back(file);
+    bake.report.rewritten.push_back(file);
   }
 
-  std::vector<LightBakeInstance> instances;
+  //the materials as the baker reads them, with images of their own (a level's textures give theirs to the render device)
+  std::map<const Material*, const Material*> copyOf;
+  std::map<const MaterialTexture*, std::shared_ptr<MaterialTexture>> textures;
+  auto materialCopy = [&](const Material* material) -> const Material*{
+    if (!material)
+      return nullptr;
+    auto found = copyOf.find(material);
+    if (found != copyOf.end())
+      return found->second;
+    std::unique_ptr<Material> copy(new Material(*material));
+    copy->setDiffuseTexture(ownCopy(material->getDiffuseTexture(), textures));
+    copy->setMetallicRoughnessTexture(ownCopy(material->getMetallicRoughnessTexture(), textures));
+    copy->setEmissiveTexture(ownCopy(material->getEmissiveTexture(), textures));
+    const Material* made = copy.get();
+    bake.materials.push_back(std::move(copy));
+    copyOf[material] = made;
+    return made;
+  };
   for (Model* model : models){
     LightBakeInstance instance;
     instance.mesh = model->getMesh();
     instance.world = model->getWorldTrafo();
     for (size_t i = 0; i < instance.mesh->getMaterials().size(); ++i)
-      instance.materials.push_back(model->getMaterial((int)i));
+      instance.materials.push_back(materialCopy(model->getMaterial((int)i)));
     instance.receives = instance.mesh->hasLightmapCoords();
-    instances.push_back(instance);
+    bake.instances.push_back(instance);
   }
-  LightBakeSettings bakeSettings = settings;
   if (settings.levelSky)
-    bakeSettings.sky = level.getScene().getSkyLight();
-  LightBakeResult result;
+    bake.settings.sky = level.getScene().getSkyLight();
+  return true;
+}
+
+bool CGE::runLevelBake(LevelBake& bake, const LightBakeProgress& progress, std::string* error){
+  std::vector<const Light*> lights;
+  for (const auto& light : bake.lights)
+    lights.push_back(light.get());
   std::string bakeError;
-  if (!bakeLightmaps(instances, lights, bakeSettings, result, progress, &bakeError))
-    return fail(bakeError);
+  if (!bakeLightmaps(bake.instances, lights, bake.settings, bake.result, progress, &bakeError)){
+    if (error)
+      *error = bakeError;
+    return false;
+  }
+  return true;
+}
+
+bool CGE::finishLevelBake(Level& level, LevelBake& bake, std::string* error){
+  auto fail = [&](const std::string& why){
+    if (error)
+      *error = why;
+    return false;
+  };
+  LevelBakeReport& report = bake.report;
+  LightBakeResult& result = bake.result;
+  const std::string& prefix = bake.prefix;
   for (const std::string& warning : result.warnings)
     report.warnings.push_back(warning);
   for (size_t a = 0; a < result.inside.size(); ++a){
@@ -1487,6 +1727,12 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
       return fail("cannot write "+path);
     report.files.push_back(path);
   }
+  for (size_t i = 0; i < result.shadowMaskImages.size(); ++i){
+    std::string path = prefix+"_shadowmask"+std::to_string(i)+".png";
+    if (!result.shadowMaskImages[i]->savePng(path))
+      return fail("cannot write "+path);
+    report.shadowMaskFiles.push_back(path);
+  }
   if (!result.probes.isEmpty()){
     report.probesFile = prefix+"_probes.bin";
     if (!result.probes.save(report.probesFile))
@@ -1499,13 +1745,28 @@ bool CGE::bakeLevel(Level& level, const std::string& prefix, const LightBakeSett
   level.clearLightmaps();
   if (!level.setLightmaps(report.files))
     report.warnings.push_back("a lightmap written can't be read again");
-  for (size_t i = 0; i < models.size(); ++i){
+  if (!level.setShadowMasks(report.shadowMaskFiles))
+    report.warnings.push_back("a shadow mask written can't be read again");
+  for (size_t i = 0; i < bake.models.size(); ++i){
     const LightBakeResult::Place& place = result.places[i];
     if (place.atlas < 0)
       continue;
-    level.setLightmap(models[i], place.atlas, place.scale, place.offset);
+    level.setLightmap(bake.models[i], place.atlas, place.scale, place.offset);
     ++report.meshes;
   }
-  report.lights = (int)lights.size();
+  //the mixed lights' channels; the level's other lights have none (any from a bake before is gone)
+  for (SceneNode* node : level.getNodes()){
+    const Level::NodeInfo* info = level.getInfo(node);
+    if (info && info->kind == Level::NodeKind::Light && info->light)
+      info->light->setShadowMaskChannel(-1);
+  }
+  for (size_t i = 0; i < bake.levelLights.size(); ++i){
+    int channel = i < result.shadowMaskChannels.size() ? result.shadowMaskChannels[i] : -1;
+    if (channel >= 0 && !report.shadowMaskFiles.empty()){
+      bake.levelLights[i]->setShadowMaskChannel(channel);
+      ++report.maskedLights;
+    }
+  }
+  report.lights = (int)bake.lights.size();
   return true;
 }

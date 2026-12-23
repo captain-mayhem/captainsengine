@@ -138,11 +138,13 @@ struct DrawContext::Impl{
     ambientDirty = true;
     probePoint = point;
     ambientData = AmbientUniforms();
+    ambientData.flags[3] = (int32_t)lightingView;
     if (!probes && !ambientOn)
       return;
     ambientData.flags[0] = 1;
     ambientData.flags[1] = probes ? 1 : 0;
-    SphericalLight light = probes ? probes->sample(point) : ambientLight;
+    ambientData.flags[2] = probes ? 1 : 0;
+    SphericalLight light = probes ? probes->sample(point, ambientData.occlusion) : ambientLight;
     for (int i = 0; i < SphericalLight::COUNT; ++i){
       const Vec3f& c = light.coefficients[i];
       copy4(ambientData.light[i], c.x, c.y, c.z, 0);
@@ -203,6 +205,9 @@ struct DrawContext::Impl{
 
   //! the lightmap and the place of the lightmap coordinates in it (scale, offset)
   Texture* lightmap = nullptr;
+  Texture* shadowMask = nullptr;
+  bool leaveOutBakedCasters = false;
+  DrawContext::LightingView lightingView = DrawContext::LightingView::Lit;
   float lightmapTransform[4] = {1, 1, 0, 0};
   std::unique_ptr<Sampler> lightmapSampler;
 
@@ -383,7 +388,8 @@ void DrawContext::setLightUniforms(LightUniforms& uniforms, int index, const Lig
   copy4(uniforms.direction[index], viewDir.x, viewDir.y, viewDir.z, cutoff/180.0f*3.14159265358979f);
   const Color& col = light.getColor();
   copy4(uniforms.color[index], col.r, col.g, col.b, col.a);
-  copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), light.getMobility() == Light::Static ? 1.0f : 0.0f, 0);
+  copy4(uniforms.attenuation[index], light.getAttenuation(), light.getRadius(), light.getMobility() == Light::Static ? 1.0f : 0.0f,
+    light.hasBakedShadow() ? (float)(light.getShadowMaskChannel()+1) : 0.0f);
 }
 
 void DrawContext::setAmbientLight(const SphericalLight& light){
@@ -441,6 +447,33 @@ void DrawContext::clearLightmap(){
 
 Texture* DrawContext::getLightmap() const{
   return impl_->lightmap;
+}
+
+void DrawContext::setShadowMask(Texture* mask){
+  impl_->shadowMask = mask;
+}
+
+Texture* DrawContext::getShadowMask() const{
+  return impl_->shadowMask;
+}
+
+void DrawContext::setLeaveOutBakedCasters(bool leaveOut){
+  impl_->leaveOutBakedCasters = leaveOut;
+}
+
+bool DrawContext::isLeavingOutBakedCasters() const{
+  return impl_->leaveOutBakedCasters;
+}
+
+void DrawContext::setLightingView(LightingView view){
+  if (impl_->lightingView == view)
+    return;
+  impl_->lightingView = view;
+  impl_->ambientStale = true;
+}
+
+DrawContext::LightingView DrawContext::getLightingView() const{
+  return impl_->lightingView;
 }
 
 void DrawContext::bindShadowMap(){
@@ -755,6 +788,12 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
     if (shader && shader == d.builtins[(int)builtin].get())
       pbr = true;
   }
+  if ((pbr || d.lightmap) && !d.whiteTexture){
+    TextureDesc desc;
+    desc.width = desc.height = 1;
+    const uint8_t white[4] = {255, 255, 255, 255};
+    d.whiteTexture = d.device.createTexture(desc, white);
+  }
   if (d.lightmap){
     if (!d.lightmapSampler){
       SamplerDesc desc;
@@ -763,6 +802,10 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
       d.lightmapSampler = d.device.createSampler(desc);
     }
     d.device.setTexture(SLOT_LIGHTMAP, d.lightmap, d.lightmapSampler.get());
+    //without a mask no baked shadow: white
+    Texture* mask = d.shadowMask ? d.shadowMask : d.whiteTexture.get();
+    if (mask)
+      d.device.setTexture(SLOT_SHADOW_MASK, mask, d.lightmapSampler.get());
   }
   if (d.texture || pbr){
     Sampler* sampler = d.sampler;
@@ -773,12 +816,6 @@ bool DrawContext::prepare(Shader* shader, const VertexLayout& layout, PrimitiveT
         d.defaultSampler = d.device.createSampler(desc);
       }
       sampler = d.defaultSampler.get();
-    }
-    if (pbr && !d.whiteTexture){
-      TextureDesc desc;
-      desc.width = desc.height = 1;
-      const uint8_t white[4] = {255, 255, 255, 255};
-      d.whiteTexture = d.device.createTexture(desc, white);
     }
     if (d.texture)
       d.device.setTexture(SLOT_TEXTURE, d.texture, sampler);

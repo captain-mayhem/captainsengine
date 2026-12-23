@@ -70,6 +70,8 @@ TEST(LightProbes, TheLightIsBetweenTheProbesAroundAPoint){
   for (int i = 0; i < 24; ++i){
     Vec3f p = grid.getPosition(i);
     grid.getProbe(i).light = SphericalLight(p);
+    //the occlusion goes from 0 at x 1 to 1 at x 3
+    grid.getProbe(i).occlusion[2] = (p.x-1)/2;
   }
   EXPECT_EQ(grid.getPosition(grid.getIndex(2, 3, 1)).y, 8.0f);
   auto at = [&](const Vec3f& p){ return grid.sample(p).evaluate(Vec3f(0, 1, 0)); };
@@ -77,6 +79,11 @@ TEST(LightProbes, TheLightIsBetweenTheProbesAroundAPoint){
     Vec3f got = at(p);
     for (int a = 0; a < 3; ++a)
       EXPECT_NEAR(got[a], p[a], 1e-5f);
+    //the occlusion as the light
+    float occlusion[LightProbeGrid::OCCLUSION_CHANNELS];
+    grid.sample(p, occlusion);
+    EXPECT_NEAR(occlusion[2], (p.x-1)/2, 1e-5f);
+    EXPECT_EQ(occlusion[0], 1.0f);
   }
   //outside: the border's
   Vec3f out = at(Vec3f(-5, 100, 3.2f));
@@ -110,11 +117,13 @@ TEST(LightProbes, FilesKeepTheProbesAndDamagedOnesAreRefused){
   for (int i = 0; i < 6; ++i){
     grid.getProbe(i).light.addLight(Vec3f(0, 1, 0), Vec3f(i+0.1f, 1, 0));
     grid.getProbe(i).reach[i] = 0.25f*i;
+    grid.getProbe(i).occlusion[i%4] = 0.1f*i;
   }
   std::string path = tempFile("cge_test_probes.bin");
   ASSERT_TRUE(grid.save(path));
   std::string bytes = readFile(path);
-  EXPECT_EQ(bytes.size(), 44u+6*33*4);
+  //version 2: the light, the reach and the occlusion
+  EXPECT_EQ(bytes.size(), 44u+6*37*4);
   LightProbeGrid read;
   std::string error;
   ASSERT_TRUE(read.load(path, &error)) << error;
@@ -123,16 +132,31 @@ TEST(LightProbes, FilesKeepTheProbesAndDamagedOnesAreRefused){
   EXPECT_EQ(read.getOrigin().y, -2.0f);
   EXPECT_EQ(read.getSpacing().z, 2.0f);
   EXPECT_EQ(read.getProbe(4).reach[4], 1.0f);
+  EXPECT_FLOAT_EQ(read.getProbe(5).occlusion[1], 0.5f);
+  EXPECT_EQ(read.getProbe(5).occlusion[0], 1.0f);
   std::string copy = tempFile("cge_test_probes_copy.bin");
   ASSERT_TRUE(read.save(copy));
   EXPECT_EQ(readFile(copy), bytes);
+
+  //a file of version 1, without the occlusion: read with the occlusion 1
+  std::string older = bytes.substr(0, 44);
+  older[4] = 1;
+  for (int p = 0; p < 6; ++p)
+    older += bytes.substr(44+p*37*4, 33*4);
+  std::string olderPath = tempFile("cge_test_probes_1.bin");
+  writeFile(olderPath, older);
+  LightProbeGrid first;
+  ASSERT_TRUE(first.load(olderPath, &error)) << error;
+  ASSERT_EQ(first.getNumProbes(), 6);
+  EXPECT_EQ(first.getProbe(4).reach[4], 1.0f);
+  EXPECT_EQ(first.getProbe(5).occlusion[1], 1.0f);
 
   std::string damaged = tempFile("cge_test_probes_damaged.bin");
   std::string huge = bytes;
   for (int i = 8; i < 20; ++i)
     huge[i] = (char)0xff;
   std::string newer = bytes;
-  newer[4] = 2;
+  newer[4] = 3;
   for (const std::string& data : {bytes.substr(0, 20), bytes.substr(0, bytes.size()-1), bytes+"x", huge, newer, std::string("{}")}){
     writeFile(damaged, data);
     error.clear();

@@ -794,6 +794,10 @@ std::unique_ptr<ModelFile> ModelFile::load(const std::string& path, std::vector<
   return loadFrom(path, &bytes, error);
 }
 
+void ModelFile::addAnimation(const AnimationClip& clip){
+  mAnimations.push_back(clip);
+}
+
 std::unique_ptr<ModelFile> ModelFile::create(){
   std::unique_ptr<ModelFile> model(new ModelFile());
   model->mRoot.reset(new SceneNode(SceneNode::GROUP));

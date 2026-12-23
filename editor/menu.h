@@ -8,6 +8,8 @@ public:
   static void render();
   //! the textures of the assets' pictures go, before the render device
   static void release();
+  //! a bake of the level's lighting runs: the level mustn't change (the view's keys do nothing)
+  static bool isBusy();
 };
 
 #endif

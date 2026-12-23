@@ -13,10 +13,13 @@ using namespace CGE;
 namespace{
 
 const char MAGIC[4] = {'C', 'G', 'E', 'P'};
-const uint32_t VERSION = 1;
+//! 2: the occlusion (2026-12-23)
+const uint32_t VERSION = 2;
 //! the header: the magic, the version, the counts, the origin and the spacing
 const size_t HEADER_SIZE = 4+4+3*4+6*4;
-const size_t PROBE_FLOATS = SphericalLight::COUNT*3+6;
+//! per probe: the light and the reach (version 1), then the occlusion
+const size_t PROBE_FLOATS_1 = SphericalLight::COUNT*3+6;
+const size_t PROBE_FLOATS = PROBE_FLOATS_1+LightProbeGrid::OCCLUSION_CHANNELS;
 
 //! the share of the spacing over which a probe's weight goes at the end of its reach
 const float FADE = 0.1f;
@@ -117,9 +120,17 @@ Vec3f LightProbeGrid::getPosition(int index) const{
 }
 
 SphericalLight LightProbeGrid::sample(const Vec3f& position) const{
+  float occlusion[OCCLUSION_CHANNELS];
+  return sample(position, occlusion);
+}
+
+SphericalLight LightProbeGrid::sample(const Vec3f& position, float occlusion[OCCLUSION_CHANNELS]) const{
   SphericalLight light;
+  for (int c = 0; c < OCCLUSION_CHANNELS; ++c)
+    occlusion[c] = 1;
   if (mProbes.empty())
     return light;
+  float occluded[OCCLUSION_CHANNELS] = {0, 0, 0, 0};
   int cell[3];
   float at[3];
   for (int a = 0; a < 3; ++a){
@@ -150,11 +161,16 @@ SphericalLight LightProbeGrid::sample(const Vec3f& position) const{
     }
     weight *= (std::max)(seen, UNSEEN);
     light.add(probe.light, weight);
+    for (int c = 0; c < OCCLUSION_CHANNELS; ++c)
+      occluded[c] += probe.occlusion[c]*weight;
     weights += weight;
   }
   SphericalLight result;
-  if (weights > 0)
+  if (weights > 0){
     result.add(light, 1/weights);
+    for (int c = 0; c < OCCLUSION_CHANNELS; ++c)
+      occlusion[c] = occluded[c]/weights;
+  }
   return result;
 }
 
@@ -176,6 +192,8 @@ bool LightProbeGrid::save(const std::string& path) const{
     }
     for (float reach : probe.reach)
       putFloat(bytes, reach);
+    for (float occlusion : probe.occlusion)
+      putFloat(bytes, occlusion);
   }
   std::ofstream out(path.c_str(), std::ios::binary);
   if (!out)
@@ -198,18 +216,19 @@ bool LightProbeGrid::load(const std::string& path, std::string* error){
     return fail("not a file of light probes");
   const unsigned char* in = bytes.data()+4;
   uint32_t version = takeInt(in);
-  if (version != VERSION)
+  if (version != VERSION && version != 1)
     return fail("light probes of another version ("+std::to_string(version)+")");
+  const size_t probeFloats = version == 1 ? PROBE_FLOATS_1 : PROBE_FLOATS;
   uint32_t count[3];
   uint64_t total = 1;
-  const uint64_t inFile = (bytes.size()-HEADER_SIZE)/(PROBE_FLOATS*4);
+  const uint64_t inFile = (bytes.size()-HEADER_SIZE)/(probeFloats*4);
   for (uint32_t& c : count){
     c = takeInt(in);
     //checked at each step, so that the product can't overflow
     if (c == 0 || c > inFile || (total *= c) > inFile)
       return fail("damaged: its probes aren't all there");
   }
-  if (bytes.size() != HEADER_SIZE+total*PROBE_FLOATS*4)
+  if (bytes.size() != HEADER_SIZE+total*probeFloats*4)
     return fail("damaged: its probes aren't all there");
   Vec3f placed[2];
   for (Vec3f& v : placed){
@@ -224,6 +243,10 @@ bool LightProbeGrid::load(const std::string& path, std::string* error){
     }
     for (float& reach : probe.reach)
       reach = takeFloat(in);
+    if (version >= 2){
+      for (float& occlusion : probe.occlusion)
+        occlusion = takeFloat(in);
+    }
   }
   *this = grid;
   return true;

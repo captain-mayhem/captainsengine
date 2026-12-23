@@ -119,7 +119,15 @@ void ShadowMaps::render(Gfx::DrawContext& ctx, const std::vector<Light*>& lights
   //both sides cast: single-sided walls and floors too
   ctx.setCull(CullMode::Off);
   ctx.setColorWrite(false);
-  for (const ShadowView& shadowView : mData.views){
+  //the light of each view: one with a baked shadow draws only what moves
+  std::vector<const Light*> lightOf(mData.views.size(), nullptr);
+  for (const LightShadow& shadow : mData.lights){
+    for (int v = shadow.firstView; v < shadow.firstView+shadow.viewCount && v < (int)lightOf.size(); ++v)
+      lightOf[v] = shadow.light;
+  }
+  for (size_t v = 0; v < mData.views.size(); ++v){
+    const ShadowView& shadowView = mData.views[v];
+    ctx.setLeaveOutBakedCasters(mUseShadowMasks && lightOf[v] && lightOf[v]->hasBakedShadow());
     Viewport viewport;
     viewport.x = (float)shadowView.tile.x;
     viewport.y = (float)shadowView.tile.y;
@@ -132,6 +140,7 @@ void ShadowMaps::render(Gfx::DrawContext& ctx, const std::vector<Light*>& lights
     drawCasters(ctx);
   }
   device.endPass();
+  ctx.setLeaveOutBakedCasters(false);
   ctx.setLitShader(nullptr);
   ctx.setDrawingShadows(false);
   ctx.setColorWrite(colorWrite);

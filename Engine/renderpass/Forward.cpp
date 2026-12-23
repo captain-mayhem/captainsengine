@@ -19,6 +19,8 @@ static int compareLightDist(const void * a, const void * b){
 }
 
 bool ForwardRenderer::createResources(Gfx::DrawContext& ctx){
+  //lightmapped models draw the mixed lights' baked shadows
+  mShadows.setUseShadowMasks(true);
   mShadowResources = mShadows.createResources(ctx);
   return mShadowResources;
 }

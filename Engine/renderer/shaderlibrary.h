@@ -63,6 +63,8 @@ const int SLOT_EMISSIVE = 4;
 const int SLOT_SHADOW_MAP = 5;
 //! texture slot of the cge_lightmap sampler (RGBM, renderer/lightmap.h) of the lightmap variants of the lit shaders
 const int SLOT_LIGHTMAP = 6;
+//! texture slot of the cge_shadowMask sampler (the mixed lights' baked shadows) of the lightmap variants of the lit shaders
+const int SLOT_SHADOW_MASK = 7;
 
 //! the bits of MaterialUniforms::flags[1]: which of the metallic-roughness textures are bound
 enum MaterialTextureBit{
@@ -153,12 +155,15 @@ static_assert(sizeof(ShadowUniforms) == 16+3*16*MAX_LIGHTS+64+(64+32)*MAX_SHADOW
 //! the CGE_Ambient block (std140) of lit shaders (lighting.glsl): the light from everywhere (DrawContext::setAmbientLight, setLightProbes)
 struct AmbientUniforms{
   //! x: 1 if there is one (else it is the material's ambient colour times the lights' colours),
-  //! y: 1 if it has the static lights' diffuse light (from light probes), so that surfaces take only their specular light
+  //! y: 1 if it has the static lights' diffuse light (from light probes), so that surfaces take only their specular light,
+  //! z: 1 if occlusion holds the probes' shadows of the mixed lights, w: the DrawContext::LightingView
   int32_t flags[4] = {0, 0, 0, 0};
   //! SphericalLight's coefficients (renderer/lightprobes.h), linear, for normals in world space
   float light[9][4] = {};
+  //! the probes' occlusion of the mixed lights, by their channel of the shadow masks
+  float occlusion[4] = {1, 1, 1, 1};
 };
-static_assert(sizeof(AmbientUniforms) == 160, "AmbientUniforms must match CGE_Ambient");
+static_assert(sizeof(AmbientUniforms) == 176, "AmbientUniforms must match CGE_Ambient");
 
 //! the CGE_Skin block (std140) of skinned shaders (skinning.glsl): the joint matrices
 /*! Each takes a vertex of the bind pose into the mesh node's space

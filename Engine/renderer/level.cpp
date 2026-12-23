@@ -244,6 +244,11 @@ JsonValue Level::toJson() const{
     for (const std::string& file : mLightmapFiles)
       lightmaps.append(file);
   }
+  if (!mShadowMaskFiles.empty()){
+    JsonValue& masks = json.set("shadowMasks", JsonValue::array());
+    for (const std::string& file : mShadowMaskFiles)
+      masks.append(file);
+  }
   JsonValue& nodes = json.set("nodes", JsonValue::array());
   for (SceneNode* node : getChildren(nullptr))
     nodes.append(nodeToJson(node));
@@ -301,6 +306,11 @@ bool Level::fromJson(const JsonValue& json, std::string* error){
     lightmaps.push_back(file.getString());
   if (!lightmaps.empty())
     setLightmaps(lightmaps);
+  std::vector<std::string> masks;
+  for (const JsonValue& file : json["shadowMasks"].getElements())
+    masks.push_back(file.getString());
+  if (!masks.empty())
+    setShadowMasks(masks);
   for (const JsonValue& entry : json["nodes"].getElements())
     nodeFromJson(entry, nullptr);
   updateLights();
@@ -319,6 +329,8 @@ void Level::clear(){
   mTypesFile.clear();
   mLightmapFiles.clear();
   mLightmaps.clear();
+  mShadowMaskFiles.clear();
+  mShadowMasks.clear();
   setLightProbes("");
   setSkyLight(Color(1, 1, 1, 1), 0);
   //the models' materials as in their files
@@ -386,6 +398,8 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
       desc.set("mobility", light.getMobility() == Light::Static ? "static" : "mixed");
     if (light.getSourceRadius() != Light::defaultSourceRadius(light.getType()))
       desc.set("sourceRadius", light.getSourceRadius());
+    if (light.getShadowMaskChannel() >= 0)
+      desc.set("shadowMask", light.getShadowMaskChannel());
   }
   else if (!node->getCastShadows())
     json.set("castShadows", false);
@@ -475,6 +489,7 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     std::string mobility = desc["mobility"].getString();
     light->setMobility(mobility == "static" ? Light::Static : mobility == "mixed" ? Light::Mixed : Light::Movable);
     light->setSourceRadius(desc["sourceRadius"].getFloat(Light::defaultSourceRadius(light->getType())));
+    light->setShadowMaskChannel(desc["shadowMask"].getInt(-1));
   }
   else if (type == "camera"){
     const JsonValue& desc = json["camera"];
@@ -573,11 +588,45 @@ std::shared_ptr<MaterialTexture> Level::getLightmap(int index) const{
 
 void Level::clearLightmaps(){
   for (SceneNode* node : getNodes()){
-    for (Model* model : getLightmapModels(node))
+    for (Model* model : getLightmapModels(node)){
       model->setLightmap(nullptr);
+      model->setShadowMask(nullptr);
+    }
   }
   mLightmapFiles.clear();
   mLightmaps.clear();
+  mShadowMaskFiles.clear();
+  mShadowMasks.clear();
+}
+
+bool Level::setShadowMasks(const std::vector<std::string>& files){
+  mShadowMaskFiles.clear();
+  mShadowMasks.clear();
+  bool all = true;
+  for (const std::string& file : files){
+    std::string name = slashes(file);
+    mShadowMaskFiles.push_back(name);
+    //read again, not shared: a new bake writes the same file
+    std::unique_ptr<Image> image(ImageLoader::load(name.c_str()));
+    if (!image){
+      mWarnings.push_back("cannot load the shadow mask "+name);
+      all = false;
+      mShadowMasks.push_back(nullptr);
+      continue;
+    }
+    mShadowMasks.push_back(std::make_shared<MaterialTexture>(std::move(image), name));
+  }
+  for (SceneNode* node : getNodes()){
+    for (Model* model : getLightmapModels(node))
+      model->setShadowMask(getShadowMask(getLightmapIndex(model)));
+  }
+  return all;
+}
+
+std::shared_ptr<MaterialTexture> Level::getShadowMask(int index) const{
+  if (index < 0 || index >= (int)mShadowMasks.size())
+    return nullptr;
+  return mShadowMasks[index];
 }
 
 bool Level::setLightmap(Model* model, int atlas, const Vec2f& scale, const Vec2f& offset){
@@ -590,9 +639,11 @@ bool Level::setLightmap(Model* model, int atlas, const Vec2f& scale, const Vec2f
     return false;
   if (atlas < 0 || atlas >= (int)mLightmaps.size()){
     model->setLightmap(nullptr);
+    model->setShadowMask(nullptr);
     return atlas < 0;
   }
   model->setLightmap(mLightmaps[atlas], scale, offset);
+  model->setShadowMask(getShadowMask(atlas));
   return true;
 }
 

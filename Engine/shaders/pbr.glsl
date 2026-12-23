@@ -136,7 +136,7 @@ vec3 cge_pbrShadeIn(CGE_PbrSurface surface, vec3 position, bool given, bool bake
     float NdotL = dot(n, l);
     if (NdotL <= 0.0 || att <= 0.0)
       continue;
-    att *= cge_shadow(i, cge_lightPosition[i], position, n, l);
+    att *= cge_lightShadow(i, position, n, l);
     vec3 h = normalize(l + v);
     float NdotH = clamp(dot(n, h), 0.0, 1.0);
     float VdotH = clamp(dot(v, h), 0.0, 1.0);
@@ -158,6 +158,8 @@ vec3 cge_pbrShadeIn(CGE_PbrSurface surface, vec3 position, bool given, bool bake
 // the surface lit by the lights and CGE_Ambient's light, in linear colours; position in view space
 vec3 cge_pbrShade(CGE_PbrSurface surface, vec3 position){
   bool given = cge_ambientFlags.x != 0;
+  if (cge_ambientFlags.z != 0)
+    cge_bakedShadow = cge_probeOcclusion;
   return cge_pbrShadeIn(surface, position, given, cge_ambientFlags.y != 0, given ? cge_ambientAt(surface.normal) : vec3(0.0));
 }
 

@@ -115,6 +115,9 @@ BBox Model::getExtents() const{
 
 void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   assert(mesh_ && "A mesh needs to be assigned to the model");
+  //its shadow of a light with a baked shadow is in its shadow mask
+  if (ctx.isDrawingShadows() && ctx.isLeavingOutBakedCasters() && mShadowMask && mLightmap)
+    return;
   std::vector<Matrix> joints;
   bool skinned = computeJointMatrices(joints);
   if (skinned)
@@ -139,8 +142,11 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   }
   //a skinned model moves, so its light isn't in the lightmap
   Gfx::Texture* lightmap = mLightmap && !skinned ? mLightmap->getTexture(ctx.getDevice()) : nullptr;
-  if (lightmap)
+  Gfx::Texture* mask = lightmap && mShadowMask ? mShadowMask->getTexture(ctx.getDevice()) : nullptr;
+  if (lightmap){
     ctx.setLightmap(lightmap, mLightmapScale, mLightmapOffset);
+    ctx.setShadowMask(mask);
+  }
   if (deviceTextures_[0]){
     Gfx::Texture* texture = ctx.getTexture();
     Gfx::Sampler* sampler = ctx.getSampler();
@@ -150,8 +156,10 @@ void Model::renderSelf(Gfx::DrawContext& ctx, Mesh::DrawPart part){
   }
   else
     mesh_->draw(ctx, part, materials);
-  if (lightmap)
+  if (lightmap){
     ctx.clearLightmap();
+    ctx.setShadowMask(nullptr);
+  }
   if (bounded)
     ctx.clearDrawBounds();
   if (skinned)

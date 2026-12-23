@@ -37,8 +37,10 @@
 //     [--probe-samples <n>] [--max-probes <n>]
 //   bakes the level's lightmaps and light probes (CGE::bakeLevel: its
 //   static copies lit by its static lights, their bounces, emissive
-//   materials and its sky light) next to it as <level>_lightmap0.png, ...
-//   and <level>_probes.bin, writes model files that got
+//   materials and its sky light; the mixed lights' bounces, and their
+//   shadows into shadow masks) next to it as <level>_lightmap0.png, ...,
+//   <level>_shadowmask0.png, ... (with mixed lights) and
+//   <level>_probes.bin, writes model files that got
 //   lightmap coordinates again, and saves the level; --density is the
 //   texels per world unit (10), --samples the shadow rays per texel and
 //   light (16), --max-atlas the atlases' largest size (2048), --bounces the
@@ -362,8 +364,12 @@ int bakeLevel(int argc, char** argv, int at){
   }
   for (const std::string& file : report.files)
     printf("lightmap: %s\n", file.c_str());
-  printf("%d meshes baked with %d static lights; %lld texels, %lld of them inside other geometry\n", report.meshes, report.lights,
-    report.texels, report.insideTexels);
+  for (const std::string& file : report.shadowMaskFiles)
+    printf("shadow mask: %s\n", file.c_str());
+  printf("%d meshes baked with %d static and mixed lights; %lld texels, %lld of them inside other geometry\n", report.meshes,
+    report.lights, report.texels, report.insideTexels);
+  if (report.mixedLights > 0)
+    printf("mixed lights: %d, %d of them with their shadows in the shadow masks\n", report.mixedLights, report.maskedLights);
   if (report.probes > 0)
     printf("light probes: %s, %d of them, %d inside geometry\n", report.probesFile.c_str(), report.probes, report.insideProbes);
   if (!level.save(path, &error)){

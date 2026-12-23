@@ -281,28 +281,121 @@ TEST(ModelWriters, NamesAndFileNamesAreEscaped){
   expectSameImages(material->getDiffuseTexture(), read.getDiffuseTexture(), "picture");
 }
 
-TEST(ModelWriters, WhatIsLeftOutIsListed){
+TEST(ModelWriters, SkinsAndAnimationsAreWrittenAndReadBack){
   std::string error;
   std::unique_ptr<ModelFile> skinned = ModelFile::load("gltf/skinned.gltf", &error);
   ASSERT_NE(skinned, nullptr) << error;
+  std::filesystem::path dir = freshDir("skins");
+  for (const char* name : {"skinned.glb", "skinned.gltf"}){
+    SCOPED_TRACE(name);
+    std::vector<std::string> warnings;
+    ASSERT_TRUE(skinned->save(utf8(dir/name), &error, &warnings)) << error;
+    EXPECT_TRUE(warnings.empty()) << warnings[0];
+    std::unique_ptr<ModelFile> written = ModelFile::load(utf8(dir/name), &error);
+    ASSERT_NE(written, nullptr) << error;
+    EXPECT_TRUE(written->getWarnings().empty()) << written->getWarnings()[0];
+    //the skin: its joints by name and their inverse bind matrices
+    ASSERT_EQ(written->getSkins().size(), 1u);
+    const Skin& skin = *written->getSkins()[0];
+    const Skin& original = *skinned->getSkins()[0];
+    EXPECT_EQ(skin.getName(), original.getName());
+    ASSERT_EQ(skin.getNumJoints(), original.getNumJoints());
+    for (int j = 0; j < skin.getNumJoints(); ++j){
+      EXPECT_EQ(skin.getJointName(j), original.getJointName(j));
+      for (int k = 0; k < 16; ++k)
+        EXPECT_FLOAT_EQ(skin.getInverseBind(j).at(k), original.getInverseBind(j).at(k)) << j << " " << k;
+    }
+    //the vertices' joints and weights
+    const Mesh& mesh = *written->getMeshes()[0];
+    const Mesh& source = *skinned->getMeshes()[0];
+    ASSERT_TRUE(mesh.isSkinned());
+    ASSERT_EQ(mesh.getNumVertices(), source.getNumVertices());
+    //the writer orders the vertices by their first use: the same vertex by its place (the cylinder's are distinct)
+    for (int v = 0; v < mesh.getNumVertices(); ++v){
+      int same = -1;
+      for (int u = 0; u < source.getNumVertices() && same < 0; ++u){
+        if (sameVector(mesh.getVertex(v), source.getVertex(u)))
+          same = u;
+      }
+      ASSERT_GE(same, 0) << v;
+      for (int k = 0; k < 4; ++k){
+        EXPECT_EQ(mesh.getJoints(v).data[k], source.getJoints(same).data[k]) << v;
+        EXPECT_NEAR(mesh.getWeights(v).data[k], source.getWeights(same).data[k], 1e-6f) << v;
+      }
+    }
+    //the animation, and the same pose halfway through it
+    ASSERT_EQ(written->getAnimations().size(), 1u);
+    const AnimationClip& bend = written->getAnimations()[0];
+    EXPECT_EQ(bend.getName(), "bend");
+    EXPECT_FLOAT_EQ(bend.getDuration(), 1);
+    ASSERT_EQ(bend.getChannels().size(), 1u);
+    EXPECT_EQ(bend.getChannels()[0].path, AnimationPath::Rotation);
+    EXPECT_EQ(bend.getChannels()[0].targetName, "middle");
+    std::vector<Matrix> poses[2];
+    ModelFile* files[2] = {skinned.get(), written.get()};
+    for (int f = 0; f < 2; ++f){
+      AnimationPlayer player(files[f]->getRoot());
+      player.play(files[f]->findAnimation("bend"), AnimationPlayer::Mode::Once);
+      player.setTime(0.5f);
+      player.apply();
+      Model* model = static_cast<Model*>(files[f]->findNode("cylinder"));
+      ASSERT_NE(model, nullptr);
+      ASSERT_TRUE(model->computeJointMatrices(poses[f]));
+    }
+    ASSERT_EQ(poses[0].size(), poses[1].size());
+    for (size_t j = 0; j < poses[0].size(); ++j){
+      for (int k = 0; k < 16; ++k)
+        EXPECT_NEAR(poses[0][j].at(k), poses[1][j].at(k), 1e-5f) << j << " " << k;
+    }
+    //the mesh node keeps its place
+    EXPECT_TRUE(sameVector(Vec3f(written->findNode("cylinder")->getTrafo().at(12), written->findNode("cylinder")->getTrafo().at(13),
+      written->findNode("cylinder")->getTrafo().at(14)), Vec3f(5, 0, 0)));
+  }
+}
+
+TEST(ModelWriters, AnimationsOfCubicSplinesAndStepsKeepTheirKeys){
+  //a clip made in code: a node moved by a cubic spline and scaled in steps
+  std::unique_ptr<ModelFile> model = ModelFile::create();
+  SceneNode* box = new SceneNode(SceneNode::GROUP);
+  box->setName("box");
+  model->getRoot()->addChild(box);
+  AnimationClip clip("hop");
+  AnimationChannel move;
+  move.path = AnimationPath::Translation;
+  move.interpolation = Interpolation::CubicSpline;
+  move.targetPath = {0};
+  move.targetName = "box";
+  move.times = {0, 2};
+  //in-tangent, value, out-tangent per key
+  move.values = {0, 0, 0, 0, 0, 0, 0, 3, 0, 0, -3, 0, 0, 1, 0, 0, 0, 0};
+  ASSERT_TRUE(clip.addChannel(move));
+  ASSERT_TRUE(clip.addScale("box", {0, 1}, {Vec3f(1, 1, 1), Vec3f(2, 2, 2)}, Interpolation::Step));
+  model->addAnimation(clip);
+  std::filesystem::path dir = freshDir("splines");
+  std::string error;
+  std::vector<std::string> warnings;
+  ASSERT_TRUE(model->save(utf8(dir/"hop.glb"), &error, &warnings)) << error;
+  EXPECT_TRUE(warnings.empty()) << warnings[0];
+  std::unique_ptr<ModelFile> written = ModelFile::load(utf8(dir/"hop.glb"), &error);
+  ASSERT_NE(written, nullptr) << error;
+  ASSERT_EQ(written->getAnimations().size(), 1u);
+  const AnimationClip& read = written->getAnimations()[0];
+  ASSERT_EQ(read.getChannels().size(), 2u);
+  for (int c = 0; c < 2; ++c){
+    const AnimationChannel& a = clip.getChannels()[c];
+    const AnimationChannel& b = read.getChannels()[c];
+    EXPECT_EQ(a.path, b.path);
+    EXPECT_EQ(a.interpolation, b.interpolation);
+    EXPECT_EQ(a.times, b.times);
+    EXPECT_EQ(a.values, b.values);
+    EXPECT_EQ(b.targetName, "box");
+  }
+}
+
+TEST(ModelWriters, WhatIsLeftOutIsListed){
+  std::string error;
   std::filesystem::path dir = freshDir("leftout");
   std::vector<std::string> warnings;
-  ASSERT_TRUE(skinned->save(utf8(dir/"skinned.glb"), &error, &warnings)) << error;
-  auto has = [&warnings](const std::string& text){
-    for (const std::string& w : warnings){
-      if (w.find(text) != std::string::npos)
-        return true;
-    }
-    return false;
-  };
-  EXPECT_TRUE(has("the skins are left out"));
-  EXPECT_TRUE(has("the animations are left out"));
-  EXPECT_TRUE(has("the joints and weights are left out"));
-  //the meshes and nodes are still written
-  std::unique_ptr<ModelFile> written = ModelFile::load(utf8(dir/"skinned.glb"), &error);
-  ASSERT_NE(written, nullptr) << error;
-  EXPECT_EQ(written->getMeshes().size(), skinned->getMeshes().size());
-
   std::unique_ptr<ModelFile> quad = ModelFile::load("fbx/quad.fbx", &error);
   ASSERT_NE(quad, nullptr) << error;
   Material other("other");

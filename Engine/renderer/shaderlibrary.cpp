@@ -120,7 +120,7 @@ bool ShaderLibrary::loadDesc(const std::string& vertexPath, const std::string& f
     {"CGE_Skin", SLOT_SKIN}, {"CGE_Shadows", SLOT_SHADOWS}, {"CGE_Ambient", SLOT_AMBIENT}};
   desc.textures = {{"cge_texture", SLOT_TEXTURE}, {"cge_metallicRoughnessTexture", SLOT_METALLIC_ROUGHNESS},
     {"cge_normalTexture", SLOT_NORMAL_MAP}, {"cge_occlusionTexture", SLOT_OCCLUSION}, {"cge_emissiveTexture", SLOT_EMISSIVE},
-    {"cge_shadowMap", SLOT_SHADOW_MAP}, {"cge_lightmap", SLOT_LIGHTMAP}};
+    {"cge_shadowMap", SLOT_SHADOW_MAP}, {"cge_lightmap", SLOT_LIGHTMAP}, {"cge_shadowMask", SLOT_SHADOW_MASK}};
   if (desc.name.empty())
     desc.name = vertexPath;
   return true;

@@ -174,6 +174,30 @@ public:
   void setLightmap(Texture* lightmap, const Vec2f& scale = Vec2f(1, 1), const Vec2f& offset = Vec2f(0, 0));
   void clearLightmap();
   Texture* getLightmap() const;
+  //! the shadow mask of the next lightmapped draws: the mixed lights' baked shadows at the lightmap's coordinates; nullptr for none
+  /*! An RGBA texture, a light's shadow in its channel
+      (Light::setShadowMaskChannel), bound in SLOT_SHADOW_MASK with the
+      lightmap's sampler; without one, a white texture (no baked shadow).
+      Lit draws that aren't lightmapped take the mixed lights' baked
+      shadows from the light probes' occlusion (setLightProbes). */
+  void setShadowMask(Texture* mask);
+  Texture* getShadowMask() const;
+  //! while the shadow maps are drawn: the casters whose shadows are baked (lightmapped models with a shadow mask) leave themselves out
+  /*! ShadowMaps sets it for the views of a light with a baked shadow
+      (Light::hasBakedShadow), when its shadow masks are drawn. */
+  void setLeaveOutBakedCasters(bool leaveOut);
+  bool isLeavingOutBakedCasters() const;
+  //! what lit draws show: the lit surfaces, or for looking at a bake
+  enum class LightingView{
+    //! lit as they are
+    Lit,
+    //! the baked light alone, on white: the lightmaps' light, else the light probes' or the sky's
+    BakedLight,
+    //! the lightmaps' texels as a checker of light and dark squares; what isn't lightmapped flat purple
+    TexelDensity,
+  };
+  void setLightingView(LightingView view);
+  LightingView getLightingView() const;
 
   // --- CGE_Skin, for skinned draws ---
 

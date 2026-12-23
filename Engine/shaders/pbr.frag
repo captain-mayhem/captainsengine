@@ -29,8 +29,18 @@ void main(){
   surface.baseColor = cge_srgbToLinear(color.rgb);
   cge_pbrMaterial(surface, v_texcoord);
 #ifdef CGE_LIGHTMAP
-  o_color = vec4(cge_linearToSrgb(cge_pbrShadeLightmapped(surface, v_position, cge_lightmapLight(v_lightmapCoord))), color.a);
+  vec3 baked = cge_lightmapLight(v_lightmapCoord);
+  if (cge_ambientFlags.w != 0){
+    o_color = vec4(cge_lightingView(baked, v_lightmapCoord, true), 1.0);
+    return;
+  }
+  cge_useShadowMask(v_lightmapCoord);
+  o_color = vec4(cge_linearToSrgb(cge_pbrShadeLightmapped(surface, v_position, baked)), color.a);
 #else
+  if (cge_ambientFlags.w != 0){
+    o_color = vec4(cge_lightingView(cge_ambientFlags.x != 0 ? cge_ambientAt(surface.normal) : vec3(0.0), vec2(0.0), false), 1.0);
+    return;
+  }
   o_color = vec4(cge_linearToSrgb(cge_pbrShade(surface, v_position)), color.a);
 #endif
 }

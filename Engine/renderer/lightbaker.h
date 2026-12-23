@@ -9,17 +9,18 @@
 #include <string>
 #include <vector>
 
+#include "light.h"
 #include "lightprobes.h"
+#include "material.h"
+#include "../image/image.h"
 #include "../math/matrix.h"
 #include "../math/vector.h"
 
 namespace CGE{
 
-class Image;
 class Level;
-class Light;
-class Material;
 class Mesh;
+class Model;
 
 //! how lightmaps are baked (bakeLightmaps, bakeLevel)
 struct LightBakeSettings{
@@ -70,6 +71,9 @@ struct LightBakeInstance{
   bool receives = true;
 };
 
+//! the mixed lights' shadows that a texel of a shadow mask holds: one per channel (red, green, blue, alpha)
+const int SHADOW_MASK_CHANNELS = 4;
+
 //! what bakeLightmaps makes
 struct LightBakeResult{
   //! an instance's place in the atlases (Model::setLightmap)
@@ -91,6 +95,14 @@ struct LightBakeResult{
   long long texels = 0;
   //! the atlases in RGBM (encodeRgbmImage)
   std::vector<std::unique_ptr<Image>> images;
+  //! by the lights' order: the shadow masks' channel of a mixed light (Light::Mixed), -1 for none
+  /*! Mixed lights that reach each other get different channels; one that
+      finds none free (more than SHADOW_MASK_CHANNELS overlap) gets none. */
+  std::vector<int> shadowMaskChannels;
+  //! per atlas: how much of each channel's light reaches each texel (0 to 1), four in a row per texel; empty without mixed lights
+  std::vector<std::vector<float>> shadowMasks;
+  //! the shadow masks as RGBA images (0 to 255 per channel; channels without a light are 255), as the atlases; empty without mixed lights
+  std::vector<std::unique_ptr<Image>> shadowMaskImages;
   //! the light probes (LightBakeSettings::probeSpacing); empty without
   LightProbeGrid probes;
   //! the probes inside geometry, which have their neighbours' light
@@ -103,7 +115,7 @@ struct LightBakeResult{
 using LightBakeProgress = std::function<bool(float done, const std::string& what)>;
 
 //! bakes the light of lights, its bounces, emissive surfaces and the sky into lightmaps for instances
-/*! Every light given is baked (the level's part takes its static ones): a
+/*! Every light given is baked (the level's part takes its static and mixed ones): a
     light's colour (sRGB, made linear) times the cosine to the surface,
     the falloff (Light::falloff), a spot light's cone and the share of the
     rays to points on the light's source (its source radius) that nothing
@@ -132,8 +144,17 @@ using LightBakeProgress = std::function<bool(float done, const std::string& what
     with bounces what their rays bring, as a texel's of the last bounce. A
     probe that sees the backs of surfaces that aren't double-sided in more
     than a quarter of the directions is inside geometry and takes its
-    neighbours' light. False (with
-    the reason) if cancelled, or if nothing receives light. */
+    neighbours' light.
+
+    Mixed lights (Light::Mixed) are drawn in real time, so their direct
+    light isn't in the lightmaps or the probes, only their bounces. Their
+    shadows are: each gets a channel of the shadow masks
+    (shadowMaskChannels), which holds the share of the rays to its source
+    that nothing blocks (as for a light's direct light, without the
+    cosine and the falloff), and the probes' occlusion the same share at
+    the probes. The other lights given (static or movable) are baked as
+    static ones. False (with the reason) if cancelled, or if nothing
+    receives light. */
 CGE_API bool bakeLightmaps(const std::vector<LightBakeInstance>& instances, const std::vector<const Light*>& lights,
   const LightBakeSettings& settings, LightBakeResult& result, const LightBakeProgress& progress = LightBakeProgress(),
   std::string* error = nullptr);
@@ -142,6 +163,11 @@ CGE_API bool bakeLightmaps(const std::vector<LightBakeInstance>& instances, cons
 struct LevelBakeReport{
   //! the lightmap files written
   std::vector<std::string> files;
+  //! the shadow mask files written, one per lightmap; empty without mixed lights in them
+  std::vector<std::string> shadowMaskFiles;
+  //! the mixed lights, and of them those that got a channel of the shadow masks
+  int mixedLights = 0;
+  int maskedLights = 0;
   //! the light probes' file; empty if there are none
   std::string probesFile;
   int probes = 0;
@@ -159,23 +185,57 @@ struct LevelBakeReport{
   std::vector<std::string> warnings;
 };
 
-//! bakes a level's lightmaps: its static model copies, lit by its static lights, their emissive materials and its sky light (bakeLightmaps)
+//! a level's bake between its steps (prepareLevelBake, runLevelBake, finishLevelBake)
+/*! It keeps copies of what the bake reads of the level (the materials with
+    their images, the lights), so the run can go on in another thread while
+    the level is drawn; only the meshes are the level's, and they must
+    stay as they are until the run is done. */
+struct LevelBake{
+  LevelBake() = default;
+  LevelBake(const LevelBake&) = delete;
+  LevelBake& operator=(const LevelBake&) = delete;
+  std::string prefix;
+  LightBakeSettings settings;
+  //! the static Model nodes baked, by the instances' order
+  std::vector<Model*> models;
+  std::vector<LightBakeInstance> instances;
+  //! copies of the level's static and mixed lights, and the level's lights they are of
+  std::vector<std::unique_ptr<Light>> lights;
+  std::vector<Light*> levelLights;
+  std::vector<std::unique_ptr<Material>> materials;
+  LightBakeResult result;
+  LevelBakeReport report;
+};
+
+//! bakes a level's lightmaps: its static model copies, lit by its static and mixed lights, their emissive materials and its sky light (bakeLightmaps)
 /*! Static copies are the level's model copies that are static, with all
     nodes above (SceneNode::setStatic); others neither receive nor block
     light, nor do skinned meshes. Meshes of glTF files (.gltf, .glb)
     without lightmap coordinates get them (Mesh::unwrapLightmapCoords),
     and their files are written again (as loaded, with the coordinates;
-    images from files stay references), unless the glTF writer would leave
-    out something the file has (e.g. animations: a warning, and the file
-    stays as it is). Meshes that get no coordinates only block light. The
-    atlases are written as prefix_lightmap0.png, ... in
-    the file system and set (Level::setLightmaps, Level::setLightmap), and
-    the light probes as prefix_probes.bin (Level::setLightProbes; without
-    probes, the level has none afterwards); the
-    level itself isn't saved. False (with the reason) if cancelled, if
-    nothing can be baked, or if a file can't be written. */
+    images from files stay references), unless the file would lose
+    something: what reading it left out (e.g. morph targets, a missing
+    image) or what the glTF writer would leave out (a warning each, and
+    the file stays as it is). Meshes that get no coordinates only block
+    light. The atlases are written as prefix_lightmap0.png, ... in the file
+    system and set (Level::setLightmaps, Level::setLightmap); with mixed
+    lights the shadow masks as prefix_shadowmask0.png, ...
+    (Level::setShadowMasks) and each mixed light's channel
+    (Light::setShadowMaskChannel; -1 for the level's other lights); the
+    light probes as prefix_probes.bin (Level::setLightProbes; without
+    probes, the level has none afterwards); the level itself isn't saved.
+    False (with the reason) if cancelled, if nothing can be baked, or if a
+    file can't be written. The same as prepareLevelBake, runLevelBake and
+    finishLevelBake in a row. */
 CGE_API bool bakeLevel(Level& level, const std::string& prefix, const LightBakeSettings& settings,
   LevelBakeReport& report, const LightBakeProgress& progress = LightBakeProgress(), std::string* error = nullptr);
+//! bakeLevel's first step, in the thread the level is used in: the model files given lightmap coordinates, what the bake reads copied
+CGE_API bool prepareLevelBake(Level& level, const std::string& prefix, const LightBakeSettings& settings, LevelBake& bake,
+  const LightBakeProgress& progress = LightBakeProgress(), std::string* error = nullptr);
+//! bakeLevel's second step, in any thread: the bake (bakeLightmaps); the level's meshes must stay as they are meanwhile
+CGE_API bool runLevelBake(LevelBake& bake, const LightBakeProgress& progress = LightBakeProgress(), std::string* error = nullptr);
+//! bakeLevel's last step, in the level's thread: the files written and set in the level; bake.report says what was done
+CGE_API bool finishLevelBake(Level& level, LevelBake& bake, std::string* error = nullptr);
 
 }
 

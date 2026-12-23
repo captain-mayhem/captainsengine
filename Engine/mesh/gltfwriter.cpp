@@ -17,7 +17,9 @@
 #define CGLTF_WRITE_IMPLEMENTATION
 #include <cgltf_write.h>
 
+#include "animation.h"
 #include "model.h"
+#include "skin.h"
 #include "../image/image.h"
 #include "../image/loader.h"
 #include "../platform/assets.h"
@@ -196,8 +198,9 @@ private:
     cgltf_type type;
     size_t count;
     bool bounds;
-    float min[3];
-    float max[3];
+    int components;
+    float min[16];
+    float max[16];
   };
   struct Primitive{
     int position = -1;
@@ -205,6 +208,8 @@ private:
     int texCoord = -1;
     int lightmapCoord = -1;
     int color = -1;
+    int joints = -1;
+    int weights = -1;
     int indices = -1;
     int material = -1;
   };
@@ -217,7 +222,33 @@ private:
     int mesh = -1;
     bool hasMatrix = false;
     float matrix[16];
+    //! translation, rotation and scale instead of the matrix: an animated node (glTF allows no matrix there)
+    bool hasTrs = false;
+    NodePose pose;
+    //! the skinned model, whose skin the node gets; nullptr: none
+    const Model* skinned = nullptr;
+    int skin = -1;
     std::vector<int> children;
+  };
+  struct SkinEntry{
+    std::string name;
+    std::vector<int> joints;
+    int inverseBind = -1;
+  };
+  struct SamplerEntry{
+    int input = -1;
+    int output = -1;
+    Interpolation interpolation = Interpolation::Linear;
+  };
+  struct ChannelEntry{
+    int sampler = -1;
+    int node = -1;
+    AnimationPath path = AnimationPath::Translation;
+  };
+  struct AnimationEntry{
+    std::string name;
+    std::vector<SamplerEntry> samplers;
+    std::vector<ChannelEntry> channels;
   };
   struct TextureEntry{
     //the texture, or nullptr for an image file a material names (Material::getDiffuseTexFile)
@@ -263,18 +294,32 @@ private:
     acc.type = type;
     acc.count = values.size()/components;
     acc.bounds = bounds;
+    acc.components = components;
     if (bounds){
-      for (int c = 0; c < 3; ++c){
+      for (int c = 0; c < components; ++c){
         acc.min[c] = FLT_MAX;
         acc.max[c] = -FLT_MAX;
       }
       for (size_t i = 0; i < acc.count; ++i){
-        for (int c = 0; c < 3; ++c){
+        for (int c = 0; c < components; ++c){
           acc.min[c] = (std::min)(acc.min[c], values[components*i+c]);
           acc.max[c] = (std::max)(acc.max[c], values[components*i+c]);
         }
       }
     }
+    mAccessors.push_back(acc);
+    return (int)mAccessors.size()-1;
+  }
+
+  //! unsigned shorts, four per vertex (a skin's joints)
+  int addJointAccessor(const std::vector<uint16_t>& values){
+    Accessor acc;
+    acc.view = addView(values.data(), values.size()*sizeof(uint16_t));
+    acc.component = cgltf_component_type_r_16u;
+    acc.type = cgltf_type_vec4;
+    acc.count = values.size()/4;
+    acc.bounds = false;
+    acc.components = 4;
     mAccessors.push_back(acc);
     return (int)mAccessors.size()-1;
   }
@@ -293,6 +338,7 @@ private:
     acc.type = cgltf_type_scalar;
     acc.count = indices.size();
     acc.bounds = false;
+    acc.components = 1;
     mAccessors.push_back(acc);
     return (int)mAccessors.size()-1;
   }
@@ -392,11 +438,11 @@ private:
       return found->second;
     MeshEntry entry;
     entry.name = mesh->getName();
-    if (mesh->isSkinned())
-      warn("mesh "+mesh->getName()+": the joints and weights are left out");
     //one vertex per distinct corner (position, texture coordinates, normal), shared by the primitives
     std::map<Vec3i, uint32_t> distinct;
-    std::vector<float> positions, normals, texCoords, colors, lightmapCoords;
+    std::vector<float> positions, normals, texCoords, colors, lightmapCoords, weights;
+    std::vector<uint16_t> joints;
+    bool skinned = mesh->isSkinned();
     bool hasTexCoords = mesh->getNumTexCoords() > 0;
     bool hasColors = mesh->getNumColors() > 0;
     bool hasLightmapCoords = mesh->hasLightmapCoords();
@@ -426,6 +472,15 @@ private:
               Vec2f lc = key.x < mesh->getNumLightmapCoords() ? mesh->getLightmapCoord(key.x) : Vec2f(0, 0);
               lightmapCoords.insert(lightmapCoords.end(), {lc.x, lc.y});
             }
+            if (skinned){
+              Vec4f j = key.x < mesh->getNumSkinWeights() ? mesh->getJoints(key.x) : Vec4f(0, 0, 0, 0);
+              Vec4f w = key.x < mesh->getNumSkinWeights() ? mesh->getWeights(key.x) : Vec4f(0, 0, 0, 0);
+              for (int c = 0; c < 4; ++c){
+                //a joint without weight is joint 0, as glTF asks
+                joints.push_back(w.data[c] > 0 ? (uint16_t)(std::max)(0.0f, j.data[c]) : 0);
+                weights.push_back(w.data[c] > 0 ? w.data[c] : 0.0f);
+              }
+            }
           }
           indices.back().push_back(it->second);
         }
@@ -444,6 +499,10 @@ private:
         //glTF's sets are numbered from 0 without gaps: without texture coordinates, the lightmap's are the first set too
         if (!hasTexCoords)
           shared.texCoord = shared.lightmapCoord;
+      }
+      if (skinned){
+        shared.joints = addJointAccessor(joints);
+        shared.weights = addAccessor(weights, cgltf_type_vec4, 4, false);
       }
     }
     size_t vertexCount = positions.size()/3;
@@ -466,7 +525,11 @@ private:
   int node(const SceneNode* sceneNode){
     NodeEntry entry;
     entry.name = sceneNode->getName();
-    if (!isIdentity(sceneNode->getTrafo())){
+    if (mAnimated.count(sceneNode)){
+      entry.hasTrs = true;
+      entry.pose = NodePose::fromMatrix(sceneNode->getTrafo());
+    }
+    else if (!isIdentity(sceneNode->getTrafo())){
       entry.hasMatrix = true;
       memcpy(entry.matrix, sceneNode->getTrafo().getData(), sizeof(entry.matrix));
     }
@@ -481,15 +544,81 @@ private:
         }
       }
       if (model->getSkin())
-        warn("node "+model->getName()+": its skin is left out");
+        entry.skinned = model;
     }
     int index = (int)mNodes.size();
+    mNodeIndex[sceneNode] = index;
     mNodes.push_back(entry);
     for (const SceneNode* child : sceneNode->getChildren()){
       int c = node(child);
       mNodes[index].children.push_back(c);
     }
     return index;
+  }
+
+  //! a skinned model's skin: its joints (nodes written) and inverse bind matrices; -1 if its joints aren't written
+  int skin(const Model* model){
+    const Skin* own = model->getSkin();
+    auto found = mSkinIndex.find(own);
+    if (found != mSkinIndex.end())
+      return found->second;
+    std::vector<SceneNode*> jointNodes;
+    SkinEntry entry;
+    entry.name = own->getName();
+    bool complete = model->getJointNodes(jointNodes) && (int)jointNodes.size() == own->getNumJoints();
+    for (size_t j = 0; complete && j < jointNodes.size(); ++j){
+      auto node = mNodeIndex.find(jointNodes[j]);
+      if (node == mNodeIndex.end())
+        complete = false;
+      else
+        entry.joints.push_back(node->second);
+    }
+    int index = -1;
+    if (!complete || entry.joints.empty())
+      warn("node "+model->getName()+": its skin is left out (its joints aren't in the file's hierarchy)");
+    else{
+      std::vector<float> matrices;
+      for (int j = 0; j < own->getNumJoints(); ++j){
+        const float* m = own->getInverseBind(j).getData();
+        matrices.insert(matrices.end(), m, m+16);
+      }
+      entry.inverseBind = addAccessor(matrices, cgltf_type_mat4, 16, false);
+      mSkins.push_back(entry);
+      index = (int)mSkins.size()-1;
+    }
+    mSkinIndex[own] = index;
+    return index;
+  }
+
+  //! an animation's channels, each with a sampler of its own; channels whose node isn't written are left out
+  void animation(const AnimationClip& clip){
+    AnimationEntry entry;
+    entry.name = clip.getName();
+    for (const AnimationChannel& channel : clip.getChannels()){
+      SceneNode* target = channel.findTarget(mModel.getRoot());
+      auto node = target ? mNodeIndex.find(target) : mNodeIndex.end();
+      if (node == mNodeIndex.end()){
+        warn("animation "+clip.getName()+": a channel whose node isn't in the file's hierarchy is left out");
+        continue;
+      }
+      SamplerEntry sampler;
+      //the times need their bounds (glTF asks for them)
+      sampler.input = addAccessor(channel.times, cgltf_type_scalar, 1, true);
+      int components = (int)channel.components();
+      sampler.output = addAccessor(channel.values, components == 4 ? cgltf_type_vec4 : cgltf_type_vec3, components, false);
+      sampler.interpolation = channel.interpolation;
+      ChannelEntry out;
+      out.sampler = (int)entry.samplers.size();
+      out.node = node->second;
+      out.path = channel.path;
+      entry.samplers.push_back(sampler);
+      entry.channels.push_back(out);
+    }
+    if (entry.channels.empty()){
+      warn("animation "+clip.getName()+" is left out: none of its channels can be written");
+      return;
+    }
+    mAnimations.push_back(entry);
   }
 
   //! the model's content as entries, the binary buffer filled
@@ -500,6 +629,14 @@ private:
     for (const auto& m : mModel.getMeshes())
       mesh(m.get());
     const SceneNode* root = mModel.getRoot();
+    //the nodes the animations move are written with translation, rotation and scale
+    for (const AnimationClip& clip : mModel.getAnimations()){
+      for (const AnimationChannel& channel : clip.getChannels()){
+        SceneNode* target = channel.findTarget(mModel.getRoot());
+        if (target)
+          mAnimated.insert(target);
+      }
+    }
     if (root){
       //the root has no transformation of its own in a file; one that was moved is written as a node
       if (!isIdentity(root->getTrafo()) || !root->getName().empty())
@@ -509,10 +646,12 @@ private:
           mSceneNodes.push_back(node(child));
       }
     }
-    if (!mModel.getAnimations().empty())
-      warn("the animations are left out");
-    if (!mModel.getSkins().empty())
-      warn("the skins are left out");
+    for (NodeEntry& entry : mNodes){
+      if (entry.skinned)
+        entry.skin = skin(entry.skinned);
+    }
+    for (const AnimationClip& clip : mModel.getAnimations())
+      animation(clip);
     //GLB: the images in the binary buffer
     if (mGlb){
       for (TextureEntry& tex : mTextures)
@@ -655,8 +794,8 @@ private:
       g.count = a.count;
       if (a.bounds){
         g.has_min = g.has_max = true;
-        memcpy(g.min, a.min, sizeof(a.min));
-        memcpy(g.max, a.max, sizeof(a.max));
+        memcpy(g.min, a.min, sizeof(float)*a.components);
+        memcpy(g.max, a.max, sizeof(float)*a.components);
       }
     }
     mGImages.resize(mTextures.size());
@@ -731,7 +870,8 @@ private:
     for (const MeshEntry& e : mMeshes)
       primitiveCount += e.primitives.size();
     mGPrimitives.resize(primitiveCount);
-    mGAttributes.resize(primitiveCount*5);
+    const size_t kAttributes = 7;
+    mGAttributes.resize(primitiveCount*kAttributes);
     mGMeshes.resize(mMeshes.size());
     size_t p = 0;
     for (size_t i = 0; i < mMeshes.size(); ++i){
@@ -746,7 +886,7 @@ private:
         gp.type = cgltf_primitive_type_triangles;
         gp.indices = &mGAccessors[prim.indices];
         gp.material = prim.material >= 0 ? &mGMaterials[prim.material] : nullptr;
-        gp.attributes = &mGAttributes[5*p];
+        gp.attributes = &mGAttributes[kAttributes*p];
         auto attribute = [&](const char* label, int accessor){
           if (accessor < 0)
             return;
@@ -760,6 +900,8 @@ private:
         attribute("TEXCOORD_0", prim.texCoord);
         attribute("TEXCOORD_1", prim.lightmapCoord);
         attribute("COLOR_0", prim.color);
+        attribute("JOINTS_0", prim.joints);
+        attribute("WEIGHTS_0", prim.weights);
         ++p;
       }
     }
@@ -779,11 +921,77 @@ private:
         g.has_matrix = true;
         memcpy(g.matrix, e.matrix, sizeof(e.matrix));
       }
+      if (e.hasTrs){
+        g.has_translation = g.has_rotation = g.has_scale = true;
+        const NodePose& pose = e.pose;
+        float trs[10] = {pose.translation.x, pose.translation.y, pose.translation.z, pose.rotation.x, pose.rotation.y,
+          pose.rotation.z, pose.rotation.w, pose.scale.x, pose.scale.y, pose.scale.z};
+        memcpy(g.translation, trs, 3*sizeof(float));
+        memcpy(g.rotation, trs+3, 4*sizeof(float));
+        memcpy(g.scale, trs+7, 3*sizeof(float));
+      }
       if (!e.children.empty()){
         g.children = &mGChildren[c];
         g.children_count = e.children.size();
         for (int child : e.children)
           mGChildren[c++] = &mGNodes[child];
+      }
+    }
+    //the skins' joints after the children
+    size_t jointCount = 0;
+    for (const SkinEntry& e : mSkins)
+      jointCount += e.joints.size();
+    mGJoints.resize(jointCount);
+    mGSkins.resize(mSkins.size());
+    size_t j = 0;
+    for (size_t i = 0; i < mSkins.size(); ++i){
+      const SkinEntry& e = mSkins[i];
+      cgltf_skin& g = mGSkins[i];
+      memset(&g, 0, sizeof(g));
+      g.name = name(e.name);
+      g.inverse_bind_matrices = &mGAccessors[e.inverseBind];
+      g.joints = &mGJoints[j];
+      g.joints_count = e.joints.size();
+      for (int joint : e.joints)
+        mGJoints[j++] = &mGNodes[joint];
+    }
+    for (size_t i = 0; i < mNodes.size(); ++i){
+      if (mNodes[i].skin >= 0)
+        mGNodes[i].skin = &mGSkins[mNodes[i].skin];
+    }
+    size_t samplerCount = 0, channelCount = 0;
+    for (const AnimationEntry& e : mAnimations){
+      samplerCount += e.samplers.size();
+      channelCount += e.channels.size();
+    }
+    mGSamplers.resize(samplerCount);
+    mGChannels.resize(channelCount);
+    mGAnimations.resize(mAnimations.size());
+    size_t s = 0, ch = 0;
+    for (size_t i = 0; i < mAnimations.size(); ++i){
+      const AnimationEntry& e = mAnimations[i];
+      cgltf_animation& g = mGAnimations[i];
+      memset(&g, 0, sizeof(g));
+      g.name = name(e.name);
+      g.samplers = &mGSamplers[s];
+      g.samplers_count = e.samplers.size();
+      for (const SamplerEntry& sampler : e.samplers){
+        cgltf_animation_sampler& gs = mGSamplers[s++];
+        memset(&gs, 0, sizeof(gs));
+        gs.input = &mGAccessors[sampler.input];
+        gs.output = &mGAccessors[sampler.output];
+        gs.interpolation = sampler.interpolation == Interpolation::Step ? cgltf_interpolation_type_step :
+          sampler.interpolation == Interpolation::CubicSpline ? cgltf_interpolation_type_cubic_spline : cgltf_interpolation_type_linear;
+      }
+      g.channels = &mGChannels[ch];
+      g.channels_count = e.channels.size();
+      for (const ChannelEntry& channel : e.channels){
+        cgltf_animation_channel& gc = mGChannels[ch++];
+        memset(&gc, 0, sizeof(gc));
+        gc.sampler = &g.samplers[channel.sampler];
+        gc.target_node = &mGNodes[channel.node];
+        gc.target_path = channel.path == AnimationPath::Rotation ? cgltf_animation_path_type_rotation :
+          channel.path == AnimationPath::Scale ? cgltf_animation_path_type_scale : cgltf_animation_path_type_translation;
       }
     }
     mGScenes.resize(1);
@@ -811,6 +1019,10 @@ private:
     mData.meshes_count = mGMeshes.size();
     mData.nodes = mGNodes.data();
     mData.nodes_count = mGNodes.size();
+    mData.skins = mGSkins.data();
+    mData.skins_count = mGSkins.size();
+    mData.animations = mGAnimations.data();
+    mData.animations_count = mGAnimations.size();
     mData.scenes = mGScenes.data();
     mData.scenes_count = mGScenes.size();
     mData.scene = &mGScenes[0];
@@ -836,7 +1048,12 @@ private:
   std::vector<TextureEntry> mTextures;
   std::map<std::string, int> mTextureIndex;
   std::vector<NodeEntry> mNodes;
+  std::map<const SceneNode*, int> mNodeIndex;
+  std::set<const SceneNode*> mAnimated;
   std::vector<int> mSceneNodes;
+  std::vector<SkinEntry> mSkins;
+  std::map<const Skin*, int> mSkinIndex;
+  std::vector<AnimationEntry> mAnimations;
   //cgltf's structures
   std::deque<std::string> mStrings;
   cgltf_data mData;
@@ -851,6 +1068,11 @@ private:
   std::vector<cgltf_mesh> mGMeshes;
   std::vector<cgltf_node*> mGChildren;
   std::vector<cgltf_node> mGNodes;
+  std::vector<cgltf_node*> mGJoints;
+  std::vector<cgltf_skin> mGSkins;
+  std::vector<cgltf_animation_sampler> mGSamplers;
+  std::vector<cgltf_animation_channel> mGChannels;
+  std::vector<cgltf_animation> mGAnimations;
   std::vector<cgltf_scene> mGScenes;
 };
 
