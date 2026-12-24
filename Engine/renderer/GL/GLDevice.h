@@ -23,8 +23,12 @@ class GLTimer;
     need OpenGL 4.3 or OpenGL ES 3.1 (Caps::compute).
     The resources are GL objects (buffers, textures, sampler objects,
     programs, a vertex array object per pipeline, framebuffers, time-elapsed
-    queries for the timers). A state cache
-    skips GL calls that wouldn't change anything. */
+    queries for the timers, renderbuffers for multisampled targets). A state
+    cache skips GL calls that wouldn't change anything.
+    With DeviceDesc::samples, the window's passes draw into a multisampled
+    framebuffer of the device's (in the window's colour format and the size
+    of the window, made again when that changes), which endFrame resolves
+    into the window with glBlitFramebuffer before it swaps. */
 class GLDevice : public RenderDevice{
 public:
   GLDevice();
@@ -52,6 +56,7 @@ protected:
   void doShutdown() override;
   void doReleaseWindow() override;
   bool doAttachWindow(const NativeWindow& window) override;
+  bool doBeginFrame() override;
   void doEndFrame() override;
   void doBeginPass(const PassDesc& desc, int width, int height) override;
   void doEndPass() override;
@@ -74,8 +79,17 @@ protected:
   void doEndTimer(Timer* timer) override;
   bool doGetTimerResult(Timer* timer, double& milliseconds, bool wait) override;
   bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) override;
+  bool doResolve(RenderTarget* source, RenderTarget* destination) override;
 
 private:
+  //! a render target of multisampled renderbuffers
+  std::unique_ptr<RenderTarget> createMultisampledTarget(const RenderTargetDesc& desc);
+  //! makes the window's multisampled framebuffer for the window's size; false if it can't be made
+  bool makeWindowBuffer();
+  void deleteWindowBuffer();
+  //! blits the colour attachments of the framebuffer from into those of to
+  //! (0: the window), and binds the pass's framebuffer again
+  void blit(unsigned from, unsigned to, int width, int height, int colors, bool srgb);
   //! false (and an error) if the context can't do what the resources need
   bool checkResources(const char* call);
   //! reads the compute limits into caps_ (OpenGL 4.3, OpenGL ES 3.1)
@@ -111,6 +125,17 @@ private:
   int vsyncInterval_;
   //! how often the GPU's timing was disturbed; measurements across a change are dropped
   uint64_t disjointCount_;
+  //! the window's multisampled framebuffer and its renderbuffers (0 without),
+  //! and the size they were made for
+  unsigned windowFbo_;
+  unsigned windowColor_;
+  unsigned windowDepth_;
+  int windowFboWidth_;
+  int windowFboHeight_;
+  //! the internal format of the window's colour (as the window's, which a
+  //! resolve into it needs on OpenGL ES) and depth
+  unsigned windowColorFormat_;
+  unsigned windowDepthFormat_;
 
   // the cached GL state (serials, see GLResources.h)
   struct TextureUnit{

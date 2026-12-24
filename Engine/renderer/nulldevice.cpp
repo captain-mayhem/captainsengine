@@ -46,6 +46,9 @@ public:
 class NullRenderTarget : public RenderTarget{
 public:
   explicit NullRenderTarget(const RenderTargetDesc& desc) : RenderTarget(desc){
+    //a multisampled target's attachments aren't textures
+    if (desc.samples > 1)
+      return;
     TextureDesc tex;
     tex.width = desc.width;
     tex.height = desc.height;
@@ -86,6 +89,7 @@ bool NullDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   caps_.maxUniformBufferSize = 65536;
   caps_.uniformBufferOffsetAlignment = 256;
   caps_.maxAnisotropy = 16;
+  caps_.maxSamples = 8;
   caps_.wireframe = true;
   //like OpenGL 4.3's minimums, so code that dispatches can be tested without a GPU
   caps_.compute = true;
@@ -99,6 +103,7 @@ bool NullDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   caps_.storageBufferOffsetAlignment = 256;
   caps_.maxVertexStorageBuffers = MAX_STORAGE_BUFFERS;
   caps_.timers = true;
+  samples_ = desc.samples < 1 ? 1 : desc.samples > caps_.maxSamples ? caps_.maxSamples : desc.samples;
   return true;
 }
 
@@ -130,7 +135,9 @@ std::unique_ptr<Sampler> NullDevice::createSampler(const SamplerDesc& desc){
 }
 
 std::unique_ptr<RenderTarget> NullDevice::createRenderTarget(const RenderTargetDesc& desc){
-  return std::make_unique<NullRenderTarget>(desc);
+  RenderTargetDesc clamped = desc;
+  clamped.samples = desc.samples < 1 ? 1 : desc.samples > caps_.maxSamples ? caps_.maxSamples : desc.samples;
+  return std::make_unique<NullRenderTarget>(clamped);
 }
 
 std::unique_ptr<Shader> NullDevice::createShader(const ShaderDesc& desc){
@@ -156,5 +163,9 @@ bool NullDevice::readBuffer(Buffer* buffer, size_t offset, size_t size, void* da
 
 bool NullDevice::doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){
   memset(data, 0, (size_t)rect.width*rect.height*4);
+  return true;
+}
+
+bool NullDevice::doResolve(RenderTarget* source, RenderTarget* destination){
   return true;
 }

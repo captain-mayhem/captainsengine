@@ -53,6 +53,12 @@ struct DeviceDesc{
   int depthBits = 16;
   //! bits of the window's stencil buffer
   int stencilBits = 0;
+  //! samples per pixel of what is drawn into the window (multisampling,
+  //! MSAA); 1 or less draws without; clamped to Caps::maxSamples
+  /*! The device draws the window's passes into a multisampled buffer of its
+      own and resolves it into the window when the frame ends, so the window
+      itself is made without multisampling on every platform. */
+  int samples = 1;
 };
 
 //! what a device can do
@@ -65,6 +71,8 @@ struct Caps{
   //! uniform buffer offsets in setUniformBuffer must be multiples of this
   int uniformBufferOffsetAlignment = 1;
   float maxAnisotropy = 1;
+  //! the most samples of a multisampled render target or window (1: none)
+  int maxSamples = 1;
   //! FillMode::Wireframe works (not on OpenGL ES / WebGL)
   bool wireframe = false;
   //! the backend's API version, major*10+minor (e.g. 46 for OpenGL 4.6, 32
@@ -351,6 +359,11 @@ struct RenderTargetDesc{
   Format depthFormat = Format::Depth24;
   //! the attachments can be sampled afterwards
   bool sampled = true;
+  //! samples per pixel; more than 1 makes a multisampled target, whose
+  //! attachments can't be sampled or read (no textures: getColorTexture and
+  //! getDepthTexture give nullptr) but are resolved into a target with one
+  //! sample (RenderDevice::resolve); clamped to Caps::maxSamples
+  int samples = 1;
 };
 
 // --- shaders ---

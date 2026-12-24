@@ -407,6 +407,185 @@ TEST_F(GLBackend, TestsDepth){
   EXPECT_TRUE(isNear(read(rt.get())[0], 255, 0, 0));
 }
 
+namespace{
+
+//! a strip across the whole width, inside row `row` of `height` pixels, from
+//! 0.55 to 0.8 of the row's height: it covers no pixel's centre
+std::vector<Vertex> thinStrip(int row, int height){
+  const float pixel = 2.0f/height;
+  const float bottom = -1+row*pixel;
+  return quad(-1, bottom+0.55f*pixel, 1, bottom+0.8f*pixel);
+}
+
+//! the lower left half of the target, its edge the diagonal
+std::vector<Vertex> lowerLeftTriangle(){
+  std::vector<Vertex> strip = quad(-1, -1, 1, 1);
+  return {strip[0], strip[1], strip[2]};
+}
+
+//! draws the strip and the triangle in green into a pass that has begun
+void drawStripAndTriangle(RenderDevice& device, Pipeline* strip, Buffer* stripVertices, Pipeline* triangle,
+  Buffer* triangleVertices, Buffer* green){
+  device.setUniformBuffer(SLOT_DRAW, green);
+  device.setPipeline(strip);
+  device.setVertexBuffer(0, stripVertices);
+  device.draw(4);
+  device.setPipeline(triangle);
+  device.setVertexBuffer(0, triangleVertices);
+  device.draw(3);
+}
+
+}
+
+TEST_F(GLBackend, MultisampledTargetsSmoothEdges){
+  if (device_->getCaps().maxSamples < 4)
+    GTEST_SKIP() << "the driver has fewer than 4 samples";
+  const int size = 8;
+  //the strip goes through the upper half, the triangle's edge through the lower left
+  auto stripVertices = vertices(thinStrip(6, size));
+  auto triangleVertices = vertices(lowerLeftTriangle());
+  auto shader = ShaderLibrary::createBuiltin(*device_, BuiltinShader::Color);
+  auto strip = pipeline(shader.get());
+  auto triangle = pipeline(shader.get(), PrimitiveType::Triangles);
+  auto green = drawUniforms(0, 1, 0, 1);
+  ASSERT_NE(strip, nullptr);
+  ASSERT_NE(triangle, nullptr);
+
+  RenderTargetDesc desc;
+  desc.width = size;
+  desc.height = size;
+  desc.depthFormat = Format::Depth24;
+  desc.samples = 4;
+  desc.sampled = false;
+  auto multisampled = device_->createRenderTarget(desc);
+  ASSERT_NE(multisampled, nullptr);
+  EXPECT_EQ(multisampled->getDesc().samples, 4);
+  EXPECT_EQ(multisampled->getColorTexture(0), nullptr);
+  EXPECT_EQ(multisampled->getDepthTexture(), nullptr);
+  auto resolved = target(size, size);
+  auto single = target(size, size);
+  ASSERT_NE(resolved, nullptr);
+  ASSERT_NE(single, nullptr);
+
+  begin(multisampled.get(), 0, 0, 0);
+  drawStripAndTriangle(*device_, strip.get(), stripVertices.get(), triangle.get(), triangleVertices.get(), green.get());
+  //not in a pass, and only into a target with one sample of the same size
+  EXPECT_FALSE(device_->resolve(multisampled.get(), resolved.get()));
+  device_->endPass();
+  EXPECT_FALSE(device_->resolve(multisampled.get(), multisampled.get()));
+  EXPECT_FALSE(device_->resolve(multisampled.get(), target(4, 4).get()));
+  EXPECT_FALSE(device_->resolve(single.get(), resolved.get()));
+  EXPECT_FALSE(device_->resolve(multisampled.get(), nullptr));
+  EXPECT_TRUE(device_->resolve(multisampled.get(), resolved.get()));
+  device_->endFrame();
+  //a multisampled target is read after its resolve
+  std::vector<Pixel> unread(size*size);
+  EXPECT_FALSE(device_->readPixels(multisampled.get(), 0, {0, 0, size, size}, unread.data()));
+
+  begin(single.get(), 0, 0, 0);
+  drawStripAndTriangle(*device_, strip.get(), stripVertices.get(), triangle.get(), triangleVertices.get(), green.get());
+  end();
+
+  std::vector<Pixel> smooth = read(resolved.get());
+  std::vector<Pixel> sharp = read(single.get());
+  //right of the triangle, which reaches rows 5 to 7 in columns 0 to 2
+  for (int x = 3; x < size; x++){
+    //with one sample the strip covers no pixel's centre and is gone; with
+    //four it covers some samples of every pixel of its row
+    EXPECT_TRUE(isNear(sharp[6*size+x], 0, 0, 0)) << "x " << x;
+    EXPECT_GT(smooth[6*size+x].g, 20) << "x " << x;
+    EXPECT_LT(smooth[6*size+x].g, 235) << "x " << x;
+    //the rows next to it stay black
+    EXPECT_TRUE(isNear(smooth[5*size+x], 0, 0, 0)) << "x " << x;
+    EXPECT_TRUE(isNear(smooth[7*size+x], 0, 0, 0)) << "x " << x;
+  }
+  //the triangle's edge below the strip: the pixels on the diagonal are
+  //partly covered, with one sample they are either green or black
+  for (int y = 0; y < 5; y++){
+    const Pixel& edge = smooth[y*size+(size-1-y)];
+    EXPECT_GT(edge.g, 20) << "y " << y;
+    EXPECT_LT(edge.g, 235) << "y " << y;
+    const Pixel& hard = sharp[y*size+(size-1-y)];
+    EXPECT_TRUE(isNear(hard, 0, 255, 0) || isNear(hard, 0, 0, 0)) << "y " << y;
+    //inside the triangle it is green as without multisampling
+    EXPECT_TRUE(isNear(smooth[y*size], 0, 255, 0)) << "y " << y;
+  }
+}
+
+namespace{
+
+//! the backend with a multisampled window (DeviceDesc::samples)
+class GLMultisampledWindow : public GLBackend{
+protected:
+  void SetUp() override{
+    device_ = RenderDevice::create("OpenGL");
+    ASSERT_NE(device_, nullptr);
+    DeviceDesc desc;
+    desc.debug = true;
+    desc.samples = 4;
+    if (!window_.create(*device_, desc))
+      GTEST_SKIP() << "no window";
+    if (!device_->init(window_.native(), desc))
+      GTEST_SKIP() << "no OpenGL 3.3 core-profile driver";
+    FrameUniforms frame;
+    frameBuffer_ = device_->createBuffer({BufferType::Uniform, Usage::Dynamic, sizeof(frame)}, &frame);
+    ASSERT_NE(frameBuffer_, nullptr);
+  }
+};
+
+}
+
+TEST_F(GLMultisampledWindow, SmoothsTheWindowsEdges){
+  if (device_->getCaps().maxSamples < 4)
+    GTEST_SKIP() << "the driver has fewer than 4 samples";
+  EXPECT_EQ(device_->getSamples(), 4);
+  const int width = device_->getWidth();
+  const int height = device_->getHeight();
+  ASSERT_GT(width, 0);
+  ASSERT_GT(height, 4);
+  const int row = height/2;
+  auto stripVertices = vertices(thinStrip(row, height));
+  auto shader = ShaderLibrary::createBuiltin(*device_, BuiltinShader::Color);
+  auto strip = pipeline(shader.get());
+  auto green = drawUniforms(0, 1, 0, 1);
+  begin(nullptr, 0, 0, 0);
+  device_->setUniformBuffer(SLOT_DRAW, green.get());
+  device_->setPipeline(strip.get());
+  device_->setVertexBuffer(0, stripVertices.get());
+  device_->draw(4);
+  //the window is read from the frame being drawn, in the pass or after it
+  std::vector<Pixel> inPass(width*height);
+  EXPECT_TRUE(device_->readPixels(nullptr, 0, {0, 0, width, height}, inPass.data()));
+  device_->endPass();
+  std::vector<Pixel> pixels(width*height);
+  EXPECT_TRUE(device_->readPixels(nullptr, 0, {0, 0, width, height}, pixels.data()));
+  device_->endFrame();
+  for (int x = 0; x < width; x++){
+    EXPECT_GT(pixels[row*width+x].g, 20) << "x " << x;
+    EXPECT_LT(pixels[row*width+x].g, 235) << "x " << x;
+    EXPECT_EQ(pixels[row*width+x].g, inPass[row*width+x].g) << "x " << x;
+    EXPECT_TRUE(isNear(pixels[(row-1)*width+x], 0, 0, 0)) << "x " << x;
+    EXPECT_TRUE(isNear(pixels[(row+1)*width+x], 0, 0, 0)) << "x " << x;
+  }
+}
+
+TEST_F(GLMultisampledWindow, MakesItsBufferAgainOnAResize){
+  if (device_->getCaps().maxSamples < 2)
+    GTEST_SKIP() << "the driver has no multisampling";
+  //a smaller drawable: the buffer gets the new size, and passes and reads use it
+  const int width = (std::max)(1, device_->getWidth()/2);
+  const int height = (std::max)(1, device_->getHeight()/2);
+  device_->resize(width, height);
+  begin(nullptr, 1, 0, 0);
+  EXPECT_EQ(device_->getViewport().width, (float)width);
+  device_->endPass();
+  std::vector<Pixel> pixels(width*height);
+  EXPECT_TRUE(device_->readPixels(nullptr, 0, {0, 0, width, height}, pixels.data()));
+  device_->endFrame();
+  EXPECT_TRUE(isNear(pixels[0], 255, 0, 0));
+  EXPECT_TRUE(isNear(pixels[width*height-1], 255, 0, 0));
+}
+
 TEST_F(GLBackend, DrawsIndexedInstances){
   //the source has no #version line: the backend adds it
   ShaderDesc shaderDesc;

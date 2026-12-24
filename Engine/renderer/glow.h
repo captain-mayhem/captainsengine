@@ -59,7 +59,9 @@ public:
   const GlowSettings& getSettings() const {return settings_;}
 
   //! the target to draw the picture into, of the output's size in pixels
-  /*! It is made again when the size changes; nullptr if it can't be made. */
+  /*! It is made again when the size changes; nullptr if it can't be made.
+      It has the window's samples (RenderDevice::getSamples), so the picture
+      is smoothed as the window would be; apply resolves it. */
   RenderTarget* getPictureTarget(int width, int height);
 
   //! the glow of the picture target, and the picture with it drawn over
@@ -94,6 +96,8 @@ private:
   std::unique_ptr<Sampler> linear_;
   std::unique_ptr<Sampler> nearest_;
   std::unique_ptr<RenderTarget> picture_;
+  //! the multisampled target drawn into, resolved into picture_ (none without multisampling)
+  std::unique_ptr<RenderTarget> multisampled_;
   //! the blur's levels, each half the size of the one before
   std::vector<std::unique_ptr<RenderTarget>> levels_;
   int levelsWidth_ = 0;

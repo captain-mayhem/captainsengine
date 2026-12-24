@@ -106,6 +106,7 @@ std::unique_ptr<RenderDevice> RenderDevice::create(const std::string& backend){
 RenderDevice::RenderDevice(){
   width_ = 0;
   height_ = 0;
+  samples_ = 1;
   state_ = State::Uninitialized;
   pipeline_ = nullptr;
   computePipeline_ = nullptr;
@@ -579,6 +580,10 @@ bool RenderDevice::readPixels(RenderTarget* target, int attachment, const Rect& 
       TR_ERROR("readPixels: the render target has no colour attachment %d", attachment);
       return false;
     }
+    if (desc.samples > 1){
+      TR_ERROR("readPixels: a multisampled render target is read after resolve");
+      return false;
+    }
     width = desc.width;
     height = desc.height;
     format = desc.colorFormats[attachment];
@@ -596,4 +601,26 @@ bool RenderDevice::readPixels(RenderTarget* target, int attachment, const Rect& 
     return false;
   }
   return doReadPixels(target, attachment, rect, data);
+}
+
+bool RenderDevice::resolve(RenderTarget* source, RenderTarget* destination){
+  TR_USE(CGE_RenderDevice);
+  if (!checkState(State::InFrame, "resolve"))
+    return false;
+  if (!source || source->getDesc().samples <= 1){
+    TR_ERROR("resolve: the source must be a multisampled render target");
+    return false;
+  }
+  if (!destination || destination->getDesc().samples > 1){
+    TR_ERROR("resolve: the destination must be a render target with one sample");
+    return false;
+  }
+  const RenderTargetDesc& from = source->getDesc();
+  const RenderTargetDesc& to = destination->getDesc();
+  if (from.width != to.width || from.height != to.height || from.colorFormats.size() != to.colorFormats.size()){
+    TR_ERROR("resolve: the source (%dx%d, %d colours) doesn't match the destination (%dx%d, %d colours)",
+      from.width, from.height, (int)from.colorFormats.size(), to.width, to.height, (int)to.colorFormats.size());
+    return false;
+  }
+  return doResolve(source, destination);
 }

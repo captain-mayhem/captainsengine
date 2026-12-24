@@ -141,9 +141,11 @@ private:
   GLuint ids_[SLOTS];
 };
 
+//! a framebuffer with textures, or with multisampled renderbuffers
 class GLRenderTarget : public RenderTarget{
 public:
-  GLRenderTarget(const RenderTargetDesc& desc, GLuint fbo, std::vector<std::unique_ptr<GLTexture> > colors, std::unique_ptr<GLTexture> depth);
+  GLRenderTarget(const RenderTargetDesc& desc, GLuint fbo, std::vector<std::unique_ptr<GLTexture> > colors, std::unique_ptr<GLTexture> depth,
+    std::vector<GLuint> renderbuffers = std::vector<GLuint>());
   ~GLRenderTarget();
   Texture* getColorTexture(int idx) const override;
   Texture* getDepthTexture() const override {return depth_.get();}
@@ -153,6 +155,8 @@ private:
   GLuint fbo_;
   std::vector<std::unique_ptr<GLTexture> > colors_;
   std::unique_ptr<GLTexture> depth_;
+  //! a multisampled target's attachments (it has no textures)
+  std::vector<GLuint> renderbuffers_;
 };
 
 }

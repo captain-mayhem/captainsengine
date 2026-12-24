@@ -82,16 +82,37 @@ bool Glow::isValid() const{
 RenderTarget* Glow::getPictureTarget(int width, int height){
   if (width <= 0 || height <= 0)
     return nullptr;
-  if (picture_ && picture_->getDesc().width == width && picture_->getDesc().height == height)
-    return picture_.get();
+  const int samples = device_.getSamples();
+  //made again when the size or the window's multisampling changed
+  if (picture_ && (samples > 1) == (multisampled_ != nullptr) && picture_->getDesc().width == width &&
+    picture_->getDesc().height == height)
+    return samples > 1 ? multisampled_.get() : picture_.get();
   picture_.reset();
+  multisampled_.reset();
   RenderTargetDesc desc;
   desc.width = width;
   desc.height = height;
-  //depth for 3D drawing, as the window has it
-  desc.depthFormat = Format::Depth24;
+  if (samples > 1){
+    //depth for 3D drawing, as the window has it
+    desc.depthFormat = Format::Depth24;
+    desc.samples = samples;
+    desc.sampled = false;
+    multisampled_ = device_.createRenderTarget(desc);
+    if (!multisampled_)
+      return nullptr;
+    //the resolved picture needs no depth
+    desc.depthFormat = Format::Undefined;
+    desc.samples = 1;
+    desc.sampled = true;
+  }
+  else
+    desc.depthFormat = Format::Depth24;
   picture_ = device_.createRenderTarget(desc);
-  return picture_.get();
+  if (!picture_){
+    multisampled_.reset();
+    return nullptr;
+  }
+  return samples > 1 ? multisampled_.get() : picture_.get();
 }
 
 bool Glow::makeLevels(int width, int height){
@@ -151,6 +172,8 @@ bool Glow::pass(DrawContext& ctx, Pipeline* pipeline, RenderTarget* source, Rend
 }
 
 bool Glow::apply(DrawContext& ctx, const PassDesc& output){
+  if (multisampled_ && picture_)
+    device_.resolve(multisampled_.get(), picture_.get());
   RenderTarget* glow = nullptr;
   if (isValid() && picture_ && settings_.strength > 0){
     const RenderTargetDesc& desc = picture_->getDesc();

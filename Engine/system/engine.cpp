@@ -150,6 +150,9 @@ void Engine::startup(int argc, char** argv){
   int bpp = Script::instance()->getNumberSetting("bitsPerPixel");
   if (bpp > 0)
     deviceDesc_.colorBits = bpp;
+  //multisampling of what is drawn into the window: 4 samples unless engine.ini says otherwise
+  int samples = Script::instance()->getNumberSetting("antialiasing", &exists);
+  deviceDesc_.samples = exists ? samples : 4;
 #ifndef NDEBUG
   deviceDesc_.debug = true;
 #endif

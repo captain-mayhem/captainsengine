@@ -224,6 +224,15 @@ public:
   bool isInPass() const {return state_ == State::InPass;}
   //! the viewport of the current or last pass, in pixels
   const Viewport& getViewport() const {return viewport_;}
+  //! samples per pixel of the window's passes (DeviceDesc::samples as the
+  //! device could make it; 1 without multisampling)
+  /*! Render targets that stand in for the window (e.g. a picture drawn for
+      a post pass) use it, so they look the same. */
+  int getSamples() const {return samples_;}
+  //! resolves the multisampled source's colour attachments into those of
+  //! destination, which has one sample and the same size and number of
+  //! attachments; in a frame, outside passes
+  bool resolve(RenderTarget* source, RenderTarget* destination);
 
   // --- bindings: in a pass for draws, outside passes for dispatches ---
 
@@ -325,11 +334,15 @@ protected:
   virtual void doEndTimer(Timer* timer) = 0;
   virtual bool doGetTimerResult(Timer* timer, double& milliseconds, bool wait) = 0;
   virtual bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) = 0;
+  //! the arguments are checked
+  virtual bool doResolve(RenderTarget* source, RenderTarget* destination) = 0;
 
   Caps caps_;
   ClipSpace clipSpace_;
   int width_;
   int height_;
+  //! the window's samples per pixel, set by doInit
+  int samples_;
 
 private:
   enum class State{

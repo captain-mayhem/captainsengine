@@ -63,6 +63,7 @@ protected:
   bool doGetTimerResult(Timer* timer, double& milliseconds, bool wait) override;
   //! black pixels
   bool doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data) override;
+  bool doResolve(RenderTarget* source, RenderTarget* destination) override;
 private:
   int frames_;
   int draws_;

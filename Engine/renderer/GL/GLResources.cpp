@@ -86,12 +86,15 @@ GLPipeline::~GLPipeline(){
   glDeleteVertexArrays(1, &vao_);
 }
 
-GLRenderTarget::GLRenderTarget(const RenderTargetDesc& desc, GLuint fbo, std::vector<std::unique_ptr<GLTexture> > colors, std::unique_ptr<GLTexture> depth)
-  : RenderTarget(desc), fbo_(fbo), colors_(std::move(colors)), depth_(std::move(depth)){
+GLRenderTarget::GLRenderTarget(const RenderTargetDesc& desc, GLuint fbo, std::vector<std::unique_ptr<GLTexture> > colors, std::unique_ptr<GLTexture> depth,
+  std::vector<GLuint> renderbuffers)
+  : RenderTarget(desc), fbo_(fbo), colors_(std::move(colors)), depth_(std::move(depth)), renderbuffers_(std::move(renderbuffers)){
 }
 
 GLRenderTarget::~GLRenderTarget(){
   glDeleteFramebuffers(1, &fbo_);
+  if (!renderbuffers_.empty())
+    glDeleteRenderbuffers((GLsizei)renderbuffers_.size(), renderbuffers_.data());
 }
 
 Texture* GLRenderTarget::getColorTexture(int idx) const{

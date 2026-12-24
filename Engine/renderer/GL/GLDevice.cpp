@@ -243,6 +243,13 @@ GLDevice::GLDevice(){
   resourcesSupported_ = false;
   vsyncInterval_ = 1;
   disjointCount_ = 0;
+  windowFbo_ = 0;
+  windowColor_ = 0;
+  windowDepth_ = 0;
+  windowFboWidth_ = 0;
+  windowFboHeight_ = 0;
+  windowColorFormat_ = 0;
+  windowDepthFormat_ = 0;
   fbo_ = 0;
   pipeline_ = nullptr;
   computePipeline_ = nullptr;
@@ -357,6 +364,11 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   }
   caps_.wireframe = true;
 #endif
+  caps_.maxSamples = 1;
+  if (resourcesSupported_){
+    glGetIntegerv(GL_MAX_SAMPLES, &value);
+    caps_.maxSamples = (std::max)(1, (int)value);
+  }
   readComputeCaps();
   TR_INFO("Compute shaders: %s", caps_.compute ? "yes" : "no");
 #if defined(__EMSCRIPTEN__)
@@ -376,10 +388,78 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   invalidateState();
+
+  samples_ = (std::max)(1, (std::min)(desc.samples, caps_.maxSamples));
+  if (samples_ > 1){
+    //the resolve into the window needs the window's format on OpenGL ES
+    //(WebGL's canvas has no alpha); a window without alpha keeps none
+    GLint red = 8;
+    GLint alpha = 8;
+#if defined(CGE_GLES)
+    const GLenum back = GL_BACK;
+#else
+    const GLenum back = GL_BACK_LEFT;
+#endif
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, back, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &red);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, back, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE, &alpha);
+    while (glGetError() != GL_NO_ERROR){}
+    if (red < 8)
+      windowColorFormat_ = GL_RGB565;
+    else
+      windowColorFormat_ = alpha > 0 ? GL_RGBA8 : GL_RGB8;
+    windowDepthFormat_ = hasStencil_ ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24;
+    if (!makeWindowBuffer()){
+      TR_WARN("The window's multisampled buffer can't be made; drawing without multisampling");
+      deleteWindowBuffer();
+      samples_ = 1;
+    }
+  }
+  TR_INFO("Multisampling: %d samples (at most %d)", samples_, caps_.maxSamples);
   return true;
 }
 
+bool GLDevice::makeWindowBuffer(){
+  TR_USE(CGE_Renderer_GL);
+  deleteWindowBuffer();
+  windowFboWidth_ = width_;
+  windowFboHeight_ = height_;
+  if (width_ <= 0 || height_ <= 0)
+    return true;
+  glGenRenderbuffers(1, &windowColor_);
+  glBindRenderbuffer(GL_RENDERBUFFER, windowColor_);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples_, windowColorFormat_, width_, height_);
+  glGenRenderbuffers(1, &windowDepth_);
+  glBindRenderbuffer(GL_RENDERBUFFER, windowDepth_);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples_, windowDepthFormat_, width_, height_);
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glGenFramebuffers(1, &windowFbo_);
+  glBindFramebuffer(GL_FRAMEBUFFER, windowFbo_);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, windowColor_);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, hasStencil_ ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, windowDepth_);
+  GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  fbo_ = 0;
+  if (status != GL_FRAMEBUFFER_COMPLETE){
+    TR_ERROR("The window's multisampled framebuffer is incomplete (0x%x)", status);
+    return false;
+  }
+  return true;
+}
+
+void GLDevice::deleteWindowBuffer(){
+  if (windowFbo_)
+    glDeleteFramebuffers(1, &windowFbo_);
+  if (windowColor_)
+    glDeleteRenderbuffers(1, &windowColor_);
+  if (windowDepth_)
+    glDeleteRenderbuffers(1, &windowDepth_);
+  windowFbo_ = windowColor_ = windowDepth_ = 0;
+  windowFboWidth_ = windowFboHeight_ = 0;
+}
+
 void GLDevice::doShutdown(){
+  deleteWindowBuffer();
   fallbackUniforms_.reset();
   context_->shutdown();
   resourcesSupported_ = false;
@@ -402,8 +482,66 @@ void GLDevice::setVsync(bool vsync){
     context_->setSwapInterval(vsyncInterval_);
 }
 
+bool GLDevice::doBeginFrame(){
+  TR_USE(CGE_Renderer_GL);
+  //the window's size changed (a resize, or a new window on Android)
+  if (samples_ > 1 && (width_ != windowFboWidth_ || height_ != windowFboHeight_) && !makeWindowBuffer()){
+    TR_WARN("The window's multisampled buffer can't be made again; drawing without multisampling");
+    deleteWindowBuffer();
+    samples_ = 1;
+  }
+  return true;
+}
+
 void GLDevice::doEndFrame(){
+  if (windowFbo_)
+    blit(windowFbo_, 0, width_, height_, 1, false);
   context_->swapBuffers();
+}
+
+void GLDevice::blit(unsigned from, unsigned to, int width, int height, int colors, bool srgb){
+  //the scissor test applies to blits, and the colour mask on some drivers
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  blend_.writeMask = COLOR_ALL;
+#if !defined(CGE_GLES)
+  if (srgb)
+    glEnable(GL_FRAMEBUFFER_SRGB);
+  else
+    glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+  GLenum drawBuffers[MAX_COLOR_ATTACHMENTS];
+  for (int i = 0; i < colors; i++){
+    glReadBuffer(GL_COLOR_ATTACHMENT0+(GLenum)i);
+    if (to){
+      //only attachment i is written
+      for (int j = 0; j <= i; j++)
+        drawBuffers[j] = j == i ? GL_COLOR_ATTACHMENT0+(GLenum)i : GL_NONE;
+      glDrawBuffers(i+1, drawBuffers);
+    }
+    glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  }
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  if (to && colors > 1){
+    for (int i = 0; i < colors; i++)
+      drawBuffers[i] = GL_COLOR_ATTACHMENT0+(GLenum)i;
+    glDrawBuffers(colors, drawBuffers);
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  glEnable(GL_SCISSOR_TEST);
+}
+
+bool GLDevice::doResolve(RenderTarget* source, RenderTarget* destination){
+  if (!checkResources("resolve"))
+    return false;
+  GLRenderTarget* from = (GLRenderTarget*)source;
+  GLRenderTarget* to = (GLRenderTarget*)destination;
+  const RenderTargetDesc& desc = from->getDesc();
+  //sRGB attachments are averaged as linear colours, as passes into targets write them
+  blit(from->getFbo(), to->getFbo(), desc.width, desc.height, (int)desc.colorFormats.size(), true);
+  return true;
 }
 
 void GLDevice::readComputeCaps(){
@@ -560,7 +698,7 @@ void GLDevice::doBeginPass(const PassDesc& desc, int width, int height){
   bool stencil = hasStencil_;
   if (resourcesSupported_){
     GLRenderTarget* target = (GLRenderTarget*)desc.target;
-    fbo_ = target ? target->getFbo() : 0;
+    fbo_ = target ? target->getFbo() : windowFbo_;
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     if (target)
       stencil = target->hasStencil();
@@ -988,6 +1126,9 @@ bool GLDevice::doGetTimerResult(Timer* timer, double& milliseconds, bool wait){
 bool GLDevice::doReadPixels(RenderTarget* target, int attachment, const Rect& rect, void* data){
   if (target && !checkResources("readPixels"))
     return false;
+  //the window's picture so far is in its multisampled buffer
+  if (!target && windowFbo_)
+    blit(windowFbo_, 0, width_, height_, 1, false);
   GLint previous = 0;
   if (resourcesSupported_){
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
@@ -1196,6 +1337,8 @@ std::unique_ptr<RenderTarget> GLDevice::createRenderTarget(const RenderTargetDes
     TR_ERROR("createRenderTarget: the depth attachment needs a depth format");
     return nullptr;
   }
+  if ((std::min)(desc.samples, caps_.maxSamples) > 1)
+    return createMultisampledTarget(desc);
   TextureDesc texDesc;
   texDesc.width = desc.width;
   texDesc.height = desc.height;
@@ -1245,9 +1388,74 @@ std::unique_ptr<RenderTarget> GLDevice::createRenderTarget(const RenderTargetDes
     glDrawBuffers((GLsizei)colors.size(), drawBuffers);
   GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
   glBindFramebuffer(GL_FRAMEBUFFER, previous);
-  auto target = std::make_unique<GLRenderTarget>(desc, fbo, std::move(colors), std::move(depth));
+  RenderTargetDesc single = desc;
+  single.samples = 1;
+  auto target = std::make_unique<GLRenderTarget>(single, fbo, std::move(colors), std::move(depth));
   if (status != GL_FRAMEBUFFER_COMPLETE){
     TR_ERROR("createRenderTarget: the framebuffer is incomplete (0x%x)", status);
+    return nullptr;
+  }
+  return target;
+}
+
+std::unique_ptr<RenderTarget> GLDevice::createMultisampledTarget(const RenderTargetDesc& desc){
+  TR_USE(CGE_Renderer_GL);
+  if (desc.width <= 0 || desc.height <= 0 || desc.width > caps_.maxTextureSize || desc.height > caps_.maxTextureSize){
+    TR_ERROR("createRenderTarget: %dx%d is not a valid size", desc.width, desc.height);
+    return nullptr;
+  }
+  RenderTargetDesc clamped = desc;
+  clamped.samples = (std::min)(desc.samples, caps_.maxSamples);
+  std::vector<Format> formats = desc.colorFormats;
+  if (desc.depthFormat != Format::Undefined)
+    formats.push_back(desc.depthFormat);
+  for (Format format : formats){
+    GLFormat gl;
+    if (!toGLFormat(format, gl) || (isDepthFormat(format) != (format == desc.depthFormat))){
+      TR_ERROR("createRenderTarget: an attachment has no or the wrong format");
+      return nullptr;
+    }
+  }
+  std::vector<GLuint> renderbuffers(formats.size(), 0);
+  if (!renderbuffers.empty())
+    glGenRenderbuffers((GLsizei)renderbuffers.size(), renderbuffers.data());
+  for (size_t i = 0; i < formats.size(); i++){
+    GLFormat gl;
+    toGLFormat(formats[i], gl);
+    glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[i]);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, clamped.samples, gl.internalFormat, desc.width, desc.height);
+  }
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+  //the current framebuffer is the pass's, if a pass is running
+  GLint previous = 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+  GLuint fbo = 0;
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  GLenum drawBuffers[MAX_COLOR_ATTACHMENTS];
+  const size_t colors = desc.colorFormats.size();
+  for (size_t i = 0; i < colors; i++){
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0+(GLenum)i, GL_RENDERBUFFER, renderbuffers[i]);
+    drawBuffers[i] = GL_COLOR_ATTACHMENT0+(GLenum)i;
+  }
+  if (desc.depthFormat != Format::Undefined){
+    GLenum attachment = desc.depthFormat == Format::Depth24Stencil8 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER, renderbuffers[colors]);
+  }
+  if (colors == 0){
+    GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+  }
+  else
+    glDrawBuffers((GLsizei)colors, drawBuffers);
+  GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  glBindFramebuffer(GL_FRAMEBUFFER, previous);
+  auto target = std::make_unique<GLRenderTarget>(clamped, fbo, std::vector<std::unique_ptr<GLTexture> >(), nullptr,
+    std::move(renderbuffers));
+  if (status != GL_FRAMEBUFFER_COMPLETE){
+    TR_ERROR("createRenderTarget: the multisampled framebuffer is incomplete (0x%x)", status);
     return nullptr;
   }
   return target;
