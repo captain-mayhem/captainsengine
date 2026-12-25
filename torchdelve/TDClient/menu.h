@@ -34,6 +34,8 @@ public:
   static void start(Gui::GuiElement* elem);
   //! play button
   static void play(Gui::GuiElement* elem);
+  //! closes the dialog that places a hero (its cancel button)
+  static void closePlay(Gui::GuiElement* elem);
   //! open door button
   static void open(Gui::GuiElement* elem);
   //! attack button

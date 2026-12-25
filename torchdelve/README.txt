@@ -66,7 +66,7 @@ plays him. Alone, you play the heroes against the computer's Umbrath.
  mind (sleep, dread). The Dwarf can disarm traps without tools.
 
  The red crosses on the board are the heroes' starting fields. Click one,
- enter the name of one of your heroes and click Play. A player may place
+ choose one of your heroes from the list and click Play. A player may place
  several heroes. To play Umbrath, click "Play Umbrath"; "Umbrath by AI" lets
  the computer play him (in a single player game it always does).
 

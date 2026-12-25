@@ -52,6 +52,8 @@ public:
   void addHero(const string& filename, const ClientSocket* ss);
   //! adds a hero from the GUI
   Hero* addHero(const string& filename);
+  //! the names of the player's saved heroes that aren't in the game yet, sorted
+  vector<string> getAvailableHeroes() const;
   //! the player is Umbrath
   void addUmbrath();
   //! reset umbrath status

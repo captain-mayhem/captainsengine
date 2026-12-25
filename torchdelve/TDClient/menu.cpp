@@ -291,43 +291,35 @@ void Menu::start(GuiElement*){
 
 //play button
 void Menu::play(GuiElement*){
-  GuiElement* elem = widgets.get("Playname");
+  InputField* inp = dynamic_cast<InputField*>(widgets.get("Playname"));
+  string file = home+plyr.getName()+inp->getText() +".sav";
   int position = -1;
   for (int i = 0; i < wrld.getHeroSize(); i++){
-    //cerr << TDRenderer::instance()->getClickedField().x << " " << TDRenderer::instance()->getClickedField().y << "\n";
     if (TDRenderer::instance()->getClickedField() == wrld.getStarts()[i]){
       position = i;
       break;
     }
   }
+  //before the messages below, as it clears the texts
+  closePlay(NULL);
+
   if (position == -1)
     line << "Invalid starting position";
   //position is valid
   else {
-    //string file = "data/"+plyr.getName()+(*iter)->getText() +".sav";
-    InputField* inp = dynamic_cast<InputField*>(elem);
-    string file = home+plyr.getName()+inp->getText() +".sav";
     Hero* heroe = plyr.addHero(file);
     if (heroe != NULL)
       msg.special(std::to_string(position), PLAY, (void*)heroe);
   }
+}
 
-  //Reset GUI
+//cancel button of the dialog that places a hero
+void Menu::closePlay(GuiElement*){
   CGE::Engine::instance()->getScreenText(0)->clear();
   CGE::Engine::instance()->getScreenText(1)->clear();
   widgets.remove("Play");
+  widgets.remove("PlayCancel");
   widgets.remove("Playname");
-  /*widgets.clear();
-  Button* but = new Button();
-  but->setPosition(Layout::panelButton(170)); but->setSpan(Layout::panelButtonSpan());
-  but->setText("Start");
-  //void (Renderer::*p)();
-  //p = &Renderer::start;
-  but->setCbFunc(start);
-  CGE::Engine::instance()->addButtonListener(but);
-*/
-  
-  //cf_ = Vector2D(-1,-1);
   TDRenderer::instance()->resetClickedField();
 }
 

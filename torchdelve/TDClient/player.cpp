@@ -9,6 +9,8 @@
 //  ==================================================================
 
 #include "assert.h" 
+#include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -148,6 +150,32 @@ Hero* Player::addHero(const string& filename){
     return NULL;
   }
   return heroe;
+}
+
+//the saved heroes that can be placed
+vector<string> Player::getAvailableHeroes() const {
+  vector<string> names;
+  std::error_code ec;
+  for (std::filesystem::directory_iterator iter(home, ec), end; !ec && iter != end; iter.increment(ec)){
+    if (iter->path().extension() != ".sav")
+      continue;
+    //the folder also has the players' status files, which aren't heroes, and other players' heroes
+    Hero heroe;
+    if (!heroe.load(iter->path().string()) || heroe.getPlayer() != name_)
+      continue;
+    //the file addHero is given for this name
+    if (iter->path().stem() != name_+heroe.getName())
+      continue;
+    bool used = false;
+    for (unsigned i = 0; i < wrld.getHeroSize(); i++){
+      if (wrld.getHeros()[i].getName() == heroe.getName() && wrld.getHeros()[i].getPlayer() == name_)
+        used = true;
+    }
+    if (!used)
+      names.push_back(heroe.getName());
+  }
+  std::sort(names.begin(), names.end());
+  return names;
 }
 
 //play Umbrath

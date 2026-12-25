@@ -245,7 +245,7 @@ const string Hero::data(short posIdx){
 
 
 bool Hero::load(const string& filename){
-  float version;
+  float version = 0;
   ifstream in(filename.c_str(), ios::binary);
 
   in.read((char*)&version, sizeof(version));

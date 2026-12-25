@@ -31,7 +31,7 @@
 //the message line at the top of the screen (layout.h)
 #define line Layout::MessageLine()
 
-using Gui::InputField;
+using Gui::DropDownButton;
 using Gui::Button;
 using Input::Mouse;
 
@@ -253,22 +253,45 @@ void TDRenderer::buttonDown_(int x, int y, int buttons){
   //the field under the click (square fields, layout.h); -1 outside the map
   Vector2D field = Layout::mapField(x, y, wrld.getMapSize().x, wrld.getMapSize().y);
   bool onMap = field.x >= 0 && field.y >= 0;
-  if (game.getState() == PREPARE && !Mouse::instance()->isGuiClick() && clickedField_ == Vector2D(-1,-1) && !trade_ && onMap){
+  //a free starting field (the used ones are set to (-1,-1))
+  bool onStart = false;
+  if (game.getState() == PREPARE && onMap){
+    for (int i = 0; i < wrld.getHeroSize(); i++){
+      if (wrld.getStarts()[i] == field)
+        onStart = true;
+    }
+  }
+  if (onStart && !Mouse::instance()->isGuiClick() && clickedField_ == Vector2D(-1,-1) && !trade_){
+    vector<string> heroes = plyr.getAvailableHeroes();
+    if (heroes.empty()){
+      line << "You have no hero to place. Create one first.";
+      return;
+    }
     clickedField_ = field;
 
     //buttons to add a hero at this position
     CGE::Engine::instance()->getScreenText(0)->setColor(1,1,1);
-    CGE::Engine::instance()->getScreenText(0)->print(Layout::dialogX(250), Layout::dialogY(500), "Hero name:", 1, (float)HUGE_VAL);
-    InputField* in = new InputField();
-    in->setName("Playname");
-    in->setPosition(Layout::dialog(400, 500));
-    widgets.add(in);
+    CGE::Engine::instance()->getScreenText(0)->print(Layout::dialogX(250), Layout::dialogY(500), "Hero:", 1, (float)HUGE_VAL);
+    DropDownButton* names = new DropDownButton();
+    names->setName("Playname");
+    names->setPosition(Layout::dialog(400, 500));
+    for (const string& name : heroes)
+      names->addEntry(name);
+    names->setText(heroes.front());
+    widgets.add(names);
 
     Button* but = new Button();
     but->setPosition(Layout::dialog(400, 450));
     but->setText("    Play");
     but->setName("Play");
     but->setCbFunc(Menu::play);
+    widgets.add(but);
+
+    but = new Button();
+    but->setPosition(Layout::dialog(570, 450));
+    but->setText("    Cancel");
+    but->setName("PlayCancel");
+    but->setCbFunc(Menu::closePlay);
     widgets.add(but);
   }
   else if (game.getState() == RUN && !Mouse::instance()->isGuiClick() && awaitMapClick_ && onMap){
