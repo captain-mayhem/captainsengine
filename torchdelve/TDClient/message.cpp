@@ -1420,10 +1420,9 @@ void Message::process(){
       inv->deleteItemSavely(pos, argv[2]);
       it.reset();
       it.increase();
-      //TODO This causes memory leak
-      Inventory* newInv = new Inventory();
-      newInv->addItem(it);
-      wrld.placeInventory(newInv, pos);
+      Inventory newInv;
+      newInv.addItem(it);
+      wrld.placeInventory(&newInv, pos);
     break;
     }
 

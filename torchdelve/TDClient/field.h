@@ -100,7 +100,7 @@ public:
   ScriptInfo* script;
   //! if already searched for treasure
   bool treasure;
-  //! lost items
+  //! lost items; the world deletes them (World::placeInventory, World::deInit)
   Inventory* items;
 };
 

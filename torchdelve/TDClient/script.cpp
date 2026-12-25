@@ -390,7 +390,7 @@ void Script::processEvents(const vector<World::scriptPos>& scripts){
   //while (it != scripts.end()){
   for (unsigned i = 0; i < scripts.size(); i++){
     World::scriptPos sp = scripts[i];
-    ScriptInfo* si = new ScriptInfo;
+    auto si = std::make_unique<ScriptInfo>();
     //a trap?
     if (islower(sp.script[0])){
       if (sp.script[0] < 'n')
@@ -424,31 +424,29 @@ void Script::processEvents(const vector<World::scriptPos>& scripts){
     }
     else if (event == "OnTreasure"){
       si->event = OnTreasure;
-      scripts_.push_back(si);
-      Field& f = wrld.getField(si->pos);
-      f.script = scripts_.back();
+      Field& f = wrld.getField(sp.pos);
+      f.script = addEvent(std::move(si));
     }
     else if (event == "OnWalkAt"){
       si->event = OnWalkAt;
-      scripts_.push_back(si);
-      Field& f = wrld.getField(si->pos);
-      f.script = scripts_.back(); 
+      Field& f = wrld.getField(sp.pos);
+      f.script = addEvent(std::move(si));
     }
     else if (event == "OnOpen"){
       si->event = OnOpen;
-      scripts_.push_back(si);
-      Door* d = wrld.getDoor(si->pos, TOP);
+      ScriptInfo* info = addEvent(std::move(si));
+      Door* d = wrld.getDoor(sp.pos, TOP);
       if (d)
-        d->setScript(scripts_.back());
-      d = wrld.getDoor(si->pos, RIGHT);
+        d->setScript(info);
+      d = wrld.getDoor(sp.pos, RIGHT);
       if (d)
-        d->setScript(scripts_.back());
-      d = wrld.getDoor(si->pos, BOTTOM);
+        d->setScript(info);
+      d = wrld.getDoor(sp.pos, BOTTOM);
       if (d)
-        d->setScript(scripts_.back());
-      d = wrld.getDoor(si->pos, LEFT);
+        d->setScript(info);
+      d = wrld.getDoor(sp.pos, LEFT);
       if (d)
-        d->setScript(scripts_.back());
+        d->setScript(info);
     }
     else{
       cerr << "Unknown script event: "+event;
@@ -468,9 +466,9 @@ void Script::processEvents(const vector<World::scriptPos>& scripts){
 }
 
 //add script event
-ScriptInfo* Script::addEvent(ScriptInfo* si){
-  scripts_.push_back(si);
-  return scripts_.back();
+ScriptInfo* Script::addEvent(std::unique_ptr<ScriptInfo> si){
+  scripts_.push_back(std::move(si));
+  return scripts_.back().get();
 }
 
 
@@ -965,12 +963,13 @@ int Script::setScript(lua_State* L){
   for (unsigned i = 0; i < scr.getNumEvents(); i++){
     ScriptInfo* sip = scr.getEvent(i);
     if (string(sip->script) == name){
-      ScriptInfo* si = new ScriptInfo;
+      auto si = std::make_unique<ScriptInfo>();
       si->script[0] = name[0];
       si->script[1] = name[1];
       si->pos = Vector2D(x,y);
       si->event = sip->event;
-      sip = scr.addEvent(si);
+      si->isTrap = sip->isTrap;
+      sip = scr.addEvent(std::move(si));
       Field& f = wrld.getField(sip->pos);
       f.script = sip;
       return 0;

@@ -49,7 +49,7 @@ class Inventory{
     //! reads item data
     void read(ifstream& in);
     //! get items of the inventory
-    inline vector<Item> getItems() {return items_;}
+    inline vector<Item> getItems() const {return items_;}
     //! convert inventory to string
     string toString();
     //! convert string to inventory

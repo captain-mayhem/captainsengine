@@ -1069,10 +1069,9 @@ void Message::process(ServerSocket* ss, const string& cmd){
       inv->deleteItemSavely(pos, argv[0]);
       it.reset();
       it.increase();
-      //TODO This causes memory leak
-      Inventory* newInv = new Inventory();
-      newInv->addItem(it);
-      wrld.placeInventory(newInv, pos);
+      Inventory newInv;
+      newInv.addItem(it);
+      wrld.placeInventory(&newInv, pos);
       *ss << std::to_string(DROP)+" "+std::to_string(pos.x)+" "+std::to_string(pos.y)+" "+argv[0];
       break;
     }

@@ -16,6 +16,7 @@ extern "C"{
 #include <lauxlib.h>
 #include <lualib.h>
 }
+#include <memory>
 #include "math/vector.h"
 #include "monster.h"
 #include "world.h"
@@ -89,11 +90,13 @@ public:
   //! call a script event
   bool call(eventType e, ScriptInfo* si, Vector2D pos = Vector2D(-1,-1));
   //! add event
-  ScriptInfo* addEvent(ScriptInfo* si);
+  ScriptInfo* addEvent(std::unique_ptr<ScriptInfo> si);
+  //! deletes the events; the fields and doors that refer to them must go, too
+  void clearEvents() {scripts_.clear();}
   //! get number of events
   inline unsigned getNumEvents() {return (unsigned)scripts_.size();}
   //! return an event
-  inline ScriptInfo* getEvent(unsigned i) {return scripts_[i];}
+  inline ScriptInfo* getEvent(unsigned i) {return scripts_[i].get();}
 	
 	//LUA to C
 	
@@ -188,7 +191,7 @@ private:
 	//! The stack for communication between LUA and C
 	lua_State* L;
   //! The level dependent scripts
-  vector<ScriptInfo*> scripts_;
+  vector<std::unique_ptr<ScriptInfo>> scripts_;
   //! The dice result from server
   static string dice_;
   //! The last thing that was used within an attack

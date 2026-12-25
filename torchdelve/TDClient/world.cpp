@@ -66,7 +66,7 @@ TR_CHANNEL(TD_World);
 static const size_t kUnknownTile = 23;
 
 //Constructor
-World::World(void) : width_(0), height_(0), world_(0), starts_(0){
+World::World(void) : width_(0), height_(0), world_(0), heroSize_(0), starts_(0), heros_(0){
 	loaded_ = false;
 	wallCollision_ = true;
   respectClasses_ = true;
@@ -115,18 +115,25 @@ void World::deInit(){
     for (int j = 0; j < height_; j++){
       for (int i = 0; i < width_; i++){
         Field* f = &world_[j][i];
-        //delete [] f->vertices;
-        //delete [] f->texCoords;
+        delete f->items;
       }
-			//TODO why segfault delete [] world_[j];
+      delete [] world_[j];
 		}
 		delete [] world_;
+    world_ = nullptr;
+    //they point to the fields
+    rooms_.clear();
+    canSee_.clear();
+    visibleFields_.clear();
     
     width_ = 0;
     height_ = 0;
 
     delete [] starts_;
+    starts_ = nullptr;
     delete [] heros_;
+    heros_ = nullptr;
+    heroSize_ = 0;
 
     for (unsigned i = 0; i < monsters_.size(); i++){
       delete monsters_[i];
@@ -143,7 +150,12 @@ void World::deInit(){
     }
     overlays_.clear();
 
+    for (Door* door : doors_)
+      delete door;
     doors_.clear();
+
+    //the fields and doors that referred to them are gone
+    scr.clearEvents();
 
     //TODO reset other datastructures
     
@@ -409,6 +421,7 @@ bool World::load(const string& name){
 }
 
 void World::releaseResources(){
+  deInit();
   ceiling_.reset();
   scene_.clear();
   models_.clear();
@@ -1830,10 +1843,11 @@ bool World::isMonsterVisible(Vector2D pos){
 }
 
 //place an inventory at a certain field
-void World::placeInventory(Inventory* items, Vector2D position){
+void World::placeInventory(const Inventory* items, Vector2D position){
   Field& f = getField(position);
   //reset inventory on that field
   if (items == nullptr){
+    delete f.items;
     f.items = nullptr;
     return;
   }
@@ -1843,7 +1857,7 @@ void World::placeInventory(Inventory* items, Vector2D position){
   }
   //no inventory present, just set it
   if (f.items == nullptr){
-    f.items = items;
+    f.items = new Inventory(*items);
   }
   //merge inventories
   else{

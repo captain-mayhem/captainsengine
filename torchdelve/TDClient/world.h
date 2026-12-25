@@ -258,8 +258,8 @@ public:
   //! unload a level
   inline void unload() {loaded_ = false; heroSize_ = 0;}
 
-  //! place an inventory at a certain field
-  void placeInventory(Inventory* items, Vector2D position);
+  //! places a copy of an inventory's items at a certain field; nullptr removes what lies there
+  void placeInventory(const Inventory* items, Vector2D position);
 
   //! a new model, a copy of a model file's (e.g. "models/world/door.obj"), that the world keeps until the next level; nullptr if it can't be loaded
   CGE::Model* addModel(const std::string& file);
