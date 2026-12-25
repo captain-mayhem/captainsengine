@@ -1275,8 +1275,8 @@ void World::addMonster(Monster* monsta, const Vector2D& pos){
 	monsta->setPosition(pos);
   monsta->setCamPos(wrld.modelToRealPos(pos));
 	short mid = monsta->getId();
-	monsterCounter_[mid]++;
-	string name = monsta->getType() + std::to_string(monsterCounter_[mid]);
+	monsterCounter_[mid-2000]++;
+	string name = monsta->getType() + std::to_string(monsterCounter_[mid-2000]);
 	monsta->setName(name);
   monsters_.push_back(monsta);
 	

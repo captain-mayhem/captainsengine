@@ -61,6 +61,12 @@ public:
 		return brev_;
 	}
 
+  //! sets the name of the 3D model (models/monsters/<name>.obj)
+  inline void setModelName(const string& name) {modelName_ = name;}
+
+  //! returns the name of the 3D model
+  inline const string& getModelName() const {return modelName_;}
+
   //! render monster
   virtual void render() const;
 
@@ -78,6 +84,8 @@ private:
   bool canMove_;
 	//!
 	string brev_;
+  //! the name of the 3D model
+  string modelName_;
 };
 
 //! less operator for STL storage

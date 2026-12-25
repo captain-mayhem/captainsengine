@@ -801,6 +801,10 @@ int Script::setMonster(lua_State* L){
   //TODO What should be done if no monsters are in the map?
   ptr->setPlayer(wrld.getMonsters()[0]->getPlayer());
   ptr->canMove();
+#ifdef _CLIENT_
+  //the level's own monsters have theirs from the level file
+  ptr->setModel(wrld.addModel("models/monsters/"+m.getModelName()+".obj"));
+#endif
   wrld.addMonster(ptr, Vector2D(tx,ty));
   return 0;
 }
@@ -864,12 +868,13 @@ int Script::getAdjacentFreeField(lua_State* L){
 }
 
 bool Script::isFreeAndVisible(const Vector2D& from, const Vector2D& to){
+  Vector2D size = wrld.getMapSize();
+  if (to.x < 0 || to.y < 0 || to.x >= size.x || to.y >= size.y)
+    return false;
+  if (wrld.getObject(to) != nullptr)
+    return false;
 	const Field& f1 = wrld.getField(from);
 	const Field& f2 = wrld.getField(to);
-  GameObject* o = wrld.getObject(to);
-  Vector2D size = wrld.getMapSize();
-  if (o != nullptr || to.x >= size.x || to.y >= size.y)
-    return false;
 	if (from == to)
 		return true;
 	else if ((f1.getId() == f2.getId()) && (f1.getId() != 0))

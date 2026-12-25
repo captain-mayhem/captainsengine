@@ -96,7 +96,8 @@ void Templates::load(){
   if (!in3){
     cerr << "Could not load monsters.dat";
   }
-  //a monster per line; the editor also reads an optional "model: <file>" after the mind
+  //a monster per line; after the mind an optional "model: <file>" (models/monsters),
+  //or else the name in lower case without '_' (as in TDEditor/compiler.cpp)
   string monsterLine;
 	while(getline(in3, monsterLine)){
 		std::istringstream fields(monsterLine);
@@ -122,6 +123,16 @@ void Templates::load(){
 		fields >> temp; fields >> temp;
 		m.setMind(toInt(temp));
 		m.setMaxMind(toInt(temp));
+		string model;
+		for (char c : m.getType()){
+			if (c != '_')
+				model += (char)tolower((unsigned char)c);
+		}
+		while (fields >> temp){
+			if (temp == "model:")
+				fields >> model;
+		}
+		m.setModelName(model);
 		monsterTypes_.push_back(m);
 	}
 	in3.close();

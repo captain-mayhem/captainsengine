@@ -67,6 +67,7 @@ Monster::Monster(const Monster& m){
   
   canMove_ = m.canMove_;
 	brev_ = string(m.brev_);
+  modelName_ = m.modelName_;
 }
 
 //DESTRUCTOR
