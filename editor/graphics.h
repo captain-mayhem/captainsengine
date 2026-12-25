@@ -41,7 +41,7 @@ public:
   static bool isModelFile(const std::string& filename);
   //! true for image files (.png, .jpg, ...)
   static bool isImageFile(const std::string& filename);
-  //! true for level files (.json)
+  //! true for level files (.json, but not the project file and the imports' record)
   static bool isLevelFile(const std::string& filename);
   //! true for a JSON file of object types (see ObjectTypes), read to see
   static bool isTypesFile(const std::string& filename);

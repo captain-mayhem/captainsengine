@@ -617,6 +617,7 @@ public:
   }
   bool run(const std::string& source, const std::string& target, std::string& error);
   bool scan(ImportContents& contents);
+  bool settings(ProjectSettings& settings, std::vector<std::string>& notes);
 
 private:
   void note(const std::string& asset, const std::string& text) {notes_[asset].insert(text);}
@@ -1831,6 +1832,144 @@ bool ProjectImport::scan(ImportContents& contents){
   return true;
 }
 
+// --- the project's settings ---
+
+//! a key's name (InputAction) from Godot's keycode; empty for one without
+std::string keyName(int64_t code){
+  // the special keys, from KEY_ESCAPE on
+  static const char* const special[] = {"Escape", "Tab", "Tab", "Backspace", "Enter", "KeypadEnter", "Insert", "Delete", "Pause", "Print",
+    "Print", "", "Home", "End", "Left", "Up", "Right", "Down", "PageUp", "PageDown", "Shift", "Ctrl", "Meta", "Alt", "CapsLock",
+    "NumLock", "ScrollLock"};
+  static const char* const keypad[] = {"KeypadMultiply", "KeypadDivide", "KeypadSubtract", "KeypadPeriod", "KeypadAdd"};
+  const int64_t kSpecial = 1 << 22;
+  const int64_t kCount = (int64_t)(sizeof(special) / sizeof(special[0]));
+  if (code == 32)
+    return "Space";
+  if (code > 32 && code < 127)
+    return std::string(1, (char)code);
+  int64_t n = code - kSpecial - 1;
+  if (n >= 0 && n < kCount)
+    return special[n];
+  if (n >= kCount && n < kCount + 35)
+    return "F" + std::to_string(n - kCount + 1);
+  // KEY_KP_MULTIPLY (0x81) to KEY_KP_9 (0x8F)
+  n = code - kSpecial - 0x81;
+  if (n >= 0 && n < 5)
+    return keypad[n];
+  if (n >= 5 && n < 15)
+    return "Keypad" + std::to_string(n - 5);
+  return std::string();
+}
+
+//! the name at an index of Godot's enumeration (from first on); empty outside
+std::string nameAt(const std::vector<const char*>& names, int64_t index, int64_t first = 0){
+  return index >= first && index - first < (int64_t)names.size() ? names[(size_t)(index - first)] : "";
+}
+
+//! an input event into the action's list for it; false if it can't be taken over
+bool addEvent(const Value& event, InputAction& action){
+  const std::string type = event.isConstruct("Object") && !event.getElements().empty() ? event.getElements()[0].getString() : std::string();
+  std::vector<std::string>* list = nullptr;
+  std::string name;
+  if (type == "InputEventKey"){
+    int64_t code = event["keycode"].getInt();
+    list = code ? &action.keys : &action.physicalKeys;
+    if (!code)
+      code = event["physical_keycode"].getInt();
+    name = keyName(code);
+  }
+  else if (type == "InputEventMouseButton"){
+    list = &action.mouse;
+    name = nameAt({"Left", "Right", "Middle", "WheelUp", "WheelDown", "WheelLeft", "WheelRight", "X1", "X2"}, event["button_index"].getInt(), 1);
+  }
+  else if (type == "InputEventJoypadButton"){
+    list = &action.gamepad;
+    name = nameAt({"A", "B", "X", "Y", "Back", "Guide", "Start", "LeftStick", "RightStick", "LeftShoulder", "RightShoulder", "DpadUp",
+      "DpadDown", "DpadLeft", "DpadRight"}, event["button_index"].getInt());
+  }
+  else if (type == "InputEventJoypadMotion"){
+    list = &action.gamepad;
+    int64_t axis = event["axis"].getInt();
+    name = nameAt({"LeftX", "LeftY", "RightX", "RightY", "LeftTrigger", "RightTrigger"}, axis);
+    if (axis < 4 && !name.empty())
+      name += event["axis_value"].getNumber() < 0 ? "-" : "+";
+  }
+  if (name.empty())
+    return false;
+  if (std::find(list->begin(), list->end(), name) == list->end())
+    list->push_back(name);
+  return true;
+}
+
+bool ProjectImport::settings(ProjectSettings& settings, std::vector<std::string>& notes){
+  TextResource file;
+  std::string error;
+  if (!project_.readProjectFile(file, error)){
+    notes.push_back("project.godot: " + error);
+    return false;
+  }
+  settings = ProjectSettings();
+  static const Value none;
+  // Godot's name of a setting is the section's and the property's ("application/config/name")
+  auto setting = [&](const char* tag, const char* name) -> const Value&{
+    for (const Section& s : file.getSections()){
+      if (s.tag == tag && s.hasProperty(name))
+        return s.property(name);
+    }
+    return none;
+  };
+  settings.name = setting("application", "config/name").getString();
+  // a res:// path, or since Godot 4.4 the scene's uid
+  std::string scene = setting("application", "run/main_scene").getString();
+  if (!scene.empty()){
+    Section ext;
+    ext.attributes.emplace_back(scene.compare(0, 6, "uid://") == 0 ? "uid" : "path", Value::string(scene));
+    std::string rel = relOfExt(ext);
+    if (rel.empty())
+      notes.push_back("project.godot: the main scene " + scene + " isn't in the project");
+    else
+      settings.mainLevel = withoutExt(rel) + ".json";
+  }
+
+  ProjectSettings::Window& window = settings.window;
+  window.width = clampInt(setting("display", "window/size/viewport_width").getInt(1152), 1, 16384);
+  window.height = clampInt(setting("display", "window/size/viewport_height").getInt(648), 1, 16384);
+  // the window's own size, where it isn't the picture's
+  if (int64_t width = setting("display", "window/size/window_width_override").getInt())
+    window.width = clampInt(width, 1, 16384);
+  if (int64_t height = setting("display", "window/size/window_height_override").getInt())
+    window.height = clampInt(height, 1, 16384);
+  // 3: full screen, 4: exclusive full screen
+  window.fullscreen = setting("display", "window/size/mode").getInt() >= 3;
+  window.stretch = setting("display", "window/stretch/mode").getString(window.stretch);
+  window.aspect = setting("display", "window/stretch/aspect").getString(window.aspect);
+  settings.physicsRate = clampInt(setting("physics", "common/physics_ticks_per_second").getInt(60), 1, 1000);
+
+  for (const Section& s : file.getSections()){
+    if (s.tag != "input")
+      continue;
+    for (const auto& property : s.properties){
+      InputAction action;
+      action.name = property.first;
+      action.deadzone = property.second["deadzone"].getNumber(0.5);
+      for (const Value& event : property.second["events"].getElements()){
+        if (!addEvent(event, action)){
+          notes.push_back("project.godot: the input action \"" + action.name + "\" has an event that is left out: " + event.toText());
+          continue;
+        }
+        for (const char* modifier : {"alt_pressed", "shift_pressed", "ctrl_pressed", "meta_pressed"}){
+          if (event[modifier].getBool(false)){
+            notes.push_back("project.godot: the input action \"" + action.name + "\" is triggered without the modifier keys it has in Godot");
+            break;
+          }
+        }
+      }
+      settings.actions.push_back(action);
+    }
+  }
+  return true;
+}
+
 }
 
 bool importProject(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report, std::string& error,
@@ -1865,6 +2004,14 @@ bool ProjectImporter::scan(const std::string& source, ImportContents& contents, 
   importer.scan(contents);
   error.clear();
   return true;
+}
+
+bool ProjectImporter::readSettings(const std::string& source, ProjectSettings& settings, std::vector<std::string>& notes){
+  ImportOptions options;
+  ImportReport report;
+  ProjectImport importer(options, report, nullptr);
+  std::string error;
+  return importer.open(source, error) && importer.settings(settings, notes);
 }
 
 }

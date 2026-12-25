@@ -5,14 +5,16 @@ SET(editor_SRCS
 	editor.cpp
 	graphics.cpp
 	main.cpp
-	menu.cpp)
+	menu.cpp
+	run.cpp)
 
 SET(editor_HDRS
 	camera.h
 	commandline.h
 	editor.h
 	graphics.h
-	menu.h)
+	menu.h
+	run.h)
 
 if (OS STREQUAL "android")
 add_library(CGEditor SHARED
@@ -28,6 +30,10 @@ SET_TARGET_PROPERTIES(CGEditor PROPERTIES WIN32_EXECUTABLE TRUE)
 ENDIF (${OS} STREQUAL "windows")
 
 cge_copy_runtime(CGEditor)
+# Run starts it
+if (TARGET CGERunner)
+	add_dependencies(CGEditor CGERunner)
+endif()
 INSTALL(TARGETS CGEditor RUNTIME DESTINATION CGEditor LIBRARY DESTINATION CGEditor)
 cge_install_runtime(CGEditor CGEditor)
 # an example of a game's object types (Level window, Game object types)

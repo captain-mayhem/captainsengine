@@ -10,6 +10,7 @@ add_executable(cge_tests
 	test_drawing.cpp
 	test_effects.cpp
 	test_fbxfile.cpp
+	test_game.cpp
 	test_godotimport.cpp
 	test_godotresource.cpp
 	test_filesystem.cpp

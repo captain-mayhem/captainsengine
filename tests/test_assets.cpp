@@ -107,6 +107,11 @@ TEST(Assets, MountedArchiveIsReadLikeTheFolder){
   ASSERT_EQ(data.size(), 16u);
   EXPECT_EQ(data[0], 0);
   EXPECT_EQ(data[15], 15);
+  //a model in one folder names its textures in another so; nothing lies above the root
+  EXPECT_TRUE(Assets::load("models/../dir/sub/../stored.bin", data));
+  EXPECT_TRUE(Assets::exists("dir/../hello.txt"));
+  EXPECT_FALSE(Assets::exists("../hello.txt"));
+  EXPECT_FALSE(Assets::exists("dir/../../hello.txt"));
   std::string text;
   ASSERT_TRUE(Assets::loadText("hello.txt", text));
   EXPECT_EQ(text.compare(0, 19, "Hello from the zip\n"), 0);

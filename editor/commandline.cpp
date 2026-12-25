@@ -27,7 +27,10 @@
 //   --mesh-descriptions reads every mesh from its package (not from its FBX
 //   file), --asset-folder is the output folder as the game's assets name it
 //   (the levels name their models and textures by it; the output folder as
-//   given by default), --light-scale the engine's brightness of a lux
+//   given by default), which also tells the game's folder: the project file
+//   (project.json) and the record of the imports (imports.json) go there
+//   (CGE::importInto; what the last import of the project wrote and this
+//   one doesn't is removed), --light-scale the engine's brightness of a lux
 //   (1 by default), --only chooses a model or level (by its name in the
 //   project, as --scan lists it; more than one --only for more; a level
 //   brings the models it places)
@@ -220,14 +223,18 @@ int importProject(int argc, char** argv, int at){
     fprintf(stderr, "the %s importer doesn't use a mapping: --mapping is ignored\n", importer->getName().c_str());
   CGE::ImportReport report;
   std::string error;
-  if (!importer->run(source, target, options, report, error)){
+  if (!CGE::importInto(*importer, source, target, options, report, error)){
     fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
   for (const std::string& line : report.notes)
     printf("%s\n", line.c_str());
+  for (const std::string& file : report.removed)
+    printf("removed, no longer part of the import: %s\n", file.c_str());
   for (const std::string& line : report.errors)
     printf("not imported: %s\n", line.c_str());
+  if (!report.projectFile.empty())
+    printf("project file: %s\n", report.projectFile.c_str());
   printf("%d models, %d materials, %d textures, %d levels written; %zu notes, %zu not imported\n",
     report.models, report.materials, report.textures, report.levels, report.notes.size(), report.errors.size());
   return report.errors.empty() ? 0 : 1;

@@ -1,6 +1,7 @@
 #include "menu.h"
 #include "graphics.h"
 #include "editor.h"
+#include "run.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -71,6 +72,7 @@ const char* HIERARCHY = "Hierarchy";
 const char* INSPECTOR = "Inspector";
 const char* LEVEL = "Level";
 const char* ASSETS = "Assets";
+const char* CONSOLE = "Console";
 
 // drag and drop: a level node (SceneNode*), an asset's path
 const char* PAYLOAD_NODE = "CGE_LEVEL_NODE";
@@ -155,6 +157,7 @@ struct State{
   bool showInspector = true;
   bool showLevel = true;
   bool showAssets = true;
+  bool showConsole = true;
   bool showDemo = false;
 };
 
@@ -2073,7 +2076,7 @@ void startImportJob(ImportState::Job job){
     }
   }
   imp.worker = std::thread([importer, progress, result, source, target, options](){
-    result->ok = importer->run(source, target, options, result->report, result->error, progress);
+    result->ok = CGE::importInto(*importer, source, target, options, result->report, result->error, progress);
     importState.running = false;
   });
 }
@@ -2528,6 +2531,13 @@ void importWindow(){
         ImGui::SameLine();
         ImGui::TextUnformatted(file.c_str());
       }
+      if (!r.projectFile.empty())
+        ImGui::Text("The project file: %s", r.projectFile.c_str());
+      if (!r.removed.empty() && ImGui::TreeNode("##removed", "Removed, no longer part of the import (%zu)", r.removed.size())){
+        for (const string& file : r.removed)
+          ImGui::TextUnformatted(file.c_str());
+        ImGui::TreePop();
+      }
       if (!r.errors.empty() && ImGui::TreeNode("##errors", "Not imported (%zu)", r.errors.size())){
         for (const string& line : r.errors)
           ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", line.c_str());
@@ -2554,6 +2564,16 @@ void importWindow(){
 bool shortcut(ImGuiKeyChord chord){
   //nothing changes the level while its lighting is baked
   return !ImGui::GetIO().WantTextInput && !bakeState.running && ImGui::IsKeyChordPressed(chord);
+}
+
+//! starts the level or the project, with its output in view
+void runGame(bool project){
+  state.showConsole = true;
+  ImGui::SetWindowFocus(CONSOLE);
+  if (project)
+    Run::project();
+  else
+    Run::level();
 }
 
 void mainMenu(){
@@ -2651,6 +2671,24 @@ void mainMenu(){
         ImGui::SetTooltip("The level has no object types: choose a types file in the Level window");
       ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Game")){
+      if (ImGui::MenuItem("Run this level", "F5", false, !bakeState.running))
+        runGame(false);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("As it is now; its changes needn't be saved");
+      if (ImGui::MenuItem("Run the project", "F6", false, !bakeState.running))
+        runGame(true);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Its main level (project.json)");
+      if (ImGui::MenuItem("Stop", "F8", false, Run::isRunning()))
+        Run::stop();
+      ImGui::Separator();
+      if (ImGui::MenuItem("Make this level the main level"))
+        Run::makeMainLevel();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The level the project starts with, in project.json");
+      ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("Lighting")){
       if (ImGui::MenuItem("Bake...", nullptr, false, !bakeState.running))
         bakeState.show = true;
@@ -2676,6 +2714,7 @@ void mainMenu(){
       ImGui::MenuItem("Inspector", nullptr, &state.showInspector);
       ImGui::MenuItem("Level", nullptr, &state.showLevel);
       ImGui::MenuItem("Assets", nullptr, &state.showAssets);
+      ImGui::MenuItem("Console", nullptr, &state.showConsole);
       ImGui::Separator();
       bool grid = editor->getShowGrid();
       if (ImGui::MenuItem("Grid", nullptr, &grid))
@@ -2767,6 +2806,12 @@ void mainMenu(){
     gfx()->redo();
   if (shortcut(ImGuiMod_Ctrl | ImGuiKey_D))
     gfx()->duplicateSelection();
+  if (shortcut(ImGuiKey_F5))
+    runGame(false);
+  if (shortcut(ImGuiKey_F6))
+    runGame(true);
+  if (ImGui::IsKeyPressed(ImGuiKey_F8, false))
+    Run::stop();
 }
 
 void dock(){
@@ -2774,7 +2819,7 @@ void dock(){
   if (state.layoutDone)
     return;
   state.layoutDone = true;
-  //the hierarchy on the left, the inspector and the level on the right, the assets below; the view in the middle
+  //the hierarchy on the left, the inspector and the level on the right, the assets and the console below; the view in the middle
   ImGui::DockBuilderRemoveNode(dockspace);
   ImGui::DockBuilderAddNode(dockspace, (int)ImGuiDockNodeFlags_DockSpace | (int)ImGuiDockNodeFlags_PassthruCentralNode);
   ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
@@ -2785,9 +2830,10 @@ void dock(){
   ImGui::DockBuilderDockWindow(HIERARCHY, left);
   ImGui::DockBuilderDockWindow(INSPECTOR, right);
   ImGui::DockBuilderDockWindow(LEVEL, right);
+  ImGui::DockBuilderDockWindow(CONSOLE, bottom);
   ImGui::DockBuilderDockWindow(ASSETS, bottom);
   ImGui::DockBuilderFinish(dockspace);
-  state.showHierarchy = state.showInspector = state.showLevel = state.showAssets = true;
+  state.showHierarchy = state.showInspector = state.showLevel = state.showAssets = state.showConsole = true;
 }
 
 void messageWindow(){
@@ -2821,6 +2867,8 @@ void Menu::render(){
   hierarchyWindow();
   inspectorWindow();
   levelWindow();
+  Run::update();
+  Run::window(CONSOLE, &state.showConsole);
   assetsWindow();
   messageWindow();
   importWindow();
@@ -2850,6 +2898,7 @@ bool Menu::isBusy(){
 }
 
 void Menu::release(){
+  Run::release();
   stopBake();
   stopImportJob();
   thumbnails.clear();

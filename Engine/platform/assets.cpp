@@ -39,7 +39,9 @@ struct Archive{
 std::mutex mountMutex;
 std::vector<std::unique_ptr<Archive>> mounts;
 
-//! a relative path as an archive's entry: '/' only, no "./" and no empty parts
+//! a relative path as an archive's entry: '/' only, no "./", no empty parts,
+//! and "dir/../" resolved (a model names its textures so). A ".." out of the
+//! root stays, and finds nothing
 std::string entryPath(const std::string& path){
   std::string ret;
   size_t start = 0;
@@ -48,7 +50,11 @@ std::string entryPath(const std::string& path){
     if (end == std::string::npos)
       end = path.size();
     std::string part = path.substr(start, end-start);
-    if (!part.empty() && part != "."){
+    size_t last = ret.rfind('/');
+    std::string parent = last == std::string::npos ? ret : ret.substr(last+1);
+    if (part == ".." && !parent.empty() && parent != "..")
+      ret.erase(last == std::string::npos ? 0 : last);
+    else if (!part.empty() && part != "."){
       if (!ret.empty())
         ret += '/';
       ret += part;
@@ -87,28 +93,12 @@ bool loadPlainFile(const std::string& filename, std::vector<uint8>& data){
   return ok;
 }
 
-#ifdef ANDROID
-//! AAssetManager wants "dir/file", without "./" and with '/' only
-std::string apkPath(const std::string& path){
-  std::string ret = path;
-  for (char& ch : ret){
-    if (ch == '\\')
-      ch = '/';
-  }
-  while (ret.compare(0, 2, "./") == 0)
-    ret.erase(0, 2);
-  while (!ret.empty() && ret.back() == '/')
-    ret.pop_back();
-  return ret;
-}
-#endif
-
 //! reads an asset from the APK (Android) or the asset folder, not from the mounted archives
 bool loadUnmounted(const std::string& path, std::vector<uint8>& data){
   data.clear();
 #ifdef ANDROID
   if (!Assets::isAbsolute(path)){
-    AAsset* asset = assetManager ? AAssetManager_open(assetManager, apkPath(path).c_str(), AASSET_MODE_BUFFER) : nullptr;
+    AAsset* asset = assetManager ? AAssetManager_open(assetManager, entryPath(path).c_str(), AASSET_MODE_BUFFER) : nullptr;
     if (!asset)
       return false;
     const void* buffer = AAsset_getBuffer(asset);
@@ -127,7 +117,7 @@ std::vector<std::string> listUnmounted(const std::string& dir){
 #ifdef ANDROID
   if (!Assets::isAbsolute(dir)){
     std::vector<std::string> result;
-    AAssetDir* adir = assetManager ? AAssetManager_openDir(assetManager, apkPath(dir).c_str()) : nullptr;
+    AAssetDir* adir = assetManager ? AAssetManager_openDir(assetManager, entryPath(dir).c_str()) : nullptr;
     if (!adir)
       return result;
     while (const char* name = AAssetDir_getNextFileName(adir))
@@ -238,7 +228,7 @@ bool Assets::exists(const std::string& path){
   if (!isAbsolute(path)){
     if (!assetManager)
       return false;
-    AAsset* asset = AAssetManager_open(assetManager, apkPath(path).c_str(), AASSET_MODE_STREAMING);
+    AAsset* asset = AAssetManager_open(assetManager, entryPath(path).c_str(), AASSET_MODE_STREAMING);
     if (!asset)
       return false;
     AAsset_close(asset);

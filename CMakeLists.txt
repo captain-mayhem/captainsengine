@@ -52,6 +52,8 @@ else()
   set(PROJECT_EDITOR_DEFAULT OFF)
 endif()
 option(PROJECT_EDITOR "compile the 3D scene editor" ${PROJECT_EDITOR_DEFAULT})
+# CGERunner, which runs the games made in the editor, on every platform
+option(PROJECT_RUNNER "compile the runner of games made in the editor" ${CGE_IS_TOP_LEVEL})
 # Torchdelve (client, server, level compiler) is a desktop game; its client starts
 # the 3D scene editor, and its level compiler builds the editor's TDM export
 option(PROJECT_TORCHDELVE "compile the Torchdelve projects (TDClient, TDServer, TDEditor)" ${PROJECT_EDITOR_DEFAULT})
@@ -107,6 +109,9 @@ if (CGE_BUILD_TESTS)
 endif()
 if (PROJECT_EDITOR)
   add_subdirectory(editor)
+endif()
+if (PROJECT_RUNNER)
+  add_subdirectory(runner)
 endif()
 if (PROJECT_ADVENTURE)
   add_subdirectory(Adventure)

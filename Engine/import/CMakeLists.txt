@@ -3,6 +3,7 @@ SET(PRE import)
 # readers of other engines' project files, for the editor's import
 SET(Engine_import_SRCS
 	${PRE}/importer.cpp
+	${PRE}/importrecord.cpp
 	${PRE}/godot/importer.cpp
 	${PRE}/godot/resource.cpp
 	${PRE}/unreal/importer.cpp

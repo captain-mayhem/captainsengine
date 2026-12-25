@@ -100,6 +100,13 @@ public:
            std::string& error, ImportProgress* progress = nullptr) override{
     return importProject(source, target, options, report, error, progress);
   }
+  //! project.godot's settings: the name, the main scene, the window (size, full screen, stretch mode and aspect), the physics ticks per second and the input map
+  /*! The input map's own actions, not Godot's built-in ones (ui_accept, ...)
+      unless the project changes them. Keys, mouse buttons, gamepad buttons
+      and axes become InputAction's names; a key's modifiers (Ctrl+S) and
+      other events are noted. Settings the file doesn't name have Godot's
+      defaults (a window of 1152x648). */
+  bool readSettings(const std::string& source, ProjectSettings& settings, std::vector<std::string>& notes) override;
 };
 
 }

@@ -4,7 +4,10 @@
 #endif
 //#include <GL/gl.h>
 //#include "include/cal3d/cal3d.h"
+#include <filesystem>
 #include <iostream>
+//before the window's headers: X11 defines Bool, which JsonValue has as a name
+#include "game/project.h"
 #include "system/engine.h"
 #include "system/application.h"
 #include "window/window.h"
@@ -13,6 +16,7 @@
 #include "input/keyboard.h"
 #include "input/mouse.h"
 #include "io/TraceManager.h"
+#include "platform/assets.h"
 
 #include <imgui.h>
 #include <cstring>
@@ -59,6 +63,11 @@ private:
 void EditorApp::init(int argc, char** argv){
   CGE::LogOutputter* putty = new CGE::LogOutputter("CGEditor.log");
   CGE::TraceManager::instance()->setTraceOutputter(putty);
+  //started in a game's folder that has no engine.ini, the engine took the
+  //editor's, and its folder for the assets; the game's folder is the right one
+  std::error_code ec;
+  if (!CGE::Assets::getRoot().empty() && std::filesystem::exists(CGE::ProjectSettings::FILE_NAME, ec))
+    CGE::Assets::setRoot("");
   Editor::init();
   ImGuiIO& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;

@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "system/engine.h"
+#include "game/project.h"
+#include "import/importer.h"
 #include "io/json.h"
 #include "mesh/animation.h"
 #include "mesh/mesh.h"
@@ -253,7 +255,8 @@ bool Graphic::isImageFile(const std::string& filename){
 }
 
 bool Graphic::isLevelFile(const std::string& filename){
-  return extensionOf(filename) == "json";
+  std::string name = filename.substr(filename.find_last_of("/\\")+1);
+  return extensionOf(filename) == "json" && name != ProjectSettings::FILE_NAME && name != IMPORTS_FILE_NAME;
 }
 
 bool Graphic::isTypesFile(const std::string& filename){

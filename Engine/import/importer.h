@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../game/project.h"
 #include "../io/json.h"
 
 namespace CGE{
@@ -47,6 +48,10 @@ struct ImportReport{
   std::vector<std::string> notes;
   //! what couldn't be imported, one line each, sorted by asset
   std::vector<std::string> errors;
+  //! importInto: the files of the import before that this one no longer writes, removed; relative to the target
+  std::vector<std::string> removed;
+  //! importInto: the project file written, as a path in the file system; empty for none
+  std::string projectFile;
   //! the import was cancelled (ImportProgress::cancel): the files written until then stay
   bool cancelled = false;
 };
@@ -115,12 +120,44 @@ public:
       report.cancelled. */
   virtual bool run(const std::string& source, const std::string& target, const ImportOptions& options, ImportReport& report,
                    std::string& error, ImportProgress* progress = nullptr) = 0;
+  //! the project's own settings, for the project file: its name, window, physics rate and input actions, and its main level
+  /*! The main level as the file run writes for it, relative to the target
+      ("levels/main.json"). What can't be taken over is told in notes. False
+      if the project has none (or its kind of project isn't read for them). */
+  virtual bool readSettings(const std::string& source, ProjectSettings& settings, std::vector<std::string>& notes) {return false;}
 };
 
 //! the engine's importers
 CGE_API const std::vector<Importer*>& getImporters();
 //! the importer that takes source; nullptr if none does
 CGE_API Importer* findImporter(const std::string& source);
+
+//! the file in a game's folder that keeps what each import into it wrote (importInto)
+extern CGE_API const char* const IMPORTS_FILE_NAME;
+
+//! imports a project into a game's folder that may hold more: other imports, and files of the game's own
+/*! Runs the importer, then keeps a record of the import (its source, its
+    options, the files it wrote) in imports.json in the game's folder. The
+    game's folder is target without options.assetFolder at its end; without
+    an asset folder it is the working directory for a relative target, and
+    the target itself for an absolute one.
+
+    The next import of the same source into the same target writes its files
+    again, also where they were changed since, and removes those it no
+    longer writes, unless another import wrote them too. If it was cancelled
+    or something couldn't be imported, nothing is removed. Files that no
+    record names are never removed.
+
+    The project file (ProjectSettings) gets the settings of the project
+    (Importer::readSettings) that it doesn't have yet, and those that are
+    still as the last import of this source set them. What was changed by
+    hand, or came from another import, stays; the main level is set only if
+    there is none.
+
+    False (with error) if nothing could be imported, or if imports.json
+    can't be read or written. */
+CGE_API bool importInto(Importer& importer, const std::string& source, const std::string& target, const ImportOptions& options,
+                        ImportReport& report, std::string& error, ImportProgress* progress = nullptr);
 
 }
 

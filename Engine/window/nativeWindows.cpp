@@ -116,6 +116,10 @@ LRESULT CALLBACK messageLoop(HWND wnd, UINT msg, WPARAM wparam, LPARAM lparam){
         return TRUE;
       }
       break;
+    case WM_CLOSE:
+      //the engine destroys the window itself, after the render device that draws in it
+      CGE::Engine::instance()->requestShutdown();
+      return 0;
     case WM_DESTROY:
       CGE::Engine::instance()->requestShutdown();
       PostQuitMessage(0);
