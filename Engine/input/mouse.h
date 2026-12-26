@@ -17,12 +17,12 @@
 #define MB_SHIFT MK_SHIFT
 #endif
 #ifdef LINUX
-#include <X11/Xlib.h>
-#define MB_LEFT Button1
-#define MB_MIDDLE Button2
-#define MB_RIGHT Button3
-#define MB_CTRL ControlMask
-#define MB_SHIFT ShiftMask
+//X11's Button1 to Button3, ControlMask and ShiftMask, without its header: that defines None, Always and the like as macros
+#define MB_LEFT 1
+#define MB_MIDDLE 2
+#define MB_RIGHT 3
+#define MB_CTRL 4
+#define MB_SHIFT 1
 #endif
 #if defined(__EMSCRIPTEN__)
 //button numbers and state bits at once, like Windows' MK_ values
@@ -110,8 +110,8 @@ namespace Input{
 #ifdef LINUX
     //! app has graphics context
     bool graphics_;
-    //! the invisible cursor
-    Cursor invCursor_;
+    //! the invisible cursor (an X11 Cursor)
+    unsigned long invCursor_;
 #endif
   };
 

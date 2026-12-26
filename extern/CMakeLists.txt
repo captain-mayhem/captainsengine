@@ -66,9 +66,7 @@ add_subdirectory(xatlas)
 
 add_subdirectory(lua)
 add_subdirectory(libxml)
-if (CGE_WITH_PHYSICS)
-  add_subdirectory(ode)
-endif()
+add_subdirectory(jolt)
 add_subdirectory(gif)
 
 # googletest 1.17.0 for the unit tests (without googlemock and gtest's own

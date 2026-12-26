@@ -1,28 +1,11 @@
 SET(PRE physics)
 
+# bodies that collide, fall and are driven, on Jolt Physics (extern/jolt), whose types stay in the .cpp file
 SET(Engine_physics_SRCS
-	${PRE}/Body.cpp
-	${PRE}/CollisionBody.cpp
-	${PRE}/CollisionHeightfield.cpp
-	${PRE}/CollisionObject.cpp
-	${PRE}/CollisionPlane.cpp
-	${PRE}/CollisionSpace.cpp
-	${PRE}/Hinge2Joint.cpp
-	${PRE}/Joint.cpp
-	${PRE}/Simulator.cpp
-)
+	${PRE}/physicsworld.cpp)
 
 SET(Engine_physics_HDRS
-	${PRE}/Body.h
-	${PRE}/CollisionBase.h
-	${PRE}/CollisionBody.h
-	${PRE}/CollisionHeightfield.h
-	${PRE}/CollisionObject.h
-	${PRE}/CollisionPlane.h
-	${PRE}/CollisionSpace.h
-	${PRE}/Hinge2Joint.h
-	${PRE}/Joint.h
-	${PRE}/Simulator.h
-)
+	${PRE}/bodies.h
+	${PRE}/physicsworld.h)
 
 cge_install_sdk(FILES ${Engine_physics_HDRS} DESTINATION Engine/include/${PRE})

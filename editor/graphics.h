@@ -61,6 +61,8 @@ public:
   CGE::SceneNode* addModelFile(const std::string& filename, const CGE::Vec3f* at = nullptr, bool keep = true);
   //! adds a plain node, or a light, selected, in front of the camera (below the selection with child)
   CGE::SceneNode* addEmpty(bool child);
+  //! adds a node with a box as its collider below the selection, around its model if it has one, selected
+  CGE::SceneNode* addCollider();
   CGE::SceneNode* addLight(CGE::Light::Type type);
   //! adds a camera, selected, where the view is and looking as it does
   CGE::SceneNode* addCamera();

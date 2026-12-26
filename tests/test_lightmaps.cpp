@@ -165,7 +165,7 @@ TEST(Lightmaps, LevelsKeepTheirLightmapsThroughAFile){
   level.getInfo(mixedNode)->light->setMobility(Light::Mixed);
   //without lightmaps, the file has none
   EXPECT_FALSE(level.toJson().has("lightmaps"));
-  EXPECT_EQ(level.toJson()["version"].getInt(), 3);
+  EXPECT_EQ(level.toJson()["version"].getInt(), Level::FILE_VERSION);
 
   std::string first = writeLightmap("cge_lightmap_0.png");
   std::string second = writeLightmap("cge_lightmap_1.png");

@@ -50,6 +50,8 @@ using CGE::Light;
 using CGE::Material;
 using CGE::MaterialTexture;
 using CGE::Matrix;
+using CGE::Collider;
+using CGE::PhysicsBody;
 using CGE::Mesh;
 using CGE::Model;
 using CGE::ModelFile;
@@ -157,6 +159,8 @@ struct State{
   //the showing of the windows
   bool showHierarchy = true;
   bool showInspector = true;
+  //! the outlines of the colliders in the view
+  bool showColliders = true;
   bool showLevel = true;
   bool showAssets = true;
   bool showConsole = true;
@@ -1008,6 +1012,164 @@ void cameraEditor(SceneNode* node, Level::CameraInfo& camera){
   ImGui::TextDisabled("It looks along the node's -z axis");
 }
 
+//! the collision layers as their numbers, chosen in a popup; true if they changed
+bool layersEdit(const char* label, unsigned& layers, const char* tooltip){
+  string text;
+  for (int i = 0; i < 32; ++i){
+    if (layers & (1u << i))
+      text += (text.empty() ? "" : ", ")+std::to_string(i+1);
+  }
+  if (text.empty())
+    text = "none";
+  else if (layers == ~0u)
+    text = "all";
+  bool edited = false;
+  ImGui::PushID(label);
+  if (ImGui::Button((text+"###layers").c_str(), ImVec2(ImGui::CalcItemWidth(), 0)))
+    ImGui::OpenPopup("layers");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", tooltip);
+  ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+  ImGui::TextUnformatted(label);
+  if (ImGui::BeginPopup("layers")){
+    if (ImGui::BeginTable("bits", 8)){
+      for (int i = 0; i < 32; ++i){
+        ImGui::TableNextColumn();
+        bool on = (layers & (1u << i)) != 0;
+        if (ImGui::Checkbox(std::to_string(i+1).c_str(), &on)){
+          layers ^= 1u << i;
+          edited = true;
+        }
+      }
+      ImGui::EndTable();
+    }
+    ImGui::EndPopup();
+  }
+  ImGui::PopID();
+  return edited;
+}
+
+//! a node's body and collider
+void physicsEditor(SceneNode* node, Level::NodeInfo& info){
+  typedef PhysicsBody::Type Type;
+  typedef Collider::Shape Shape;
+  PhysicsBody& body = info.body;
+  const char* types[] = {"None", "Static", "Kinematic", "Character", "Rigid", "Area"};
+  const char* typeTips[] = {"No body", "Stays where it is: the ground, a wall", "Moved by a script or an animation, and moves what is in its way: a door, a lift",
+    "Walks by its script (velocity and moveAndSlide) and slides along what it hits", "Falls and is pushed around", "Tells its script what comes into it (bodyEntered, bodyExited)"};
+  bool edited = false;
+  if (ImGui::BeginCombo("Body", types[(int)body.type])){
+    for (int i = 0; i < IM_ARRAYSIZE(types); ++i){
+      if (ImGui::Selectable(types[i], (int)body.type == i)){
+        body.type = (Type)i;
+        //what moves isn't baked
+        if (body.type == Type::Kinematic || body.type == Type::Character || body.type == Type::Rigid)
+          node->setStatic(false);
+        edited = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", typeTips[i]);
+    }
+    ImGui::EndCombo();
+  }
+  auto tip = [](const char* text){
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", text);
+  };
+  auto drag = [&](const char* label, float& value, float speed, float lo, float hi, const char* format, const char* text){
+    if (ImGui::DragFloat(label, &value, speed, lo, hi, format)){
+      value = (std::min)((std::max)(value, lo), hi);
+      edited = true;
+    }
+    tip(text);
+  };
+  if (body.type != Type::None){
+    if (body.type != Type::Area)
+      edited = layersEdit("Layers", body.layer, "The collision layers it is in") || edited;
+    if (body.type == Type::Character || body.type == Type::Rigid || body.type == Type::Area)
+      edited = layersEdit("Collides with", body.mask, "The layers of what stops it, or what an area sees") || edited;
+  }
+  if (body.type == Type::Static || body.type == Type::Kinematic || body.type == Type::Rigid){
+    drag("Friction", body.friction, 0.01f, 0, 10, "%.2f", "Two bodies rub with the lower one of the two");
+    drag("Bounce", body.bounce, 0.01f, 0, 1, "%.2f", "0: it stops, 1: it bounces as fast as it came");
+  }
+  if (body.type == Type::Character){
+    drag("Steepest slope", body.maxSlope, 0.5f, 0, 89, "%.0f deg", "What is steeper is a wall");
+    drag("Hold on the floor", body.snap, 0.01f, 0, 10, "%.2f", "How far below its feet the floor may be when it walks downhill");
+    drag("Step height", body.stepHeight, 0.01f, 0, 10, "%.2f", "The highest step it walks up by itself; 0: none");
+  }
+  if (body.type == Type::Rigid){
+    drag("Mass", body.mass, 0.1f, 0.001f, 1e6f, "%.2f kg", "In kilograms");
+    drag("Gravity", body.gravityScale, 0.01f, -100, 100, "%.2f", "Times the project's gravity");
+    drag("Damping", body.linearDamp, 0.01f, 0, 100, "%.2f", "The share of its speed that it loses per second");
+    drag("Turning damping", body.angularDamp, 0.01f, 0, 100, "%.2f", "The share of its turning that it loses per second");
+    edited = ImGui::Checkbox("Doesn't turn", &body.lockRotation) || edited;
+    edited = ImGui::Checkbox("Small and fast", &body.continuous) || edited;
+    tip("It doesn't pass through thin things");
+    edited = ImGui::Checkbox("Its own centre of mass", &body.ownCentre) || edited;
+    tip("Off: in the middle of its colliders");
+    if (body.ownCentre)
+      edited = ImGui::DragFloat3("Centre of mass", &body.centre.x, 0.01f, 0, 0, "%.2f") || edited;
+  }
+
+  Collider& collider = info.collider;
+  const char* shapes[] = {"None", "Box", "Sphere", "Capsule", "Cylinder", "Convex hull", "Mesh"};
+  const char* shapeTips[] = {"No collider here", "Around the node's origin", "Around the node's origin", "Upright, around the node's origin", "Upright, around the node's origin",
+    "The convex shape around the model's points", "The model's triangles: for what doesn't move"};
+  if (ImGui::BeginCombo("Collider", shapes[(int)collider.shape])){
+    for (int i = 0; i < IM_ARRAYSIZE(shapes); ++i){
+      if (ImGui::Selectable(shapes[i], (int)collider.shape == i)){
+        ModelFile* file = level().getModelFile(node);
+        if (collider.shape == Shape::None && file){
+          //as large as the model
+          Vec3f size = file->getBounds().getMax()-file->getBounds().getMin();
+          collider.size = size;
+          collider.height = size.y;
+          collider.radius = (std::max)(size.x, size.z)/2;
+        }
+        collider.shape = (Shape)i;
+        edited = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", shapeTips[i]);
+    }
+    ImGui::EndCombo();
+  }
+  if (collider.shape == Shape::Box && ImGui::DragFloat3("Size", &collider.size.x, 0.01f, 0, 1e6f, "%.2f")){
+    collider.size = Vec3f((std::max)(collider.size.x, 0.0f), (std::max)(collider.size.y, 0.0f), (std::max)(collider.size.z, 0.0f));
+    edited = true;
+  }
+  if (collider.shape == Shape::Sphere || collider.shape == Shape::Capsule || collider.shape == Shape::Cylinder)
+    drag("Radius", collider.radius, 0.01f, 0, 1e6f, "%.2f", "In the node's space: its scale counts");
+  if (collider.shape == Shape::Capsule || collider.shape == Shape::Cylinder)
+    drag("Height", collider.height, 0.01f, 0, 1e6f, "%.2f", "The whole height, a capsule's with its round ends");
+  if (collider.shape == Shape::Hull || collider.shape == Shape::Mesh){
+    if (!collider.points.empty()){
+      ImGui::TextDisabled("%d points of its own", (int)collider.points.size());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Take a model's")){
+        collider.points.clear();
+        edited = true;
+      }
+    }
+    else{
+      edited = inputString("Of the model", collider.model, ImGuiInputTextFlags_EnterReturnsTrue) || edited;
+      tip("A model file (an asset); empty: the node's own model");
+    }
+  }
+  if (collider.shape != Shape::None && body.type == Type::None){
+    SceneNode* owner = node->getParent();
+    while (owner && !(level().getInfo(owner) && level().getInfo(owner)->body.type != Type::None))
+      owner = owner->getParent();
+    if (owner)
+      ImGui::TextDisabled("Belongs to the body %s", owner->getName().c_str());
+    else
+      ImGui::TextDisabled("Stands still by itself: there is no body above it");
+  }
+  if (edited)
+    changed();
+}
+
 //! "r g b [a]" as numbers; false if it isn't
 bool parseColor(const string& text, float rgba[4]){
   float values[4] = {0, 0, 0, 1};
@@ -1335,6 +1497,9 @@ void inspectorWindow(){
     lightEditor(*info->light);
   if (info->kind == Level::NodeKind::Camera && ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
     cameraEditor(node, info->camera);
+  bool physical = info->body.type != PhysicsBody::Type::None || info->collider.shape != Collider::Shape::None;
+  if (info->kind != Level::NodeKind::Light && info->kind != Level::NodeKind::Camera && ImGui::CollapsingHeader("Physics", physical ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+    physicsEditor(node, *info);
   if (ImGui::CollapsingHeader("Game object", ImGuiTreeNodeFlags_DefaultOpen))
     objectEditor(node, *info);
   //the type's properties are shown there, the others below
@@ -1879,6 +2044,57 @@ void drawShape(ImDrawList* draw, const Matrix& world, const ObjectType& type, Im
   }
 }
 
+//! the outlines of the nodes' colliders, green, those of the selection orange
+/*! A mesh's triangles only when it is selected: they would cover the view. */
+void drawColliders(ImDrawList* draw){
+  struct Outline{
+    Collider collider;
+    string model;
+    vector<Vec3f> lines;
+    bool used = false;
+  };
+  //made again only when the collider changes
+  static std::map<SceneNode*, Outline> outlines;
+  const size_t mostPoints = 60000;
+  SceneNode* current = gfx()->getCurrNode();
+  for (auto& entry : outlines)
+    entry.second.used = false;
+  if (state.showColliders){
+    for (SceneNode* node : level().getNodes()){
+      const Level::NodeInfo* info = level().getInfo(node);
+      const Collider& collider = info->collider;
+      if (collider.shape == Collider::Shape::None)
+        continue;
+      bool selected = false;
+      for (SceneNode* n = node; n && !selected; n = n->getParent())
+        selected = n == current;
+      if (collider.shape == Collider::Shape::Mesh && !selected)
+        continue;
+      Outline& outline = outlines[node];
+      outline.used = true;
+      const Collider& old = outline.collider;
+      bool same = old.shape == collider.shape && old.size == collider.size && old.radius == collider.radius && old.height == collider.height &&
+        old.model == collider.model && old.points.size() == collider.points.size() && outline.model == info->model;
+      if (!same){
+        outline.collider = collider;
+        outline.model = info->model;
+        vector<Vec3f> points;
+        level().getColliderPoints(node, points);
+        outline.lines = collider.getOutline(points);
+        //too many to draw every frame: a part of them
+        if (outline.lines.size() > mostPoints)
+          outline.lines.resize(mostPoints);
+      }
+      Matrix world = node->getWorldTrafo();
+      ImU32 color = selected ? IM_COL32(255, 160, 0, 255) : IM_COL32(90, 220, 120, 200);
+      for (size_t i = 0; i+1 < outline.lines.size(); i += 2)
+        drawLine(draw, transformPoint(world, outline.lines[i]), transformPoint(world, outline.lines[i+1]), color, 1);
+    }
+  }
+  for (auto it = outlines.begin(); it != outlines.end();)
+    it = it->second.used ? std::next(it) : outlines.erase(it);
+}
+
 //! the lights, cameras and plain nodes, which have nothing to click on, as marks; returns the one under the mouse
 /*! Objects of a game's type are drawn in the type's colour, with its shape. */
 SceneNode* drawMarkers(ImDrawList* draw, const vector<SceneNode*>& nodes, SceneNode* hovered, float& hoveredDistance){
@@ -1957,6 +2173,7 @@ void view(){
   Matrix proj = gfx()->getProjection();
   Editor* editor = Editor::instance();
   ImDrawList* draw = ImGui::GetBackgroundDrawList();
+  drawColliders(draw);
   float hoveredDistance = FLT_MAX;
   SceneNode* marker = drawMarkers(draw, level().getChildren(nullptr), nullptr, hoveredDistance);
   SceneNode* node = gfx()->getCurrNode();
@@ -2647,6 +2864,10 @@ void mainMenu(){
         gfx()->addEmpty(false);
       if (ImGui::MenuItem("Plain node below the selection", nullptr, false, levelNode))
         gfx()->addEmpty(true);
+      if (ImGui::MenuItem("Collider below the selection", nullptr, false, levelNode))
+        gfx()->addCollider();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A box around the model, as a node of its own that can be moved; its shape is in the Inspector");
       ImGui::Separator();
       if (ImGui::MenuItem("Point light"))
         gfx()->addLight(Light::Point);
@@ -2741,6 +2962,9 @@ void mainMenu(){
         gfx()->setShadows(shadows);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Real-time shadows of the lights that cast them (Inspector, Light)");
+      ImGui::MenuItem("Colliders", nullptr, &state.showColliders);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Their outlines (Inspector, Physics); a mesh's triangles only when it is selected");
       if (ImGui::MenuItem("Arrow keys..."))
         openOptions();
       if (ImGui::IsItemHovered())

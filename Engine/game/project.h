@@ -64,6 +64,8 @@ public:
   Window window;
   //! the fixed steps of the game's physics per second
   int physicsRate = 60;
+  //! how fast things get when they fall, downwards, in m/s²
+  float gravity = 9.8f;
   std::vector<InputAction> actions;
 
   //! nullptr if there is no action of that name

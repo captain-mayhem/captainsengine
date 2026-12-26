@@ -172,6 +172,50 @@ Material::AlphaMode readAlphaMode(const std::string& name, Material::AlphaMode d
   return def;
 }
 
+struct BodyName{
+  PhysicsBody::Type type;
+  const char* name;
+};
+
+const BodyName BODIES[] = {
+  {PhysicsBody::Type::Static, "static"},
+  {PhysicsBody::Type::Kinematic, "kinematic"},
+  {PhysicsBody::Type::Character, "character"},
+  {PhysicsBody::Type::Rigid, "rigid"},
+  {PhysicsBody::Type::Area, "area"},
+};
+
+struct ShapeName{
+  Collider::Shape shape;
+  const char* name;
+};
+
+const ShapeName SHAPES[] = {
+  {Collider::Shape::Box, "box"},
+  {Collider::Shape::Sphere, "sphere"},
+  {Collider::Shape::Capsule, "capsule"},
+  {Collider::Shape::Cylinder, "cylinder"},
+  {Collider::Shape::Hull, "hull"},
+  {Collider::Shape::Mesh, "mesh"},
+};
+
+//! the triangles of the meshes at and below a node, three points each; level nodes below don't count
+void addTriangles(const Level* level, const SceneNode* node, const Matrix& place, std::vector<Vec3f>& points){
+  if (node->getType() == SceneNode::MESH){
+    if (const Mesh* mesh = static_cast<const Model*>(node)->getMesh()){
+      for (int i = 0; i < mesh->getNumTriangles(); ++i){
+        const Triangle* triangle = mesh->getTriangleIndices(i);
+        for (int corner : {triangle->v0, triangle->v1, triangle->v2})
+          points.push_back(place*mesh->getVertex(corner));
+      }
+    }
+  }
+  for (const SceneNode* child : node->getChildren()){
+    if (!level || !level->isLevelNode(child))
+      addTriangles(level, child, place*child->getTrafo(), points);
+  }
+}
+
 //! the Model nodes at and below a node that aren't level nodes of their own (a model's nodes)
 template<typename F>
 void forModels(const Level& level, SceneNode* node, bool top, F f){
@@ -488,6 +532,10 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
   }
   if (!info->script.empty())
     json.set("script", info->script);
+  if (info->body.type != PhysicsBody::Type::None)
+    json.set("body", bodyToJson(info->body));
+  if (info->collider.shape != Collider::Shape::None)
+    json.set("collider", colliderToJson(info->collider));
   std::vector<SceneNode*> children = getChildren(node);
   if (!children.empty()){
     JsonValue& list = json.set("children", JsonValue::array());
@@ -577,9 +625,146 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
     setProperty(node, property.first, value);
   }
   getInfo(node)->script = json["script"].getString();
+  getInfo(node)->body = bodyFromJson(json["body"]);
+  getInfo(node)->collider = colliderFromJson(json["collider"]);
   for (const JsonValue& child : json["children"].getElements())
     nodeFromJson(child, node);
   return node;
+}
+
+// --- physics ---
+
+JsonValue Level::bodyToJson(const PhysicsBody& body){
+  JsonValue json = JsonValue::object();
+  for (const BodyName& entry : BODIES){
+    if (entry.type == body.type)
+      json.set("type", entry.name);
+  }
+  const PhysicsBody def;
+  auto number = [&](const char* key, float value, float standard){
+    if (value != standard)
+      json.set(key, tidy(value));
+  };
+  //all of the bits: more than an int's
+  if (body.layer != def.layer)
+    json.set("layer", (double)body.layer);
+  if (body.mask != def.mask)
+    json.set("mask", (double)body.mask);
+  number("friction", body.friction, def.friction);
+  number("bounce", body.bounce, def.bounce);
+  number("mass", body.mass, def.mass);
+  number("gravityScale", body.gravityScale, def.gravityScale);
+  number("linearDamp", body.linearDamp, def.linearDamp);
+  number("angularDamp", body.angularDamp, def.angularDamp);
+  if (body.lockRotation)
+    json.set("lockRotation", true);
+  if (body.continuous)
+    json.set("continuous", true);
+  if (body.ownCentre)
+    json.set("centre", vec3(body.centre));
+  number("maxSlope", body.maxSlope, def.maxSlope);
+  number("snap", body.snap, def.snap);
+  number("stepHeight", body.stepHeight, def.stepHeight);
+  return json;
+}
+
+PhysicsBody Level::bodyFromJson(const JsonValue& json){
+  PhysicsBody body;
+  for (const BodyName& entry : BODIES){
+    if (json["type"].getString() == entry.name)
+      body.type = entry.type;
+  }
+  body.layer = (unsigned)json["layer"].getNumber(body.layer);
+  body.mask = (unsigned)json["mask"].getNumber(body.mask);
+  body.friction = json["friction"].getFloat(body.friction);
+  body.bounce = json["bounce"].getFloat(body.bounce);
+  body.mass = json["mass"].getFloat(body.mass);
+  body.gravityScale = json["gravityScale"].getFloat(body.gravityScale);
+  body.linearDamp = json["linearDamp"].getFloat(body.linearDamp);
+  body.angularDamp = json["angularDamp"].getFloat(body.angularDamp);
+  body.lockRotation = json["lockRotation"].getBool(false);
+  body.continuous = json["continuous"].getBool(false);
+  body.ownCentre = json["centre"].isArray();
+  body.centre = readVec3(json["centre"], body.centre);
+  body.maxSlope = json["maxSlope"].getFloat(body.maxSlope);
+  body.snap = json["snap"].getFloat(body.snap);
+  body.stepHeight = json["stepHeight"].getFloat(body.stepHeight);
+  return body;
+}
+
+JsonValue Level::colliderToJson(const Collider& collider){
+  JsonValue json = JsonValue::object();
+  for (const ShapeName& entry : SHAPES){
+    if (entry.shape == collider.shape)
+      json.set("shape", entry.name);
+  }
+  switch (collider.shape){
+    case Collider::Shape::Box:
+      json.set("size", vec3(collider.size));
+      break;
+    case Collider::Shape::Sphere:
+      json.set("radius", tidy(collider.radius));
+      break;
+    case Collider::Shape::Capsule:
+    case Collider::Shape::Cylinder:
+      json.set("radius", tidy(collider.radius));
+      json.set("height", tidy(collider.height));
+      break;
+    case Collider::Shape::Hull:
+    case Collider::Shape::Mesh:
+      if (!collider.model.empty())
+        json.set("model", collider.model);
+      if (!collider.points.empty()){
+        JsonValue& points = json.set("points", JsonValue::array());
+        for (const Vec3f& point : collider.points)
+          points.append(vec3(point));
+      }
+      break;
+    default:
+      break;
+  }
+  return json;
+}
+
+Collider Level::colliderFromJson(const JsonValue& json){
+  Collider collider;
+  for (const ShapeName& entry : SHAPES){
+    if (json["shape"].getString() == entry.name)
+      collider.shape = entry.shape;
+  }
+  collider.size = readVec3(json["size"], collider.size);
+  collider.radius = json["radius"].getFloat(collider.radius);
+  collider.height = json["height"].getFloat(collider.height);
+  collider.model = json["model"].getString();
+  for (const JsonValue& point : json["points"].getElements())
+    collider.points.push_back(readVec3(point, Vec3f()));
+  return collider;
+}
+
+bool Level::getColliderPoints(const SceneNode* node, std::vector<Vec3f>& points, std::string* error){
+  points.clear();
+  const NodeInfo* info = getInfo(node);
+  if (!info || (info->collider.shape != Collider::Shape::Hull && info->collider.shape != Collider::Shape::Mesh))
+    return true;
+  if (!info->collider.points.empty()){
+    points = info->collider.points;
+    return true;
+  }
+  const Matrix place(Matrix::Identity);
+  if (!info->collider.model.empty()){
+    ModelFile* model = loadModelFile(info->collider.model, error);
+    if (!model)
+      return false;
+    addTriangles(nullptr, model->getRoot(), place, points);
+  }
+  else if (info->kind == NodeKind::Model)
+    addTriangles(this, node, place, points);
+  if (points.empty()){
+    if (error)
+      *error = "its collider has neither points nor a model with triangles";
+    return false;
+  }
+  return true;
 }
 
 // --- lightmaps ---

@@ -24,7 +24,7 @@ namespace Godot{
     be imported is in the report.
 
     Scenes: a scene (.tscn) with MeshInstance3D nodes and no instanced
-    scenes, lights or cameras is a model; another scene with 3D nodes is a
+    scenes, lights, cameras or bodies is a model; another scene with 3D nodes is a
     level; a scene without 3D nodes is left out. Godot's space is the
     engine's (y up, right-handed, metres), so transformations are taken as
     they are (Transform3D's basis is written row by row).
@@ -68,13 +68,26 @@ namespace Godot{
     attenuation is approximated); the lights keep "energy", "range",
     "attenuation" and "castShadows" as properties. Camera3D becomes a camera
     with its fov, near and far, the current one (else the first) the start
-    camera. Other nodes (bodies, collision shapes, WorldEnvironment,
-    AnimationPlayer, ...) are plain nodes with their class as the property
+    camera. Other nodes (WorldEnvironment, AnimationPlayer, ...) are plain nodes with their class as the property
     "godotClass"; a node's script is its property "script" (its res://
     path); a WorldEnvironment keeps its ambient light as "ambientColor" and
     "ambientEnergy", and the light from everywhere it makes (the background
     colour's, or the ambient colour's and a ProceduralSkyMaterial's by the
     sky's contribution) is the level's sky light. What is left out is counted in the notes.
+
+    Bodies: StaticBody3D, AnimatableBody3D, CharacterBody3D, RigidBody3D and
+    Area3D are static, kinematic, character and rigid bodies and areas
+    (PhysicsBody), with their layers, their physics material's friction and
+    bounce, a character's floor_max_angle and floor_snap_length, a rigid
+    body's mass, gravity_scale, damping (the project's default added, unless
+    it is replaced), custom centre of mass, lock_rotation and continuous_cd; a frozen rigid body is
+    a static one. The bodies that move aren't static nodes (SceneNode::isStatic).
+    A CollisionShape3D right below one is a node with a
+    collider: box, sphere, capsule, cylinder and convex polygon with their
+    numbers; a concave polygon's triangles become a model file next to the
+    scene ("levels/main_<the shape's id>.gltf"). Disabled shapes, the other
+    shapes (height maps, world boundaries, separation rays) and
+    CollisionPolygon3D are noted and left out.
 
     Other files: without a selection, the project's images, sounds, music
     and fonts (.png, .jpg, .jpeg, .wav, .ogg, .mp3, .flac, .ttf, .otf), and
@@ -100,7 +113,7 @@ public:
            std::string& error, ImportProgress* progress = nullptr) override{
     return importProject(source, target, options, report, error, progress);
   }
-  //! project.godot's settings: the name, the main scene, the window (size, full screen, stretch mode and aspect), the physics ticks per second and the input map
+  //! project.godot's settings: the name, the main scene, the window (size, full screen, stretch mode and aspect), the physics ticks per second, the gravity and the input map
   /*! The input map's own actions, not Godot's built-in ones (ui_accept, ...)
       unless the project changes them. Keys, mouse buttons, gamepad buttons
       and axes become InputAction's names; a key's modifiers (Ctrl+S) and

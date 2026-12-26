@@ -136,6 +136,7 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
   settings.window.stretch = "viewport";
   settings.window.aspect = "expand";
   settings.physicsRate = 120;
+  settings.gravity = 1.62f;
   InputAction jump;
   jump.name = "jump";
   jump.keys = {"Space"};
@@ -158,6 +159,7 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
   EXPECT_EQ("viewport", read.window.stretch);
   EXPECT_EQ("expand", read.window.aspect);
   EXPECT_EQ(120, read.physicsRate);
+  EXPECT_FLOAT_EQ(1.62f, read.gravity);
   ASSERT_NE(nullptr, read.findAction("jump"));
   EXPECT_EQ(nullptr, read.findAction("fly"));
   EXPECT_EQ(jump.keys, read.findAction("jump")->keys);
@@ -177,6 +179,7 @@ TEST_F(ProjectFile, KeepsWhatItDoesntKnowAndTakesDefaults){
   EXPECT_EQ(720, settings.window.height);
   EXPECT_EQ("disabled", settings.window.stretch);
   EXPECT_EQ(60, settings.physicsRate);
+  EXPECT_FLOAT_EQ(9.8f, settings.gravity);
   settings.name = "New";
   JsonValue out = settings.toJson();
   EXPECT_EQ(2, out["environment"]["fog"].getInt());

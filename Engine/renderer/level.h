@@ -11,6 +11,7 @@
 
 #include "light.h"
 #include "scene.h"
+#include "../physics/bodies.h"
 
 namespace CGE{
 
@@ -75,7 +76,13 @@ class SceneNode;
     object of a type the game defines (setObjectType, ObjectTypes), e.g. a
     player's start, a trigger or a door, with the type's properties among
     its properties. The level keeps the type's name; the types themselves
-    are in a file the level names (getTypesFile), which the editor reads. */
+    are in a file the level names (getTypesFile), which the editor reads.
+
+    Physics: a level node may be a body (NodeInfo::body) and may have a
+    collider (NodeInfo::collider), a shape around the node's origin that
+    moves and is scaled with it. A collider belongs to the nearest node at
+    or above it that is a body; without one it stands still by itself, like
+    a static body. The level only keeps them; Game simulates them. */
 class CGE_API Level{
 public:
   enum class NodeKind{
@@ -114,10 +121,14 @@ public:
     std::vector<std::pair<std::string, std::string>> properties;
     //! the node's logic: the path of its .lua file (an asset), which Game runs; empty for none
     std::string script;
+    //! how the node takes part in the physics
+    PhysicsBody body;
+    //! what bodies collide with there
+    Collider collider;
   };
   //! the version save writes; load reads it and the ones before
-  /*! 3: lightmaps (2026-12-20). */
-  static const int FILE_VERSION = 3;
+  /*! 3: lightmaps (2026-12-20); 4: bodies and colliders (2026-12-26). */
+  static constexpr int FILE_VERSION = 4;
 
   Level();
   ~Level();
@@ -255,6 +266,19 @@ public:
   //! the object types file (an asset, see ObjectTypes::load) that the level's objects are of; empty for none
   const std::string& getTypesFile() const {return mTypesFile;}
   void setTypesFile(const std::string& file) {mTypesFile = file;}
+
+  // --- physics ---
+  //! the points of a level node's Hull or Mesh collider, in the node's space: its own, or its model's triangles (three points each)
+  /*! The model is Collider::model, or the node's own (without the level
+      nodes below it). Empty for the other shapes. False (with the reason)
+      if there are none. */
+  bool getColliderPoints(const SceneNode* node, std::vector<Vec3f>& points, std::string* error = nullptr);
+  //! a node's "body" in a level file: its type, and what differs from a new one's
+  static JsonValue bodyToJson(const PhysicsBody& body);
+  //! a node's "collider" in a level file: its shape, and what belongs to it
+  static JsonValue colliderToJson(const Collider& collider);
+  static PhysicsBody bodyFromJson(const JsonValue& json);
+  static Collider colliderFromJson(const JsonValue& json);
 
   //! loads a model file once (an asset); nullptr if it can't
   ModelFile* loadModelFile(const std::string& file, std::string* error = nullptr);

@@ -510,3 +510,81 @@ TEST(ObjectTypes, MakesObjectsOfALevelAndChecksThem){
   EXPECT_EQ(level.getObjectType(door), "");
   EXPECT_EQ(level.getProperty(door, "prompt"), "Open");
 }
+
+// --- bodies and colliders ---
+
+TEST(Level, BodiesAndCollidersAreKept){
+  Level level;
+  SceneNode* player = level.addEmpty("Player");
+  Level::NodeInfo* info = level.getInfo(player);
+  info->body.type = PhysicsBody::Type::Character;
+  info->body.mask = 0x80000001u;
+  info->body.maxSlope = 50;
+  info->body.stepHeight = 0.3f;
+  SceneNode* shape = level.addEmpty("Shape", player);
+  Collider& capsule = level.getInfo(shape)->collider;
+  capsule.shape = Collider::Shape::Capsule;
+  capsule.radius = 0.25f;
+  capsule.height = 1.8f;
+  SceneNode* crate = level.addEmpty("Crate");
+  PhysicsBody& body = level.getInfo(crate)->body;
+  body.type = PhysicsBody::Type::Rigid;
+  body.mass = 12.5f;
+  body.bounce = 0.25f;
+  body.lockRotation = true;
+  body.ownCentre = true;
+  body.centre = Vec3f(0, -0.5f, 0);
+  Collider& hull = level.getInfo(crate)->collider;
+  hull.shape = Collider::Shape::Hull;
+  hull.points = {Vec3f(0, 0, 0), Vec3f(1, 0, 0), Vec3f(0, 1, 0), Vec3f(0, 0, 1)};
+
+  JsonValue json = level.toJson();
+  //only what differs from a new one
+  EXPECT_EQ(json["nodes"][1]["body"].getMembers().size(), 5u);
+  EXPECT_FALSE(json["nodes"][0].has("collider"));
+  Level read;
+  ASSERT_TRUE(read.fromJson(json));
+  EXPECT_EQ(read.toJson().write(), json.write());
+  const Level::NodeInfo* other = read.getInfo(read.findNode("Player"));
+  EXPECT_EQ(other->body.type, PhysicsBody::Type::Character);
+  EXPECT_EQ(other->body.mask, 0x80000001u);
+  EXPECT_EQ(other->body.layer, 1u);
+  EXPECT_FLOAT_EQ(other->body.stepHeight, 0.3f);
+  other = read.getInfo(read.findNode("Shape"));
+  EXPECT_EQ(other->collider.shape, Collider::Shape::Capsule);
+  EXPECT_FLOAT_EQ(other->collider.height, 1.8f);
+  //a copy has them too
+  SceneNode* copy = read.duplicate(read.findNode("Crate"));
+  EXPECT_FLOAT_EQ(read.getInfo(copy)->body.mass, 12.5f);
+  EXPECT_FLOAT_EQ(read.getInfo(copy)->body.centre.y, -0.5f);
+  std::vector<Vec3f> points;
+  ASSERT_TRUE(read.getColliderPoints(copy, points));
+  EXPECT_EQ(points.size(), 4u);
+}
+
+TEST(Level, ColliderOfAModel){
+  Level level;
+  std::string file = std::string(CGE_TEST_DATA_DIR)+"/gltf/parts.gltf";
+  std::string error;
+  SceneNode* node = level.addModel(file, nullptr, &error);
+  ASSERT_TRUE(node) << error;
+  //its place in the level isn't part of them
+  node->setTrafo(Matrix(Matrix::Translation, Vector3D(100, 0, 0)));
+  level.addModel(file, node);
+  level.getInfo(node)->collider.shape = Collider::Shape::Mesh;
+  std::vector<Vec3f> own, named;
+  ASSERT_TRUE(level.getColliderPoints(node, own, &error)) << error;
+  ASSERT_FALSE(own.empty());
+  EXPECT_EQ(own.size()%3, 0u);
+  BBox bounds = level.getModelFile(node)->getBounds();
+  for (const Vec3f& p : own){
+    EXPECT_GE(p.x, bounds.getMin().x-1e-3f);
+    EXPECT_LE(p.x, bounds.getMax().x+1e-3f);
+  }
+  SceneNode* plain = level.addEmpty("Plain");
+  level.getInfo(plain)->collider.shape = Collider::Shape::Mesh;
+  EXPECT_FALSE(level.getColliderPoints(plain, named, &error));
+  level.getInfo(plain)->collider.model = file;
+  ASSERT_TRUE(level.getColliderPoints(plain, named, &error)) << error;
+  EXPECT_EQ(named.size(), own.size());
+}

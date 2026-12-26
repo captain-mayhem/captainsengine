@@ -59,13 +59,6 @@ option(PROJECT_RUNNER "compile the runner of games made in the editor" ${CGE_IS_
 option(PROJECT_TORCHDELVE "compile the Torchdelve projects (TDClient, TDServer, TDEditor)" ${PROJECT_EDITOR_DEFAULT})
 set(STORY_DESIGNER_VERSION "1.1.0" CACHE STRING "Story Designer Version" FORCE)
 
-# physics (ODE) is a separate library; only OSMRacer uses it
-option(CGE_WITH_PHYSICS "build the physics library (CGE::Physics, based on ODE)" ${PROJECT_OSMRACER})
-option(PHYSICS_DOUBLE_PRECISION "enable double precision physics calculations" ON)
-if (PROJECT_OSMRACER AND NOT CGE_WITH_PHYSICS)
-  message(FATAL_ERROR "OSMRacer needs CGE_WITH_PHYSICS")
-endif()
-
 # The web has two configurations: single-threaded (the default; the page
 # needs no special server headers) and threaded with pthreads and ASYNCIFY,
 # for applications that wait for input in nested loops (Engine::pumpFrame).

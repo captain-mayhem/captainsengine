@@ -41,11 +41,23 @@ bool endsWith(const std::string& text, const std::string& end){
 
 }
 
-Game::Game() : mHasProjectFile(false), mOpen(false), mLevel(new Level()), mTime(0), mPhysicsSteps(0), mSeed(0), mScripts(mInput), mRenderer(new ForwardRenderer()), mResources(false){
+Game::Game() : mHasProjectFile(false), mOpen(false), mLevel(new Level()), mTime(0), mPhysicsSteps(0), mSeed(0), mScripts(mInput, mPhysics), mRenderer(new ForwardRenderer()), mResources(false){
+  setOutput(nullptr);
 }
 
 Game::~Game(){
   close();
+}
+
+void Game::setOutput(const GameScripts::Output& output){
+  mScripts.setOutput(output);
+  mPhysics.setWarnings([output](const std::string& text){
+    TR_USE(CGE_Game);
+    if (output)
+      output(GameScripts::Message::Warning, text);
+    else
+      TR_WARN("%s", text.c_str());
+  });
 }
 
 bool Game::open(const std::string& source, std::string* error){
@@ -88,6 +100,7 @@ bool Game::open(const std::string& source, std::string* error){
 
 void Game::stop(){
   mScripts.stop();
+  mPhysics.stop();
   //not only cleared: a level keeps the model files it read
   mLevel.reset(new Level());
   mLevelFile.clear();
@@ -128,6 +141,7 @@ bool Game::start(const std::string& level, std::string* error){
   mLevel->getScene().setActiveCam(&mCamera);
   if (!mLevel->getStartCamera())
     TR_WARN("The level %s has no camera: it is seen from above its origin", file.c_str());
+  mPhysics.start(*mLevel, mSettings.gravity);
   mScripts.start(*mLevel, file);
   mLevel->updateLights();
   return true;
@@ -158,7 +172,11 @@ void Game::advance(double dt){
 }
 
 void Game::physicsProcess(double dt){
+  //what the frame's functions moved is there for this step's rays
+  mPhysics.update();
   mScripts.physicsProcess(dt);
+  mPhysics.step(dt);
+  mScripts.areaEvents();
   mInput.endPhysicsStep();
 }
 

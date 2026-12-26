@@ -496,3 +496,203 @@ TEST_F(Scripts, TheSameSeedGivesTheSameGame){
   mGame.setRandomSeed(0);
   EXPECT_NE(first, run(script));
 }
+
+// --- physics ---
+
+const char* const GROUND = "{\"name\": \"Ground\", \"type\": \"empty\", \"translation\": [0, -0.5, 0], \"body\": {\"type\": \"static\"},"
+  " \"collider\": {\"shape\": \"box\", \"size\": [40, 1, 40]}}";
+
+//! a node with a body, at a height of 0.9 and x
+std::string bodyNode(const std::string& name, const std::string& type, const std::string& script, float x = 0, const std::string& shape = ""){
+  return "{\"name\": \""+name+"\", \"type\": \"empty\", \"script\": \""+script+"\", \"translation\": ["+std::to_string(x)+", 0.92, 0],"
+    " \"body\": {\"type\": \""+type+"\"}, \"children\": [{\"name\": \"Shape\", \"type\": \"empty\", \"collider\": "+
+    (shape.empty() ? "{\"shape\": \"capsule\", \"radius\": 0.25, \"height\": 1.8}" : shape)+"}]}";
+}
+
+//as the usual GDScript of a character body has it
+TEST_F(Scripts, CharacterWalksFallsAndJumps){
+  write("player.lua", R"(
+    function physicsProcess(self, dt)
+      if not self:isOnFloor() then self.velocity = self.velocity+self:getGravity()*dt end
+      if Input.isActionJustPressed("jump") and self:isOnFloor() then self.velocity.y = 4.5 end
+      local way = Input.getVector("left", "right", "forward", "back")
+      local direction = (self.basis*Vec3(way.x, 0, way.y)):normalized()
+      self.velocity.x = direction.x*3
+      self.velocity.z = direction.z*3
+      self:moveAndSlide()
+    end)");
+  start(std::string(GROUND)+", "+bodyNode("Player", "character", "player.lua")+","
+    "{\"name\": \"Wall\", \"type\": \"empty\", \"translation\": [3, 1, 0], \"collider\": {\"shape\": \"box\", \"size\": [1, 2, 40]}}");
+  SceneNode* player = mGame.getLevel().findNode("Player");
+  auto place = [&]{return player->getWorldTrafo().getTranslation();};
+  for (int i = 0; i < 25; ++i)
+    mGame.advance(0.02);
+  EXPECT_EQ("", mErrors);
+  EXPECT_EQ("", mWarnings);
+  EXPECT_NEAR(0.9, place().y, 0.03);
+  key("Space", true);
+  mGame.advance(0.02);
+  key("Space", false);
+  float highest = 0;
+  for (int i = 0; i < 60; ++i){
+    mGame.advance(0.02);
+    highest = (std::max)(highest, place().y);
+  }
+  //4.5²/(2*9.8)
+  EXPECT_NEAR(0.9+1.03, highest, 0.08);
+  EXPECT_NEAR(0.9, place().y, 0.03);
+  key("D", true);
+  for (int i = 0; i < 25; ++i)
+    mGame.advance(0.02);
+  EXPECT_NEAR(1.5, place().x, 0.05);
+  //the wall is a collider without a body
+  for (int i = 0; i < 50; ++i)
+    mGame.advance(0.02);
+  EXPECT_NEAR(2.25, place().x, 0.04);
+  EXPECT_EQ("", mErrors);
+}
+
+TEST_F(Scripts, CharacterSaysWhatItTouches){
+  write("player.lua", R"(
+    function physicsProcess(self, dt)
+      self.velocity = Vec3(3, -5, 0)
+      local hit = self:moveAndSlide()
+      if self:isOnWall() and not self.told then
+        self.told = true
+        print(hit, self:isOnFloor(), self:isOnCeiling(), self:getFloorNormal():isEqualApprox(Vec3(0, 1, 0)), self:getWallNormal():isEqualApprox(Vec3(-1, 0, 0)))
+        local names = {}
+        for _, collision in ipairs(self:getSlideCollisions()) do names[collision.collider.name] = collision.normal end
+        print(names.Ground ~= nil, names.Wall ~= nil, self.velocity:length() < 0.001)
+      end
+    end)");
+  start(std::string(GROUND)+", "+bodyNode("Player", "character", "player.lua")+","
+    "{\"name\": \"Wall\", \"type\": \"empty\", \"translation\": [2, 1, 0], \"body\": {\"type\": \"static\"}, \"collider\": {\"shape\": \"box\", \"size\": [1, 2, 40]}}");
+  for (int i = 0; i < 40; ++i)
+    mGame.advance(0.02);
+  EXPECT_EQ("true\ttrue\tfalse\ttrue\ttrue\ntrue\ttrue\ttrue\n", mPrinted);
+  EXPECT_EQ("", mErrors);
+}
+
+TEST_F(Scripts, RigidBodyMovesItsNode){
+  write("ball.lua", R"(
+    function ready(self) self.linearVelocity.x = 2 end
+    function physicsProcess(self, dt)
+      if self.pushed then return end
+      self.pushed = true
+      self:applyImpulse(Vec3(0, 0, -3))
+      print(self.linearVelocity)
+      self.angularVelocity = Vec3(0, 1, 0)
+    end)");
+  //below a node that is moved and turned, and scaled
+  start(std::string(GROUND)+", {\"name\": \"Group\", \"type\": \"empty\", \"translation\": [0, 2, 0], \"rotation\": [0, 0.7071068, 0, 0.7071068], \"children\": ["
+    "{\"name\": \"Ball\", \"type\": \"empty\", \"script\": \"ball.lua\", \"scale\": [2, 2, 2], \"body\": {\"type\": \"rigid\", \"linearDamp\": 0},"
+    " \"collider\": {\"shape\": \"sphere\", \"radius\": 0.25}}]}");
+  SceneNode* ball = mGame.getLevel().findNode("Ball");
+  mGame.advance(0.02);
+  EXPECT_EQ("(2, 0, -3)\n", mPrinted);
+  for (int i = 0; i < 24; ++i)
+    mGame.advance(0.02);
+  Vector3D place = ball->getWorldTrafo().getTranslation();
+  EXPECT_NEAR(1, place.x, 0.05);
+  EXPECT_NEAR(-1.5, place.z, 0.08);
+  EXPECT_NEAR(2-9.8*0.5*0.25, place.y, 0.08);
+  for (int i = 0; i < 100; ++i)
+    mGame.advance(0.02);
+  Matrix trafo = ball->getWorldTrafo();
+  EXPECT_NEAR(0.5, trafo.at(13), 0.03);
+  //it keeps its size
+  EXPECT_NEAR(2, Vec3f(trafo.at(0), trafo.at(1), trafo.at(2)).length(), 1e-3);
+  EXPECT_EQ("", mErrors);
+}
+
+TEST_F(Scripts, AreaSignals){
+  write("area.lua", R"(
+    function ready(self)
+      self:connect("bodyEntered", function(body) print("in "..body.name, #self:getOverlappingBodies()) end)
+      self:connect("bodyExited", function(body) print("out "..body.name, #self:getOverlappingBodies()) end)
+    end)");
+  write("walker.lua", "function physicsProcess(self, dt) self.velocity = Vec3(4, 0, 0) self:moveAndSlide() end");
+  start(bodyNode("Walker", "character", "walker.lua", -2)+", {\"name\": \"Door\", \"type\": \"empty\", \"script\": \"area.lua\", \"body\": {\"type\": \"area\"},"
+    " \"collider\": {\"shape\": \"box\", \"size\": [1, 3, 1]}}");
+  for (int i = 0; i < 15; ++i)
+    mGame.advance(0.02);
+  EXPECT_EQ("", printed());
+  for (int i = 0; i < 10; ++i)
+    mGame.advance(0.02);
+  EXPECT_EQ("in Walker\t1\n", printed());
+  for (int i = 0; i < 25; ++i)
+    mGame.advance(0.02);
+  EXPECT_EQ("out Walker\t0\n", printed());
+  EXPECT_EQ("", mErrors);
+}
+
+TEST_F(Scripts, RaysAndKinematicBodies){
+  write("test.lua", R"(
+    function ready(self)
+      self.lift = level:get("Lift")
+      local hit = Physics.intersectRay(Vec3(0, 10, 0), Vec3(0, -10, 0))
+      print(hit.collider.name, string.format("%.2f", hit.position.y), hit.normal:isEqualApprox(Vec3(0, 1, 0)))
+      hit = Physics.intersectRay(Vec3(0, 10, 0), Vec3(0, -10, 0), {exclude = {level:get("Crate")}})
+      print(hit.collider.name)
+      print(Physics.intersectRay(Vec3(0, 10, 0), Vec3(0, -10, 0), {mask = 4}))
+      print(pcall(Physics.intersectRay, Vec3(0, 10, 0), Vec3(0, -10, 0), {exclude = 3}))
+    end
+    function physicsProcess(self, dt) self.lift:translate(Vec3(0, dt, 0)) end)");
+  start(std::string(GROUND)+", "+node("Eye", "test.lua")+", {\"name\": \"Lift\", \"type\": \"empty\", \"translation\": [0, 1, 0], \"body\": {\"type\": \"kinematic\"},"
+    " \"collider\": {\"shape\": \"box\", \"size\": [2, 0.5, 2]}}, "
+    "{\"name\": \"Crate\", \"type\": \"empty\", \"translation\": [0, 1.75, 0], \"body\": {\"type\": \"rigid\"}, \"collider\": {\"shape\": \"box\"}}");
+  EXPECT_EQ("Crate\t2.25\ttrue\nLift\nnil\nfalse\tbad argument #3 to '?' (its exclude isn't a list of nodes)\n",
+    mPrinted);
+  for (int i = 0; i < 50; ++i)
+    mGame.advance(0.02);
+  //it is carried up
+  EXPECT_NEAR(2.75, mGame.getLevel().findNode("Crate")->getWorldTrafo().getTranslation().y, 0.05);
+}
+
+TEST_F(Scripts, BodiesComeAndGoWithTheirNodes){
+  write("crate.json", levelText("{\"name\": \"Crate\", \"type\": \"empty\", \"body\": {\"type\": \"rigid\"}, \"collider\": {\"shape\": \"box\"}}"));
+  write("test.lua", R"(
+    local steps = 0
+    function hit(x) local hit = Physics.intersectRay(Vec3(x, 5, 0), Vec3(x, -5, 0)) return hit and hit.collider.name end
+    function physicsProcess(self, dt)
+      steps = steps+1
+      if steps == 1 then
+        self.crate = self:instantiate("crate.json")
+        self.crate.position = Vec3(5, 0.5, 0)
+        self.other = level:get("Ground"):duplicate()
+        self.other.name = "Other"
+        self.other.position = Vec3(100, -0.5, 0)
+      elseif steps == 2 then
+        print(hit(5), hit(100))
+        self.crate:queueFree()
+        self.other:queueFree()
+      elseif steps == 3 then
+        print(hit(5), hit(100))
+      end
+    end)");
+  start(std::string(GROUND)+", "+node("Box", "test.lua"));
+  for (int i = 0; i < 4; ++i)
+    mGame.advance(0.02);
+  EXPECT_EQ("Crate\tOther\nGround\tnil\n", mPrinted);
+  EXPECT_EQ("", mErrors);
+}
+
+TEST_F(Scripts, BodyMistakes){
+  //a node without a body may have a field of that name
+  EXPECT_EQ("3\nfalse\ttest.lua:4: \"Box\" isn't a character body\nfalse\ttest.lua:5: \"Box\" isn't a rigid body\n", run(R"(
+    function ready(self) self.velocity = 3
+      print(self.velocity)
+      print(pcall(function() self:moveAndSlide() end))
+      print(pcall(function() self:applyImpulse(Vec3(1, 0, 0)) end))
+    end)"));
+  //a body without a collider moves, but nothing collides with it
+  write("ghost.lua", "function physicsProcess(self, dt) self.velocity = Vec3(1, 0, 0) self:moveAndSlide() end");
+  start("{\"name\": \"Ghost\", \"type\": \"empty\", \"script\": \"ghost.lua\", \"body\": {\"type\": \"character\"}}, "
+    "{\"name\": \"Broken\", \"type\": \"empty\", \"collider\": {\"shape\": \"mesh\", \"model\": \"nothing.gltf\"}}");
+  EXPECT_NE(std::string::npos, mWarnings.find("the body \"Ghost\" has no collider"));
+  EXPECT_NE(std::string::npos, mWarnings.find("the collider of \"Broken\" is left out"));
+  for (int i = 0; i < 50; ++i)
+    mGame.advance(0.02);
+  EXPECT_NEAR(1, mGame.getLevel().findNode("Ghost")->getWorldTrafo().getTranslation().x, 1e-3);
+  EXPECT_EQ("", mErrors);
+}

@@ -100,11 +100,55 @@ An event has `type`: `"key"` (`key`, `physicalKey`, `pressed`, `echo` for a held
 
 Gamepads aren't read yet.
 
+## Physics
+
+A node becomes part of the physics in the Physics section of the editor's inspector: with a **body** (what it does) and a **collider** (its shape). A collider belongs to the nearest body at or above its node; without one it is a wall that stays where it is. The gravity is `gravity` in `project.json`.
+
+In a physics step, moved nodes take their bodies along first; then the scripts' `physicsProcess` runs; then rigid bodies move and areas are checked. So move bodies in `physicsProcess`.
+
+**Character bodies** are moved by their script, and slide along what they hit:
+
+```lua
+function physicsProcess(self, dt)
+  if not self:isOnFloor() then
+    self.velocity = self.velocity+self:getGravity()*dt
+  elseif Input.isActionJustPressed("jump") then
+    self.velocity.y = 4
+  end
+  local dir = Input.getVector("left", "right", "forward", "back")
+  self.velocity.x, self.velocity.z = dir.x*3, dir.y*3
+  self:moveAndSlide()
+end
+```
+
+| | |
+|---|---|
+| `velocity` | per second, in the level's space; `moveAndSlide` takes away what a hit stopped |
+| `moveAndSlide()` | moves it for one step; true if it touched something |
+| `isOnFloor()`, `isOnWall()`, `isOnCeiling()` | after the last `moveAndSlide` |
+| `getFloorNormal()`, `getWallNormal()` | |
+| `getSlideCollisions()` | a list of what it touched: `position`, `normal` and `collider` (the body's node) |
+
+**Rigid bodies** move by themselves:
+
+| | |
+|---|---|
+| `linearVelocity`, `angularVelocity` | per second, in the level's space |
+| `applyImpulse(v [, offset])` | a push, once. `offset` is from the node's position, along the level's axes; without it the push goes through the centre of mass and doesn't turn the body |
+| `applyForce(v [, offset])` | the same for a force, for this step: call it in every step it lasts |
+
+**Areas** tell which characters, rigid and other bodies are in them: `getOverlappingBodies()`, and the signals `bodyEntered` and `bodyExited` with the body's node (`self:connect("bodyEntered", function(body) ... end)`). A body that is removed leaves without a signal.
+
+These functions fail on a node with another body. A `velocity` stored in a node that isn't a character is a field like any other.
+
+- `getGravity()`: the level's gravity, a `Vec3`, from any node
+- `Physics.intersectRay(from, to [, {exclude = {nodes}, mask = bits}])`: the first body between two points of the level, as a table with `position`, `normal` and `collider`, or nil. Areas aren't hit.
+
+A body's kind, its collider and its other settings can't be changed by a script yet.
+
 ## The rest
 
 - `Timer.after(seconds, function)`, `Timer.every(seconds, function)`: a timer with `stop()`; it ends with its node.
 - `Sound.play(file [, volume [, pitch]])`, `Sound.playMusic(file [, loop [, fade]])`, `Sound.stopMusic([fade])`
 - `Game.changeLevel(file)`, `Game.reloadLevel()` (both at the end of the frame), `Game.getLevel()`, `Game.getTime()` (seconds since the level's start), `Game.quit()`
 - `print(...)` and `warn(...)` go to the editor's Console window. `os.exit`, `dofile` and `loadfile` don't exist.
-
-Physics (`moveAndSlide` and the like) isn't there yet.

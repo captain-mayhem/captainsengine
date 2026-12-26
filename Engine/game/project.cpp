@@ -1,6 +1,7 @@
 #include "project.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 
 #include "../platform/assets.h"
@@ -89,6 +90,8 @@ JsonValue ProjectSettings::toJson() const{
   win.set("aspect", window.aspect);
   json.set("window", win);
   json.set("physicsRate", physicsRate);
+  //to a few digits, not a float's in binary
+  json.set("gravity", std::round(gravity*1e5)/1e5);
   JsonValue input = JsonValue::object();
   for (const InputAction& action : actions){
     JsonValue& entry = input.set(action.name, JsonValue::object());
@@ -120,6 +123,7 @@ bool ProjectSettings::fromJson(const JsonValue& json, std::string* error){
   physicsRate = json["physicsRate"].getInt(def.physicsRate);
   if (physicsRate <= 0)
     physicsRate = def.physicsRate;
+  gravity = json["gravity"].getFloat(def.gravity);
   actions.clear();
   for (const auto& member : json["input"].getMembers()){
     InputAction action;

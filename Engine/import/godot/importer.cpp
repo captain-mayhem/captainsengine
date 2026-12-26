@@ -549,6 +549,21 @@ struct Ref{
   }
 };
 
+//! the nodes that take part in the physics
+PhysicsBody::Type bodyType(const std::string& cls){
+  if (cls == "StaticBody3D")
+    return PhysicsBody::Type::Static;
+  if (cls == "AnimatableBody3D")
+    return PhysicsBody::Type::Kinematic;
+  if (cls == "CharacterBody3D")
+    return PhysicsBody::Type::Character;
+  if (cls == "RigidBody3D")
+    return PhysicsBody::Type::Rigid;
+  if (cls == "Area3D")
+    return PhysicsBody::Type::Area;
+  return PhysicsBody::Type::None;
+}
+
 //! how a scene is imported
 enum class SceneKind{
   //! not a scene, or one that can't be read
@@ -653,6 +668,13 @@ private:
   //! a MeshInstance3D's model node (with its mesh and materials in model); nullptr if it has no mesh that can be imported
   Model* meshNode(const NodeView& node, ModelFile& model, std::map<std::string, Material*>& made, const std::string& asset);
   bool saveModel(ModelFile& model, const std::string& rel, const std::string& asset);
+
+  // bodies and colliders
+  PhysicsBody bodyOf(const NodeView& node, PhysicsBody::Type type);
+  //! a CollisionShape3D's collider; without a shape if it can't be imported (noted)
+  Collider colliderOf(const NodeView& node);
+  //! the model file with a ConcavePolygonShape3D's triangles (written once); empty if it couldn't be written
+  std::string colliderModel(const Ref& shape);
   //! the model file of a model scene (imported once); empty if it couldn't be imported
   std::string modelOf(const std::string& rel);
   void importModelScene(const std::string& rel);
@@ -698,6 +720,10 @@ private:
   JsonValue sky_;
   std::string level_;
   std::set<std::string> levelModelFiles_;
+  //! the colliders' model files by their shapes' keys
+  std::map<std::string, std::string> colliderModels_;
+  //! the project's damping of rigid bodies, linear and angular; below 0: not read yet
+  double damping_[2] = {-1, -1};
 };
 
 // --- reading ---
@@ -739,6 +765,9 @@ SceneKind ProjectImport::kindOf(const std::string& rel){
       if (type == "MeshInstance3D")
         meshes = true;
       if (type == "Camera3D" || type == "DirectionalLight3D" || type == "OmniLight3D" || type == "SpotLight3D")
+        other = true;
+      // a model has no bodies
+      if (type == "CollisionShape3D" || bodyType(type) != PhysicsBody::Type::None)
         other = true;
       if (type.size() > 2 && type.compare(type.size() - 2, 2, "3D") == 0)
         any3D = true;
@@ -1140,7 +1169,9 @@ Model* ProjectImport::meshNode(const NodeView& node, ModelFile& model, std::map<
   // the materials: the node's override for all, else its override per surface, else the mesh's
   const TextResource* in = nullptr;
   std::string inFile;
-  Ref all = resolve(node.property("material_override", &in, &inFile), in, inFile);
+  // the property first: it says which resource it is in
+  const Value& allValue = node.property("material_override", &in, &inFile);
+  Ref all = resolve(allValue, in, inFile);
   Mesh* mesh = model.addMesh(std::move(surfaces.mesh));
   for (size_t i = 0; i < surfaces.ranges.size(); ++i){
     Ref ref = surfaces.materials[i];
@@ -1148,7 +1179,8 @@ Model* ProjectImport::meshNode(const NodeView& node, ModelFile& model, std::map<
     if (all.section)
       ref = all;
     else if (node.has(slot)){
-      Ref over = resolve(node.property(slot, &in, &inFile), in, inFile);
+      const Value& value = node.property(slot, &in, &inFile);
+      Ref over = resolve(value, in, inFile);
       if (over.section)
         ref = over;
     }
@@ -1252,6 +1284,158 @@ std::string ProjectImport::modelOf(const std::string& rel){
   return found == models_.end() ? std::string() : found->second;
 }
 
+// --- bodies and colliders ---
+
+PhysicsBody ProjectImport::bodyOf(const NodeView& node, PhysicsBody::Type type){
+  std::string name = (node.over ? node.over : node.section)->attribute("name").getString();
+  PhysicsBody body;
+  body.type = type;
+  body.layer = (unsigned)node.property("collision_layer").getInt(1);
+  body.mask = (unsigned)node.property("collision_mask").getInt(1);
+  const TextResource* in = nullptr;
+  std::string inFile;
+  const Value& materialValue = node.property("physics_material_override", &in, &inFile);
+  Ref material = resolve(materialValue, in, inFile);
+  if (material.section){
+    body.friction = (float)material.section->property("friction").getNumber(1);
+    body.bounce = (float)material.section->property("bounce").getNumber(0);
+    if (material.section->property("rough").getBool(false) || material.section->property("absorbent").getBool(false))
+      note(level_, "the physics material of " + name + " is rough or absorbent, which is left out");
+  }
+  if (type == PhysicsBody::Type::Character){
+    body.maxSlope = tidy(node.property("floor_max_angle").getNumber(kPi / 4) * 180 / kPi);
+    body.snap = (float)node.property("floor_snap_length").getNumber(0.1);
+    if (node.property("motion_mode").getInt(0) != 0)
+      note(level_, "the character body " + name + " is floating in Godot: it has floors and walls here");
+  }
+  if (type == PhysicsBody::Type::Rigid){
+    if (damping_[0] < 0){
+      damping_[0] = damping_[1] = 0.1;
+      TextResource project;
+      std::string error;
+      if (project_.readProjectFile(project, error)){
+        for (const Section* s : project.sectionsTagged("physics")){
+          damping_[0] = s->property("3d/default_linear_damp").getNumber(damping_[0]);
+          damping_[1] = s->property("3d/default_angular_damp").getNumber(damping_[1]);
+        }
+      }
+    }
+    body.mass = (float)node.property("mass").getNumber(1);
+    body.gravityScale = (float)node.property("gravity_scale").getNumber(1);
+    // DampMode: 0 is added to the project's, 1 in place of it
+    body.linearDamp = tidy(node.property("linear_damp").getNumber(0) + (node.property("linear_damp_mode").getInt(0) == 1 ? 0 : damping_[0]));
+    body.angularDamp = tidy(node.property("angular_damp").getNumber(0) + (node.property("angular_damp_mode").getInt(0) == 1 ? 0 : damping_[1]));
+    body.lockRotation = node.property("lock_rotation").getBool(false);
+    body.continuous = node.property("continuous_cd").getBool(false);
+    // CenterOfMassMode: 1 is a custom one
+    std::vector<double> centre;
+    if (node.property("center_of_mass_mode").getInt(0) == 1){
+      body.ownCentre = true;
+      if (node.property("center_of_mass").getNumbers(centre) && centre.size() == 3)
+        body.centre = Vec3f((float)centre[0], (float)centre[1], (float)centre[2]);
+    }
+    if (node.property("freeze").getBool(false)){
+      body.type = PhysicsBody::Type::Static;
+      note(level_, "the rigid body " + name + " is frozen in Godot: a static one here");
+    }
+  }
+  if (type == PhysicsBody::Type::Area && node.property("gravity_space_override").getInt(0) != 0)
+    note(level_, "the area " + name + " changes the gravity in it, which is left out");
+  return body;
+}
+
+std::string ProjectImport::colliderModel(const Ref& shape){
+  auto found = colliderModels_.find(shape.key());
+  if (found != colliderModels_.end())
+    return found->second;
+  std::string& file = colliderModels_[shape.key()];
+  std::vector<double> n;
+  if (!shape.section->property("data").getNumbers(n) || n.size() < 9)
+    return file;
+  std::unique_ptr<Mesh> mesh(new Mesh());
+  mesh->setName("Collider");
+  // a corner that several triangles share is one vertex
+  std::map<std::vector<float>, int> vertices;
+  auto vertex = [&](size_t i){
+    std::vector<float> p = {(float)n[3 * i], (float)n[3 * i + 1], (float)n[3 * i + 2]};
+    auto added = vertices.emplace(p, (int)vertices.size());
+    if (added.second)
+      mesh->addVertex(p[0], p[1], p[2]);
+    return added.first->second;
+  };
+  bool both = shape.section->property("backface_collision").getBool(false);
+  for (size_t i = 0; i + 2 < n.size() / 3; i += 3){
+    int a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
+    if (a == b || b == c || c == a)
+      continue;
+    // Godot's front is clockwise
+    mesh->addTriangle(a, c, b);
+    if (both)
+      mesh->addTriangle(a, b, c);
+  }
+  int triangles = mesh->getNumTriangles();
+  if (triangles == 0)
+    return file;
+  std::unique_ptr<ModelFile> model = ModelFile::create();
+  std::unique_ptr<Material> material(new Material("Collider"));
+  material->setShading(Material::Shading::MetallicRoughness);
+  int index = mesh->addMaterial(model->addMaterial(std::move(material)), false);
+  mesh->addSubMesh(0, triangles, index);
+  model->getRoot()->addChild(new Model(model->addMesh(std::move(mesh))));
+  std::string rel = withoutExt(shape.file);
+  if (shape.section->tag == "sub_resource")
+    rel += "_" + fileName(shape.section->attribute("id").getString());
+  rel += ".gltf";
+  if (saveModel(*model, rel, resOf(shape.file)))
+    file = rel;
+  return file;
+}
+
+Collider ProjectImport::colliderOf(const NodeView& node){
+  std::string name = (node.over ? node.over : node.section)->attribute("name").getString();
+  Collider collider;
+  const TextResource* in = nullptr;
+  std::string inFile;
+  const Value& shapeValue = node.property("shape", &in, &inFile);
+  Ref shape = resolve(shapeValue, in, inFile);
+  if (!shape.section){
+    note(level_, "the collision shape " + name + " has no shape");
+    return collider;
+  }
+  if (node.property("disabled").getBool(false)){
+    note(level_, "the collision shape " + name + " is disabled: left out");
+    return collider;
+  }
+  const Section& s = *shape.section;
+  std::string type = shape.type();
+  std::vector<double> n;
+  if (type == "BoxShape3D"){
+    collider.shape = Collider::Shape::Box;
+    if (s.property("size").getNumbers(n) && n.size() == 3)
+      collider.size = Vec3f((float)n[0], (float)n[1], (float)n[2]);
+  }
+  else if (type == "SphereShape3D" || type == "CapsuleShape3D" || type == "CylinderShape3D"){
+    collider.shape = type == "SphereShape3D" ? Collider::Shape::Sphere : type == "CapsuleShape3D" ? Collider::Shape::Capsule : Collider::Shape::Cylinder;
+    collider.radius = (float)s.property("radius").getNumber(0.5);
+    collider.height = (float)s.property("height").getNumber(2);
+  }
+  else if (type == "ConvexPolygonShape3D" && s.property("points").getNumbers(n) && n.size() >= 12){
+    collider.shape = Collider::Shape::Hull;
+    for (size_t i = 0; i + 2 < n.size(); i += 3)
+      collider.points.push_back(Vec3f((float)n[i], (float)n[i + 1], (float)n[i + 2]));
+  }
+  else if (type == "ConcavePolygonShape3D"){
+    std::string model = colliderModel(shape);
+    if (!model.empty()){
+      collider.shape = Collider::Shape::Mesh;
+      collider.model = assetFolder_ + model;
+    }
+  }
+  if (collider.shape == Collider::Shape::None)
+    note(level_, "the collision shape " + name + " is a " + type + " that can't be imported: left out");
+  return collider;
+}
+
 // --- levels ---
 
 size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::string& scene, const std::string& path){
@@ -1339,6 +1523,25 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
     if (node.property("projection").getInt(0) != 0)
       note(level_, "the camera " + name + " isn't a perspective camera: perspective here");
     n.json.set("camera", camera);
+  }
+  else if (bodyType(type) != PhysicsBody::Type::None){
+    n.json.set("type", "empty");
+    PhysicsBody body = bodyOf(node, bodyType(type));
+    n.json.set("body", CGE::Level::bodyToJson(body));
+    // what moves isn't baked into the lightmaps
+    if (body.type != PhysicsBody::Type::Static && body.type != PhysicsBody::Type::Area)
+      n.json.set("static", false);
+  }
+  else if (type == "CollisionShape3D"){
+    n.json.set("type", "empty");
+    // as in Godot, it is only the shape of the body right above it
+    if (parent == SIZE_MAX || !nodes_[parent].json.has("body"))
+      note(level_, "the collision shape " + name + " isn't right below a body: it does nothing");
+    else{
+      Collider collider = colliderOf(node);
+      if (collider.shape != Collider::Shape::None)
+        n.json.set("collider", CGE::Level::colliderToJson(collider));
+    }
   }
   else{
     n.json.set("type", "empty");
@@ -1573,7 +1776,7 @@ JsonValue ProjectImport::writeLevelNode(size_t index){
   if (j.has("model"))
     json.set("model", j["model"]);
   setTransform(json, node.local);
-  for (const char* member : {"light", "camera", "script", "properties"}){
+  for (const char* member : {"static", "light", "camera", "script", "body", "collider", "properties"}){
     if (j.has(member))
       json.set(member, j[member]);
   }
@@ -1947,6 +2150,10 @@ bool ProjectImport::settings(ProjectSettings& settings, std::vector<std::string>
   window.stretch = setting("display", "window/stretch/mode").getString(window.stretch);
   window.aspect = setting("display", "window/stretch/aspect").getString(window.aspect);
   settings.physicsRate = clampInt(setting("physics", "common/physics_ticks_per_second").getInt(60), 1, 1000);
+  settings.gravity = (float)setting("physics", "3d/default_gravity").getNumber(9.8);
+  std::vector<double> down;
+  if (setting("physics", "3d/default_gravity_vector").getNumbers(down) && down != std::vector<double>{0, -1, 0})
+    notes.push_back("project.godot: the gravity doesn't point down in Godot: it does here");
 
   for (const Section& s : file.getSections()){
     if (s.tag != "input")

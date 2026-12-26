@@ -5,8 +5,7 @@
 #include <renderer/light.h>
 #include <renderer/renderdevice.h>
 #include <input/keyboard.h>
-#include <physics/Simulator.h>
-#include <physics/CollisionPlane.h>
+#include <physics/physicsworld.h>
 #include <system/script.h>
 
 #include "OSMReader.h"
@@ -27,10 +26,12 @@ CGE::Camera cam;
 FollowCam followCam;
 
 Terrain test(256,256,4.0f,4.0f,nullptr,1.0f);
-Vehicle* car;
+Vehicle* car = nullptr;
 MapChunk map;
-// the physics library is separate from the engine core, so the game owns the simulator
-CGE::Simulator* sim = nullptr;
+CGE::PhysicsWorld* world = nullptr;
+// the physics goes on in steps of this many seconds; the time that is left over waits for the next update
+double physicsStep = 0.01;
+double physicsTime = 0;
 
 void init(){
   //Vec3f ep = Vec3f(map.getCenter().x,map.getCenter().y,map.getCenter().z);
@@ -43,8 +44,10 @@ void init(){
 }
 
 void deinit(){
-  delete sim;
-  sim = nullptr;
+  delete car;
+  car = nullptr;
+  delete world;
+  world = nullptr;
 }
 
 void render(){
@@ -151,25 +154,6 @@ void keyDown(int key){
   }
 }
 
-void simulate(double time){
-  car->simulate(acceleration, steer);
-}
-
-bool collide(CollisionObject* a, CollisionObject* b, CollisionResponse& collision){
-  bool handleCollision = false;
-  if (a->getType() == CollisionBase::Heightfield && b->getType() == CollisionBase::Cylinder)
-    handleCollision = true;
-  if (a->getType() == CollisionBase::Cylinder && b->getType() == CollisionBase::Heightfield)
-    handleCollision = true;
-  collision.setMu((float)HUGE_VAL);
-  collision.setSlip1(0.0001f);
-  collision.setSlip2(0.00003f);
-  collision.setSoftERP(0.99f);
-  collision.setSoftCFM(0.001f);
-  collision.setBounce(0.1f);
-  return handleCollision;
-}
-
 class OSMRacer : public CGE::IApplication{
 public:
   void init(int argc, char** argv) override;
@@ -187,21 +171,23 @@ void OSMRacer::update(double dt){
     if (Input::Keyboard::instance()->isPressed(key))
       keyPress(key, (float)dt);
   }
-  sim->doSimulationStep(dt);
+  for (physicsTime += dt; physicsTime >= physicsStep; physicsTime -= physicsStep){
+    car->simulate(acceleration, steer);
+    world->step(physicsStep);
+  }
 }
 
 void OSMRacer::init(int argc, char** argv){
-  //physics callbacks
-  float step = CGE::Script::instance()->getRealSetting("integration_interval")/1000;
-  sim = new CGE::Simulator(step);
-  sim->setSimulationCallback(simulate);
-  sim->setCollisionCallback(collide);
-  sim->setGravitation(Vec3f(0,-9.81f,0));
+  double step = CGE::Script::instance()->getRealSetting("integration_interval")/1000;
+  if (step > 0)
+    physicsStep = step;
+  world = new CGE::PhysicsWorld();
+  world->setGravity(Vec3f(0,-9.81f,0));
 
-  car = new Vehicle(*sim);
+  car = new Vehicle(*world);
 
   test.generateTerrainChunks(32);
-  sim->getRootSpace()->add(&test);
+  test.addTo(*world);
   
   OSMMapAdapter mapAdapter;
   mapAdapter.load("map2.osm", &map);

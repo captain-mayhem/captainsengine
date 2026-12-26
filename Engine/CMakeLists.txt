@@ -24,6 +24,7 @@ INCLUDE(input/CMakeLists.txt)
 INCLUDE(io/CMakeLists.txt)
 INCLUDE(math/CMakeLists.txt)
 INCLUDE(mesh/CMakeLists.txt)
+INCLUDE(physics/CMakeLists.txt)
 INCLUDE(platform/CMakeLists.txt)
 INCLUDE(renderer/CMakeLists.txt)
 INCLUDE(renderpass/CMakeLists.txt)
@@ -52,6 +53,7 @@ ADD_LIBRARY(Engine ${CGE_LIBRARY_TYPE}
 	${Engine_io_SRCS}
 	${Engine_math_SRCS}
 	${Engine_mesh_SRCS}
+	${Engine_physics_SRCS}
 	${Engine_platform_SRCS}
 	${Engine_renderer_SRCS}
 	${Engine_renderpass_SRCS}
@@ -72,6 +74,7 @@ ADD_LIBRARY(Engine ${CGE_LIBRARY_TYPE}
 	${Engine_io_HDRS}
 	${Engine_math_HDRS}
 	${Engine_mesh_HDRS}
+	${Engine_physics_HDRS}
 	${Engine_platform_HDRS}
 	${Engine_platform_internal_HDRS}
 	${Engine_renderer_HDRS}
@@ -187,7 +190,7 @@ endif()
 target_link_libraries(Engine
 	PUBLIC lua
 	PRIVATE minizip ZLIB::ZLIB JPEG::JPEG PNG::PNG gif miniaudio vorbisfile
-	theoradec vorbis pl_mpeg cgltf xatlas
+	theoradec vorbis pl_mpeg cgltf xatlas jolt
 )
 if (WIN32)
 	# applications see the Lua API as dllimport (see extern/lua)
@@ -244,6 +247,7 @@ SOURCE_GROUP("math" FILES ${Engine_math_SRCS})
 SOURCE_GROUP("math" FILES ${Engine_math_HDRS})
 SOURCE_GROUP("mesh" FILES ${Engine_mesh_SRCS})
 SOURCE_GROUP("mesh" FILES ${Engine_mesh_HDRS})
+SOURCE_GROUP("physics" FILES ${Engine_physics_SRCS} ${Engine_physics_HDRS})
 SOURCE_GROUP("platform" FILES ${Engine_platform_SRCS})
 SOURCE_GROUP("platform" FILES ${Engine_platform_HDRS} ${Engine_platform_internal_HDRS})
 SOURCE_GROUP("renderer" FILES ${Engine_renderer_SRCS})
@@ -280,17 +284,6 @@ if (OS STREQUAL "android")
 	target_link_libraries(Engine INTERFACE cge_android_glue)
 endif()
 	  
-# optional physics library on top of the engine; ODE appears in its public headers
-if (CGE_WITH_PHYSICS)
-	INCLUDE(physics/CMakeLists.txt)
-	add_library(EnginePhysics STATIC ${Engine_physics_SRCS} ${Engine_physics_HDRS})
-	add_library(CGE::Physics ALIAS EnginePhysics)
-	target_link_libraries(EnginePhysics PUBLIC Engine ode)
-	SOURCE_GROUP("physics" FILES ${Engine_physics_SRCS} ${Engine_physics_HDRS})
-	cge_install_sdk(TARGETS EnginePhysics ARCHIVE DESTINATION Engine/lib)
-endif()
-
-
 # Shaders compiled into applications
 
 set(CGE_EMBED_SHADERS_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/shaders/embed.cmake CACHE INTERNAL "")

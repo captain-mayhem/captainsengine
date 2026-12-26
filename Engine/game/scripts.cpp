@@ -25,6 +25,7 @@ extern "C"{
 #include "../system/engine.h"
 #include "input.h"
 #include "luamath.h"
+#include "physics.h"
 
 // The functions that Lua calls (int f(lua_State*)) raise errors, and Lua
 // leaves them by longjmp then: an object with a destructor must not be alive
@@ -122,9 +123,10 @@ int raise(lua_State* L){
 }
 
 struct GameScripts::Impl{
-  explicit Impl(GameInput& in) : input(in) {}
+  Impl(GameInput& in, GamePhysics& bodies) : input(in), physics(bodies) {}
 
   GameInput& input;
+  GamePhysics& physics;
   Output output;
   lua_State* L = nullptr;
   Level* level = nullptr;
@@ -145,6 +147,8 @@ struct GameScripts::Impl{
   std::map<std::string, SoundId> sounds;
   double time = 0;
   bool inPhysics = false;
+  //! the seconds of the step that runs
+  double step = 0;
   //! the node whose function runs: what it makes goes with it
   SceneNode* current = nullptr;
   std::string nextLevel;
@@ -520,6 +524,7 @@ struct GameScripts::Impl{
         if (!level->isLevelNode(node))
           continue;
         forgetNode(node);
+        physics.remove(node);
         level->remove(node);
         orderDirty = true;
       }
@@ -542,6 +547,22 @@ struct GameScripts::Impl{
         luaL_unref(L, LUA_REGISTRYINDEX, connections[i].function);
         connections.erase(connections.begin()+i);
       }
+    }
+  }
+
+  //! calls the functions connected to a node's signal with the arguments from first to the stack's top
+  void emit(lua_State* S, SceneNode* source, std::string_view signal, int first){
+    int top = lua_gettop(S);
+    //those connected by the functions called now wait for the next time
+    size_t count = connections.size();
+    for (size_t i = 0; i < count; ++i){
+      if (connections[i].gone || connections[i].source != source || connections[i].signal != signal)
+        continue;
+      lua_rawgeti(S, LUA_REGISTRYINDEX, connections[i].function);
+      for (int a = first; a <= top; ++a)
+        lua_pushvalue(S, a);
+      if (!call(S, top-first+1, connections[i].owner, "a connected function"))
+        connections[i].gone = true;
     }
   }
 
@@ -743,6 +764,23 @@ void setProperty(lua_State* L, SceneNode* node, Property property){
   node->setTrafo(LuaMath::toMatrix(local));
 }
 
+//! the velocities of a node that has such a body; other nodes may have fields of these names
+enum Velocity{
+  VelocityNone,
+  VelocityCharacter,
+  VelocityLinear,
+  VelocityAngular,
+};
+
+Velocity findVelocity(lua_State* L, const SceneNode* node, const char* key){
+  Velocity velocity = strcmp(key, "velocity") == 0 ? VelocityCharacter : strcmp(key, "linearVelocity") == 0 ? VelocityLinear :
+    strcmp(key, "angularVelocity") == 0 ? VelocityAngular : VelocityNone;
+  if (velocity == VelocityNone || !node)
+    return VelocityNone;
+  PhysicsBody::Type type = velocity == VelocityCharacter ? PhysicsBody::Type::Character : PhysicsBody::Type::Rigid;
+  return Impl::get(L).physics.getType(node) == type ? velocity : VelocityNone;
+}
+
 int nodeIndex(lua_State* L){
   LuaNode* object = checkObject(L, 1);
   if (lua_type(L, 2) == LUA_TSTRING){
@@ -753,6 +791,13 @@ int nodeIndex(lua_State* L){
     }
     if (property != PropertyNone)
       return pushProperty(L, checkNode(L, 1), property);
+    const char* key = lua_tostring(L, 2);
+    if (Velocity velocity = findVelocity(L, object->node, key)){
+      GamePhysics& physics = Impl::get(L).physics;
+      Vec3f v = velocity == VelocityAngular ? physics.getAngularVelocity(object->node) : physics.getVelocity(object->node);
+      LuaMath::pushBoundVec3(L, {v.x, v.y, v.z}, 1, key);
+      return 1;
+    }
   }
   //what the scripts gave it
   lua_getiuservalue(L, 1, 1);
@@ -786,11 +831,20 @@ int nodeIndex(lua_State* L){
 }
 
 int nodeNewIndex(lua_State* L){
-  checkObject(L, 1);
+  LuaNode* object = checkObject(L, 1);
   if (lua_type(L, 2) == LUA_TSTRING){
     Property property = findProperty(lua_tostring(L, 2));
     if (property != PropertyNone){
       setProperty(L, checkNode(L, 1), property);
+      return 0;
+    }
+    if (Velocity velocity = findVelocity(L, object->node, lua_tostring(L, 2))){
+      LuaMath::Vec v = LuaMath::checkVec3(L, 3);
+      GamePhysics& physics = Impl::get(L).physics;
+      if (velocity == VelocityAngular)
+        physics.setAngularVelocity(object->node, Vec3f((float)v.x, (float)v.y, (float)v.z));
+      else
+        physics.setVelocity(object->node, Vec3f((float)v.x, (float)v.y, (float)v.z));
       return 0;
     }
   }
@@ -1045,8 +1099,10 @@ int nodeInstantiate(lua_State* L){
       impl.tell(GameScripts::Message::Warning, std::string(file)+": "+impl.level->getWarnings()[i]);
     if (!node)
       lua_pushfstring(L, "%s", error.c_str());
-    else
+    else{
+      impl.physics.add(node);
       impl.startBelow(node);
+    }
   }
   if (!node)
     return raise(L);
@@ -1068,6 +1124,7 @@ int nodeDuplicate(lua_State* L){
     return luaL_error(L, "the level can't be duplicated");
   Impl& impl = Impl::get(L);
   SceneNode* copy = impl.level->duplicate(node);
+  impl.physics.add(copy);
   impl.startBelow(copy);
   impl.pushNode(L, copy);
   return 1;
@@ -1132,22 +1189,135 @@ int nodeDisconnect(lua_State* L){
 int nodeEmit(lua_State* L){
   LuaNode* object = checkObject(L, 1);
   const char* signal = luaL_checkstring(L, 2);
-  Impl& impl = Impl::get(L);
-  int top = lua_gettop(L);
-  luaL_checkstack(L, top+10, "too many arguments");
-  SceneNode* source = object->node;
-  //those connected by the functions called now wait for the next time
-  size_t count = impl.connections.size();
-  for (size_t i = 0; i < count; ++i){
-    if (impl.connections[i].gone || impl.connections[i].source != source || impl.connections[i].signal != signal)
-      continue;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, impl.connections[i].function);
-    for (int a = 3; a <= top; ++a)
-      lua_pushvalue(L, a);
-    if (!impl.call(L, top-2, impl.connections[i].owner, "a connected function"))
-      impl.connections[i].gone = true;
-  }
+  luaL_checkstack(L, lua_gettop(L)+10, "too many arguments");
+  Impl::get(L).emit(L, object->node, signal, 3);
   return 0;
+}
+
+// --- a node's body ---
+
+Vec3f toFloats(const LuaMath::Vec& v){
+  return Vec3f((float)v.x, (float)v.y, (float)v.z);
+}
+
+LuaMath::Vec toVec(const Vec3f& v){
+  return {v.x, v.y, v.z};
+}
+
+//! a node that is a body of a type; what: that type in the error's words
+SceneNode* checkBody(lua_State* L, int index, PhysicsBody::Type type, const char* what){
+  SceneNode* node = checkNode(L, index);
+  if (Impl::get(L).physics.getType(node) != type)
+    luaL_error(L, "\"%s\" isn't %s", node->getName().c_str(), what);
+  return node;
+}
+
+SceneNode* checkCharacter(lua_State* L){
+  return checkBody(L, 1, PhysicsBody::Type::Character, "a character body");
+}
+
+SceneNode* checkRigid(lua_State* L){
+  return checkBody(L, 1, PhysicsBody::Type::Rigid, "a rigid body");
+}
+
+int nodeMoveAndSlide(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  Impl& impl = Impl::get(L);
+  lua_pushboolean(L, !impl.physics.moveAndSlide(node, impl.step).contacts.empty());
+  return 1;
+}
+
+int nodeIsOnFloor(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  lua_pushboolean(L, Impl::get(L).physics.getMotion(node).onFloor);
+  return 1;
+}
+
+int nodeIsOnWall(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  lua_pushboolean(L, Impl::get(L).physics.getMotion(node).onWall);
+  return 1;
+}
+
+int nodeIsOnCeiling(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  lua_pushboolean(L, Impl::get(L).physics.getMotion(node).onCeiling);
+  return 1;
+}
+
+int nodeGetFloorNormal(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  LuaMath::pushVec3(L, toVec(Impl::get(L).physics.getMotion(node).floorNormal));
+  return 1;
+}
+
+int nodeGetWallNormal(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  LuaMath::pushVec3(L, toVec(Impl::get(L).physics.getMotion(node).wallNormal));
+  return 1;
+}
+
+//! pushes what was hit: position, normal and collider (the body's node, or nil)
+void pushHit(lua_State* L, const Vec3f& position, const Vec3f& normal, SceneNode* node){
+  luaL_checkstack(L, 10, nullptr);
+  lua_newtable(L);
+  LuaMath::pushVec3(L, toVec(position));
+  lua_setfield(L, -2, "position");
+  LuaMath::pushVec3(L, toVec(normal));
+  lua_setfield(L, -2, "normal");
+  if (node){
+    Impl::get(L).pushNode(L, node);
+    lua_setfield(L, -2, "collider");
+  }
+}
+
+int nodeGetSlideCollisions(lua_State* L){
+  SceneNode* node = checkCharacter(L);
+  Impl& impl = Impl::get(L);
+  lua_newtable(L);
+  int i = 0;
+  for (const PhysicsWorld::Contact& contact : impl.physics.getMotion(node).contacts){
+    pushHit(L, contact.position, contact.normal, impl.physics.getNode(contact.body));
+    lua_rawseti(L, -2, ++i);
+  }
+  return 1;
+}
+
+int nodeGetGravity(lua_State* L){
+  checkObject(L, 1);
+  LuaMath::pushVec3(L, toVec(Impl::get(L).physics.getGravity()));
+  return 1;
+}
+
+int nodeApplyImpulse(lua_State* L){
+  SceneNode* node = checkRigid(L);
+  LuaMath::Vec impulse = LuaMath::checkVec3(L, 2);
+  bool central = lua_isnoneornil(L, 3);
+  Vec3f offset = central ? Vec3f() : toFloats(LuaMath::checkVec3(L, 3));
+  Impl::get(L).physics.applyImpulse(node, toFloats(impulse), central ? nullptr : &offset);
+  return 0;
+}
+
+int nodeApplyForce(lua_State* L){
+  SceneNode* node = checkRigid(L);
+  LuaMath::Vec force = LuaMath::checkVec3(L, 2);
+  bool central = lua_isnoneornil(L, 3);
+  Vec3f offset = central ? Vec3f() : toFloats(LuaMath::checkVec3(L, 3));
+  Impl::get(L).physics.applyForce(node, toFloats(force), central ? nullptr : &offset);
+  return 0;
+}
+
+int nodeGetOverlappingBodies(lua_State* L){
+  SceneNode* node = checkBody(L, 1, PhysicsBody::Type::Area, "an area");
+  Impl& impl = Impl::get(L);
+  lua_newtable(L);
+  luaL_checkstack(L, 10, nullptr);
+  int i = 0;
+  for (SceneNode* body : impl.physics.getOverlaps(node)){
+    impl.pushNode(L, body);
+    lua_rawseti(L, -2, ++i);
+  }
+  return 1;
 }
 
 const luaL_Reg NODE_METHODS[] = {
@@ -1158,6 +1328,10 @@ const luaL_Reg NODE_METHODS[] = {
   {"lookAt", nodeLookAt}, {"toLocal", nodeToLocal}, {"toGlobal", nodeToGlobal},
   {"instantiate", nodeInstantiate}, {"addNode", nodeAddNode}, {"duplicate", nodeDuplicate}, {"setScript", nodeSetScript},
   {"queueFree", nodeQueueFree},
+  {"moveAndSlide", nodeMoveAndSlide}, {"isOnFloor", nodeIsOnFloor}, {"isOnWall", nodeIsOnWall}, {"isOnCeiling", nodeIsOnCeiling},
+  {"getFloorNormal", nodeGetFloorNormal}, {"getWallNormal", nodeGetWallNormal}, {"getSlideCollisions", nodeGetSlideCollisions},
+  {"getGravity", nodeGetGravity}, {"applyImpulse", nodeApplyImpulse}, {"applyForce", nodeApplyForce},
+  {"getOverlappingBodies", nodeGetOverlappingBodies},
   {"connect", nodeConnect}, {"disconnect", nodeDisconnect}, {"emit", nodeEmit}, {nullptr, nullptr}};
 
 int isInstanceValid(lua_State* L){
@@ -1395,6 +1569,54 @@ int timerStop(lua_State* L){
 const luaL_Reg TIMERS[] = {{"after", timerAfter}, {"every", timerEvery}, {nullptr, nullptr}};
 const luaL_Reg TIMER_METHODS[] = {{"stop", timerStop}, {nullptr, nullptr}};
 
+// --- Physics ---
+
+//! the first body between two points: position, normal and collider; nil if there's none
+int physicsIntersectRay(lua_State* L){
+  LuaMath::Vec from = LuaMath::checkVec3(L, 1);
+  LuaMath::Vec to = LuaMath::checkVec3(L, 2);
+  unsigned mask = ~0u;
+  int count = 0;
+  lua_settop(L, 3);
+  if (!lua_isnil(L, 3)){
+    luaL_checktype(L, 3, LUA_TTABLE);
+    if (lua_getfield(L, 3, "mask") != LUA_TNIL){
+      luaL_argcheck(L, lua_isinteger(L, -1), 3, "its mask isn't an integer");
+      mask = (unsigned)lua_tointeger(L, -1);
+    }
+    lua_pop(L, 1);
+    if (lua_getfield(L, 3, "exclude") != LUA_TNIL){
+      luaL_argcheck(L, lua_istable(L, -1), 3, "its exclude isn't a list of nodes");
+      count = (int)lua_rawlen(L, -1);
+      for (int i = 1; i <= count; ++i){
+        lua_rawgeti(L, -1, i);
+        luaL_argcheck(L, luaL_testudata(L, -1, NODE), 3, "its exclude isn't a list of nodes");
+        lua_pop(L, 1);
+      }
+    }
+  }
+  //the list, if there is one, is at index 4
+  GamePhysics::RayHit hit;
+  bool found;
+  {
+    std::vector<const SceneNode*> exclude;
+    for (int i = 1; i <= count; ++i){
+      lua_rawgeti(L, 4, i);
+      //nullptr for one that was freed
+      exclude.push_back(((LuaNode*)lua_touserdata(L, -1))->node);
+      lua_pop(L, 1);
+    }
+    found = Impl::get(L).physics.castRay(toFloats(from), toFloats(to), hit, mask, exclude);
+  }
+  if (found)
+    pushHit(L, hit.position, hit.normal, hit.node);
+  else
+    lua_pushnil(L);
+  return 1;
+}
+
+const luaL_Reg PHYSICS[] = {{"intersectRay", physicsIntersectRay}, {nullptr, nullptr}};
+
 // --- Sound ---
 
 int soundPlay(lua_State* L){
@@ -1596,6 +1818,7 @@ void GameScripts::Impl::open(unsigned seed){
   newType(L, EVENT, EVENT_METHODS);
   newLibrary(L, "Input", INPUT);
   newLibrary(L, "Timer", TIMERS);
+  newLibrary(L, "Physics", PHYSICS);
   newLibrary(L, "Sound", SOUND);
   newLibrary(L, "Game", GAME);
   lua_pushcfunction(L, isInstanceValid);
@@ -1636,6 +1859,7 @@ void GameScripts::Impl::stop(){
   nextLevel.clear();
   quitting = false;
   time = 0;
+  step = 0;
 }
 
 void GameScripts::Impl::close(){
@@ -1652,7 +1876,7 @@ void GameScripts::Impl::close(){
   L = nullptr;
 }
 
-GameScripts::GameScripts(GameInput& input) : mImpl(new Impl(input)){
+GameScripts::GameScripts(GameInput& input, GamePhysics& physics) : mImpl(new Impl(input, physics)){
 }
 
 GameScripts::~GameScripts(){
@@ -1705,7 +1929,23 @@ void GameScripts::physicsProcess(double dt){
   if (!mImpl->level)
     return;
   mImpl->inPhysics = true;
+  mImpl->step = dt;
   mImpl->callStep(CallbackPhysicsProcess, dt);
+  mImpl->inPhysics = false;
+  mImpl->cleanUp();
+}
+
+void GameScripts::areaEvents(){
+  if (!mImpl->level || mImpl->physics.getAreaEvents().empty())
+    return;
+  lua_State* L = mImpl->L;
+  lua_checkstack(L, 40);
+  mImpl->inPhysics = true;
+  for (const GamePhysics::AreaEvent& event : std::vector<GamePhysics::AreaEvent>(mImpl->physics.getAreaEvents())){
+    mImpl->pushNode(L, event.body);
+    mImpl->emit(L, event.area, event.entered ? "bodyEntered" : "bodyExited", lua_gettop(L));
+    lua_pop(L, 1);
+  }
   mImpl->inPhysics = false;
   mImpl->cleanUp();
 }
@@ -1714,6 +1954,7 @@ void GameScripts::process(double dt){
   if (!mImpl->level)
     return;
   mImpl->time += dt;
+  mImpl->step = dt;
   mImpl->runTimers();
   mImpl->callStep(CallbackProcess, dt);
   mImpl->cleanUp();

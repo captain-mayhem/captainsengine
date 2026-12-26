@@ -1,7 +1,11 @@
+#ifndef VEHICLE_H
+#define VEHICLE_H
 
-#include "math/vector.h"
-#include <physics/CollisionBody.h>
-#include <physics/CollisionSpace.h>
+#include <memory>
+
+#include <math/matrix.h>
+#include <physics/physicsworld.h>
+#include <renderer/forms.h>
 #include "GameObject.h"
 
 namespace CGE{
@@ -11,21 +15,21 @@ namespace CGE{
   }
 }
 
-namespace CGE{
-  class Hinge2Joint;
-}
-
-class Vehicle : public CGE::CollisionSpace, public GameObject{
+//! the car: a box on four wheels, driven at the front
+class Vehicle : public GameObject{
 public:
-  Vehicle(const CGE::Simulator& sim);
-  ~Vehicle();
-  virtual CGE::Vec3f getPosition();
-  virtual CGE::Vec3f getDirection();
+  Vehicle(CGE::PhysicsWorld& world);
+  CGE::Vec3f getPosition() override;
+  CGE::Vec3f getDirection() override;
   void setPosition(const CGE::Vec3f& pos);
   void render(CGE::Gfx::DrawContext& ctx, const CGE::Camera& cam);
+  //! before a step: how fast the front wheels should turn (radians per second), and the steering, -1 (left) to 1
   void simulate(float acceleration, float steering);
 protected:
-  CGE::CollisionBody* mAutobody;
-  CGE::CollisionBody* mWheels[4];
-  CGE::Hinge2Joint* mWheelHinges[4];
+  CGE::PhysicsWorld& mWorld;
+  CGE::PhysicsWorld::BodyId mAutobody;
+  std::unique_ptr<CGE::Forms::Shape> mBodyShape;
+  std::unique_ptr<CGE::Forms::Shape> mWheelShape;
 };
+
+#endif

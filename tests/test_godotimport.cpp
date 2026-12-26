@@ -17,12 +17,14 @@
 
 #include <image/image.h>
 #include <image/loader.h>
+#include <game/project.h>
 #include <import/godot/importer.h>
 #include <io/json.h>
 #include <io/ZipWriter.h>
 #include <mesh/mesh.h>
 #include <mesh/model.h>
 #include <mesh/modelfile.h>
+#include <renderer/level.h>
 #include <renderer/material.h>
 #include <renderer/scenenode.h>
 
@@ -159,7 +161,7 @@ fs::path makeProject(const std::string& name){
     "[node name=\"Rock\" type=\"MeshInstance3D\"]\n"
     "mesh = SubResource(\"ArrayMesh_1\")\n"
     "\n"
-    "[node name=\"Body\" type=\"StaticBody3D\" parent=\".\"]\n");
+    "[node name=\"Body\" type=\"Marker3D\" parent=\".\"]\n");
   // the material by its uid only
   writeText(dir / "props/crate.tscn",
     "[gd_scene load_steps=3 format=3 uid=\"uid://crate\"]\n"
@@ -357,9 +359,9 @@ TEST(GodotImport, ImportsModelsAndLevels){
   EXPECT_EQ(2u, report.errors.size()) << joined(report.errors);
   EXPECT_TRUE(hasLine(report.notes, "res://ui/menu.tscn: has no 3D nodes: left out")) << joined(report.notes);
   EXPECT_TRUE(hasLine(report.notes, "res://materials/moss.tres: its UV scale and offset are left out")) << joined(report.notes);
-  EXPECT_TRUE(hasLine(report.notes, "res://props/rock.tscn: plain nodes in place of: StaticBody3D (1)")) << joined(report.notes);
+  EXPECT_TRUE(hasLine(report.notes, "res://props/rock.tscn: plain nodes in place of: Marker3D (1)")) << joined(report.notes);
   EXPECT_TRUE(hasLine(report.notes, "res://levels/main.tscn: the light Sun is brighter than the engine's lights go")) << joined(report.notes);
-  EXPECT_TRUE(hasLine(report.notes, "res://levels/main.tscn: plain nodes with their class in place of: CharacterBody3D (1), WorldEnvironment (1)"))
+  EXPECT_TRUE(hasLine(report.notes, "res://levels/main.tscn: plain nodes with their class in place of: WorldEnvironment (1)"))
     << joined(report.notes);
 
   // the rock: the glTF mesh's geometry with the scene's materials
@@ -543,7 +545,8 @@ TEST(GodotImport, ImportsModelsAndLevels){
   ASSERT_NE(nullptr, hero);
   EXPECT_EQ("empty", (*hero)["type"].getString());
   EXPECT_EQ((std::vector<float>{5, 0, 0}), numbers((*hero)["translation"]));
-  EXPECT_EQ("CharacterBody3D", (*hero)["properties"]["godotClass"].getString());
+  EXPECT_EQ("character", (*hero)["body"]["type"].getString());
+  EXPECT_FALSE((*hero)["properties"].has("godotClass"));
   EXPECT_EQ("res://scripts/walker.gd", (*hero)["properties"]["script"].getString());
   // the Lua file it is ported to
   EXPECT_EQ("assets/fixture/scripts/walker.lua", (*hero)["script"].getString());
@@ -634,6 +637,120 @@ TEST(GodotImport, ImportsAZipAndASelection){
 
   EXPECT_FALSE(importer.scan(utf8(project / "art"), contents, error));
   EXPECT_NE(std::string::npos, error.find("no Godot project")) << error;
+}
+
+TEST(GodotImport, BodiesAndCollisionShapes){
+  fs::path project = fs::temp_directory_path() / "cge_test_godotimport" / "bodies";
+  fs::remove_all(project);
+  writeText(project / "project.godot",
+    "config_version=5\n\n[application]\nconfig/name=\"Bodies\"\n\n[physics]\n3d/default_gravity=3.7\n3d/default_linear_damp=0.25\n");
+  // a prop with a body: a level, so that it brings its body along
+  writeText(project / "crate.tscn",
+    "[gd_scene format=3]\n\n"
+    "[sub_resource type=\"BoxMesh\" id=\"Mesh_1\"]\n\n"
+    "[sub_resource type=\"StandardMaterial3D\" id=\"Mat_1\"]\nresource_name = \"Planks\"\n\n"
+    "[sub_resource type=\"BoxShape3D\" id=\"Box_1\"]\nsize = Vector3(1, 2, 3)\n\n"
+    "[sub_resource type=\"PhysicsMaterial\" id=\"Ice\"]\nfriction = 0.1\nbounce = 0.5\n\n"
+    "[node name=\"Crate\" type=\"RigidBody3D\"]\ncollision_layer = 4\ncollision_mask = 5\nmass = 20.0\nphysics_material_override = SubResource(\"Ice\")\n"
+    "angular_damp_mode = 1\nangular_damp = 0.5\ncontinuous_cd = true\n\n"
+    "[node name=\"Mesh\" type=\"MeshInstance3D\" parent=\".\"]\nmesh = SubResource(\"Mesh_1\")\nmaterial_override = SubResource(\"Mat_1\")\n\n"
+    "[node name=\"Shape\" type=\"CollisionShape3D\" parent=\".\"]\nshape = SubResource(\"Box_1\")\n");
+  // a floor of two triangles, clockwise from above as Godot has them, shared by two bodies
+  writeText(project / "main.tscn",
+    "[gd_scene format=3]\n\n"
+    "[ext_resource type=\"PackedScene\" path=\"res://crate.tscn\" id=\"1\"]\n\n"
+    "[sub_resource type=\"ConcavePolygonShape3D\" id=\"Concave_1\"]\n"
+    "data = PackedVector3Array(-5, 0, -5, 5, 0, -5, 5, 0, 5, -5, 0, -5, 5, 0, 5, -5, 0, 5)\n\n"
+    "[sub_resource type=\"CapsuleShape3D\" id=\"Capsule_1\"]\nradius = 0.25\nheight = 1.8\n\n"
+    "[sub_resource type=\"ConvexPolygonShape3D\" id=\"Convex_1\"]\npoints = PackedVector3Array(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)\n\n"
+    "[sub_resource type=\"WorldBoundaryShape3D\" id=\"World_1\"]\n\n"
+    "[node name=\"Main\" type=\"Node3D\"]\n\n"
+    "[node name=\"Floor\" type=\"StaticBody3D\" parent=\".\"]\n\n"
+    "[node name=\"FloorShape\" type=\"CollisionShape3D\" parent=\"Floor\"]\nshape = SubResource(\"Concave_1\")\n\n"
+    "[node name=\"Lift\" type=\"AnimatableBody3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 0, 0)\n\n"
+    "[node name=\"LiftShape\" type=\"CollisionShape3D\" parent=\"Lift\"]\nshape = SubResource(\"Concave_1\")\n\n"
+    "[node name=\"Player\" type=\"CharacterBody3D\" parent=\".\"]\nfloor_max_angle = 0.872665\nfloor_snap_length = 0.2\n\n"
+    "[node name=\"PlayerShape\" type=\"CollisionShape3D\" parent=\"Player\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)\nshape = SubResource(\"Capsule_1\")\n\n"
+    "[node name=\"Off\" type=\"CollisionShape3D\" parent=\"Player\"]\nshape = SubResource(\"Capsule_1\")\ndisabled = true\n\n"
+    "[node name=\"Door\" type=\"Area3D\" parent=\".\"]\n\n"
+    "[node name=\"DoorShape\" type=\"CollisionShape3D\" parent=\"Door\"]\nshape = SubResource(\"Convex_1\")\n\n"
+    "[node name=\"Edge\" type=\"CollisionShape3D\" parent=\"Door\"]\nshape = SubResource(\"World_1\")\n\n"
+    "[node name=\"Stray\" type=\"CollisionShape3D\" parent=\".\"]\nshape = SubResource(\"Capsule_1\")\n\n"
+    "[node name=\"Frozen\" type=\"RigidBody3D\" parent=\".\"]\nfreeze = true\n\n"
+    "[node name=\"Crate2\" parent=\".\" instance=ExtResource(\"1\")]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 4, 0)\nmass = 7.0\n");
+  fs::path target = targetFolder("bodies");
+  ImportOptions options;
+  options.assetFolder = utf8(target);
+  ImportReport report;
+  std::string error;
+  Godot::ProjectImporter importer;
+  ASSERT_TRUE(importer.run(utf8(project), utf8(target), options, report, error)) << error;
+  EXPECT_TRUE(report.errors.empty()) << joined(report.errors);
+  EXPECT_EQ((std::vector<std::string>{"crate.json", "crate_Mesh.bin", "crate_Mesh.gltf", "main.json", "main_Concave_1.bin", "main_Concave_1.gltf"}), report.files);
+  EXPECT_EQ((std::vector<std::string>{
+    "res://main.tscn: the collision shape Edge is a WorldBoundaryShape3D that can't be imported: left out",
+    "res://main.tscn: the collision shape Off is disabled: left out",
+    "res://main.tscn: the collision shape Stray isn't right below a body: it does nothing",
+    "res://main.tscn: the rigid body Frozen is frozen in Godot: a static one here"}), report.notes) << joined(report.notes);
+
+  // the node's own material in place of the mesh's
+  std::unique_ptr<ModelFile> mesh = ModelFile::load(utf8(target / "crate_Mesh.gltf"), &error);
+  ASSERT_TRUE(mesh) << error;
+  ASSERT_EQ(1u, mesh->getMaterials().size());
+  EXPECT_EQ("Planks", mesh->getMaterials()[0]->getName());
+
+  Level level;
+  ASSERT_TRUE(level.load(utf8(target / "main.json"), &error)) << error;
+  EXPECT_TRUE(level.getWarnings().empty()) << joined(level.getWarnings());
+  auto info = [&](const char* name) -> const Level::NodeInfo&{
+    static const Level::NodeInfo none;
+    const Level::NodeInfo* found = level.getInfo(level.findNode(name));
+    EXPECT_TRUE(found) << name;
+    return found ? *found : none;
+  };
+  EXPECT_EQ(PhysicsBody::Type::Static, info("Floor").body.type);
+  EXPECT_EQ(PhysicsBody::Type::Kinematic, info("Lift").body.type);
+  EXPECT_EQ(PhysicsBody::Type::Area, info("Door").body.type);
+  EXPECT_EQ(PhysicsBody::Type::Static, info("Frozen").body.type);
+  const PhysicsBody& player = info("Player").body;
+  EXPECT_EQ(PhysicsBody::Type::Character, player.type);
+  EXPECT_FALSE(level.findNode("Player")->isStatic());
+  EXPECT_TRUE(level.findNode("Floor")->isStatic());
+  EXPECT_NEAR(50, player.maxSlope, 1e-3);
+  EXPECT_FLOAT_EQ(0.2f, player.snap);
+  const Collider& capsule = info("PlayerShape").collider;
+  EXPECT_EQ(Collider::Shape::Capsule, capsule.shape);
+  EXPECT_FLOAT_EQ(0.25f, capsule.radius);
+  EXPECT_FLOAT_EQ(1.8f, capsule.height);
+  EXPECT_EQ(Collider::Shape::None, info("Off").collider.shape);
+  EXPECT_EQ(Collider::Shape::None, info("Stray").collider.shape);
+  EXPECT_EQ(Collider::Shape::Hull, info("DoorShape").collider.shape);
+  EXPECT_EQ(4u, info("DoorShape").collider.points.size());
+  // the crate with its instancing node's mass
+  const PhysicsBody& crate = info("Crate2").body;
+  EXPECT_EQ(PhysicsBody::Type::Rigid, crate.type);
+  EXPECT_FLOAT_EQ(7, crate.mass);
+  EXPECT_EQ(4u, crate.layer);
+  EXPECT_EQ(5u, crate.mask);
+  EXPECT_FLOAT_EQ(0.1f, crate.friction);
+  EXPECT_FLOAT_EQ(0.5f, crate.bounce);
+  EXPECT_FLOAT_EQ(0.25f, crate.linearDamp);
+  EXPECT_FLOAT_EQ(0.5f, crate.angularDamp);
+  EXPECT_TRUE(crate.continuous);
+  EXPECT_FLOAT_EQ(2, info("Shape").collider.size.y);
+  // the floor's triangles, counter-clockwise from above, from one file for both
+  EXPECT_EQ(Collider::Shape::Mesh, info("FloorShape").collider.shape);
+  EXPECT_EQ(info("FloorShape").collider.model, info("LiftShape").collider.model);
+  std::vector<Vec3f> points;
+  ASSERT_TRUE(level.getColliderPoints(level.findNode("FloorShape"), points, &error)) << error;
+  ASSERT_EQ(6u, points.size());
+  for (size_t i = 0; i < 6; i += 3)
+    EXPECT_GT((points[i+1]-points[i]).cross(points[i+2]-points[i]).y, 0);
+
+  ProjectSettings settings;
+  std::vector<std::string> notes;
+  ASSERT_TRUE(importer.readSettings(utf8(project), settings, notes));
+  EXPECT_FLOAT_EQ(3.7f, settings.gravity);
 }
 
 TEST(GodotImport, HalvesTexturesToTheLimit){

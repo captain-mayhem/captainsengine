@@ -10,6 +10,7 @@
 namespace CGE{
 
 class GameInput;
+class GamePhysics;
 class Level;
 struct GameEvent;
 
@@ -36,7 +37,7 @@ public:
   };
   typedef std::function<void(Message, const std::string&)> Output;
 
-  explicit GameScripts(GameInput& input);
+  GameScripts(GameInput& input, GamePhysics& physics);
   ~GameScripts();
   GameScripts(const GameScripts&) = delete;
   GameScripts& operator=(const GameScripts&) = delete;
@@ -55,6 +56,8 @@ public:
   //! an event of the player: input for all, then, unless one has handled it, the unhandled ones
   void event(const GameEvent& event);
   void physicsProcess(double dt);
+  //! after the physics' step: the areas' signals bodyEntered and bodyExited
+  void areaEvents();
   //! the timers that are due, then process
   void process(double dt);
 

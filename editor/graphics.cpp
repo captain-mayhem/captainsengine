@@ -377,6 +377,22 @@ CGE::SceneNode* Graphic::addEmpty(bool child){
   return node;
 }
 
+CGE::SceneNode* Graphic::addCollider(){
+  if (!mLevel.isLevelNode(currNode_))
+    return nullptr;
+  SceneNode* node = mLevel.addEmpty("Collider", currNode_);
+  Collider& collider = mLevel.getInfo(node)->collider;
+  collider.shape = Collider::Shape::Box;
+  if (ModelFile* file = mLevel.getModelFile(currNode_)){
+    BBox bounds = file->getBounds();
+    collider.size = bounds.getMax()-bounds.getMin();
+    node->setTrafo(Matrix(Matrix::Translation, (bounds.getMin()+bounds.getMax())*0.5f));
+  }
+  currNode_ = node;
+  commit();
+  return node;
+}
+
 CGE::SceneNode* Graphic::addLight(CGE::Light::Type type){
   SceneNode* node = mLevel.addLight(type);
   Vec3f at = placeInFront();

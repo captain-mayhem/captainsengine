@@ -3,7 +3,7 @@
 
 #include <system/types.h>
 #include <common/OctreeStatic.h>
-#include <physics/CollisionHeightfield.h>
+#include <physics/physicsworld.h>
 
 namespace CGE{
   class Camera;
@@ -11,12 +11,14 @@ namespace CGE{
 
 class TerrainChunk;
 
-class Terrain : public CGE::CollisionHeightfield{
+class Terrain{
 public:
   Terrain(int16 width, int16 depth, float widthscale, float depthscale, uint8* heightdata, float heightscale);
   ~Terrain();
   void generateRandomHeights();
   void generateTerrainChunks(int chunksize);
+  //! the ground as a static body
+  void addTo(CGE::PhysicsWorld& world);
   void render(CGE::Gfx::DrawContext& ctx, const CGE::Camera& cam);
   float getHeight(float x, float z);
 protected:

@@ -10,6 +10,7 @@
 #include "../renderer/gfxtypes.h"
 #include "../renderer/level.h"
 #include "input.h"
+#include "physics.h"
 #include "project.h"
 #include "scripts.h"
 
@@ -29,7 +30,8 @@ class RenderTarget;
     their models relative to it. The time goes on only by advance, so the
     same calls and the same input (getInput) give the same game, if the
     random numbers are the same, too (setRandomSeed). The level's Lua
-    scripts run (GameScripts). */
+    scripts run (GameScripts), and its bodies collide and fall
+    (GamePhysics). */
 class CGE_API Game{
 public:
   Game();
@@ -46,8 +48,8 @@ public:
   void close();
   const ProjectSettings& getSettings() const {return mSettings;}
   bool hasProjectFile() const {return mHasProjectFile;}
-  //! where the scripts' messages go: what they print, and their errors
-  void setOutput(const GameScripts::Output& output) {mScripts.setOutput(output);}
+  //! where the messages go: what the scripts print, their errors, and what is wrong with a level's bodies
+  void setOutput(const GameScripts::Output& output);
   //! the scripts get the same random numbers each time, for the next open; 0 (the default): others each time
   void setRandomSeed(unsigned seed) {mSeed = seed;}
 
@@ -61,6 +63,7 @@ public:
   //! the level's file, as start was given it; empty without a level
   const std::string& getLevelFile() const {return mLevelFile;}
   Level& getLevel() {return *mLevel;}
+  GamePhysics& getPhysics() {return mPhysics;}
   //! what the player does, for the next step
   GameInput& getInput() {return mInput;}
   //! a script ended the game (Game.quit)
@@ -101,6 +104,7 @@ private:
   long long mPhysicsSteps;
   unsigned mSeed;
   GameInput mInput;
+  GamePhysics mPhysics;
   GameScripts mScripts;
   std::unique_ptr<ForwardRenderer> mRenderer;
   bool mResources;

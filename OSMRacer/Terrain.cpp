@@ -48,7 +48,25 @@ void Terrain::generateTerrainChunks(int chunksize){
     }
     y += chunksize*mScale.z;
   }
-  init(mWidth,mDepth,mScale.x,mScale.z,mHeightfield,mScale.y);
+}
+
+void Terrain::addTo(CGE::PhysicsWorld& world){
+  PhysicsWorld::Shape ground;
+  ground.collider.shape = Collider::Shape::Mesh;
+  std::vector<Vec3f>& points = ground.collider.points;
+  points.reserve((size_t)(mWidth-1)*(mDepth-1)*6);
+  auto point = [&](int x, int z){
+    return Vec3f((x-mWidth/2.0f)*mScale.x, mHeightfield[z*mWidth+x]*mScale.y, (z-mDepth/2.0f)*mScale.z);
+  };
+  for (int z = 0; z+1 < mDepth; ++z){
+    for (int x = 0; x+1 < mWidth; ++x){
+      for (const Vec3f& p : {point(x, z), point(x, z+1), point(x+1, z), point(x+1, z), point(x, z+1), point(x+1, z+1)})
+        points.push_back(p);
+    }
+  }
+  PhysicsBody body;
+  body.type = PhysicsBody::Type::Static;
+  world.add(body, {ground}, Matrix(Matrix::Identity));
 }
 
 static int count;
