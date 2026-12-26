@@ -102,6 +102,9 @@ struct Caps{
   //! GPU timers (RenderDevice::createTimer): OpenGL 3.3, and OpenGL ES or
   //! WebGL 2 with EXT_disjoint_timer_query (browsers often leave it out)
   bool timers = false;
+  //! render targets may have the format RGBA16F: OpenGL, OpenGL ES 3.2, and
+  //! OpenGL ES 3.0 and WebGL 2 with EXT_color_buffer_float or _half_float
+  bool floatTargets = false;
 };
 
 //! how the backend's clip space differs from OpenGL's

@@ -123,8 +123,9 @@ public:
   //! the light from everywhere (e.g. the sky's) of the next lit draws, in world space
   /*! In place of the materials' ambient colour times the lights' colours;
       without lights, surfaces are lit by it alone. Lightmapped draws
-      (setLightmap) take the lightmap's light instead. */
-  void setAmbientLight(const SphericalLight& light);
+      (setLightmap) take the lightmap's light instead. reflected: what
+      metallic-roughness surfaces reflect, e.g. the sky; nullptr: light. */
+  void setAmbientLight(const SphericalLight& light, const SphericalLight* reflected = nullptr);
   void clearAmbientLight();
   bool hasAmbientLight() const;
   //! light probes for the next lit draws; nullptr (or an empty grid) for none
@@ -136,6 +137,16 @@ public:
       are done. */
   void setLightProbes(const LightProbeGrid* probes);
   const LightProbeGrid* getLightProbes() const;
+
+  // --- CGE_Environment, for lit draws ---
+
+  //! fog, tone mapping and what the next lit draws write (EnvironmentPass sets it); copied
+  void setEnvironment(const EnvironmentUniforms& environment);
+  //! the next lit draws write their colours as they are
+  void clearEnvironment();
+  const EnvironmentUniforms& getEnvironment() const;
+  //! binds the block, for own passes outside prepare
+  bool bindEnvironment();
 
   // --- CGE_Shadows, for lit draws ---
 

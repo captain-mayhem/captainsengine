@@ -102,6 +102,7 @@ bool LightPrepassRenderer::createResources(Gfx::DrawContext& ctx){
   desc = ShaderDesc();
   desc.name = "engine/prepass_compose";
   if (ShaderLibrary::loadDesc("engine/fullscreen.vert", "engine/prepass_compose.frag", desc)){
+    desc.uniformBlocks = {{"CGE_Environment", SLOT_ENVIRONMENT}};
     desc.textures = {{"cge_lightBuffer", 0}, {"cge_gbufferDiffuse", 1}, {"cge_gbufferSpecular", 2}, {"cge_gbufferDepth", 3}};
     mDevice->composeShader = device.createShader(desc);
   }
@@ -133,7 +134,8 @@ bool LightPrepassRenderer::createResources(Gfx::DrawContext& ctx){
   sampler.minFilter = sampler.magFilter = Filter::Nearest;
   sampler.addressU = sampler.addressV = AddressMode::ClampToEdge;
   mDevice->sampler = device.createSampler(sampler);
-  if (!mDevice->lightPipeline || !mDevice->composePipeline || !mDevice->sampler || !mShadows.createResources(ctx)){
+  if (!mDevice->lightPipeline || !mDevice->composePipeline || !mDevice->sampler || !mShadows.createResources(ctx) ||
+    !mEnvironment.createResources(ctx)){
     mDevice.reset();
     return false;
   }
@@ -142,6 +144,7 @@ bool LightPrepassRenderer::createResources(Gfx::DrawContext& ctx){
 
 void LightPrepassRenderer::releaseResources(Gfx::DrawContext& ctx){
   mShadows.releaseResources(ctx);
+  mEnvironment.releaseResources(ctx);
   if (!mDevice)
     return;
   ctx.forgetShader(mDevice->gbufferShader.get());
@@ -151,10 +154,12 @@ void LightPrepassRenderer::releaseResources(Gfx::DrawContext& ctx){
   mDevice.reset();
 }
 
-bool LightPrepassRenderer::createTargets(Gfx::RenderDevice& device, int width, int height){
+bool LightPrepassRenderer::createTargets(Gfx::RenderDevice& device, int width, int height, bool bright){
   using namespace Gfx;
-  if (mDevice->gbuffer && mDevice->gbuffer->getDesc().width == width && mDevice->gbuffer->getDesc().height == height)
-    return mDevice->lightBuffer != nullptr;
+  const Format lightFormat = bright && device.getCaps().floatTargets ? Format::RGBA16F : Format::RGBA8;
+  if (mDevice->gbuffer && mDevice->lightBuffer && mDevice->lightBuffer->getDesc().colorFormats[0] == lightFormat &&
+    mDevice->gbuffer->getDesc().width == width && mDevice->gbuffer->getDesc().height == height)
+    return true;
   mDevice->gbuffer.reset();
   mDevice->lightBuffer.reset();
   RenderTargetDesc desc;
@@ -164,7 +169,7 @@ bool LightPrepassRenderer::createTargets(Gfx::RenderDevice& device, int width, i
   desc.colorFormats = {Format::RGBA8, Format::RGBA8, Format::RGBA8};
   desc.depthFormat = Format::Depth24;
   mDevice->gbuffer = device.createRenderTarget(desc);
-  desc.colorFormats = {Format::RGBA8};
+  desc.colorFormats = {lightFormat};
   desc.depthFormat = Format::Undefined;
   mDevice->lightBuffer = device.createRenderTarget(desc);
   return mDevice->gbuffer && mDevice->lightBuffer;
@@ -177,7 +182,7 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   RenderDevice& device = ctx.getDevice();
   int width = output.target ? output.target->getDesc().width : device.getWidth();
   int height = output.target ? output.target->getDesc().height : device.getHeight();
-  if (width <= 0 || height <= 0 || !createTargets(device, width, height))
+  if (width <= 0 || height <= 0 || !createTargets(device, width, height, mScene->getEnvironment().enabled))
     return;
   bool shadows = mShadowsEnabled;
   if (shadows)
@@ -247,10 +252,13 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   device.endPass();
 
   //the lit surfaces into the output, then the transparent ones
-  if (!device.beginPass(output)){
+  if (!device.beginPass(mEnvironment.begin(ctx, *mScene, output))){
+    mEnvironment.end(ctx, output);
     ctx.clearShadows();
     return;
   }
+  mEnvironment.drawBackground(ctx, *mScene);
+  ctx.bindEnvironment();
   device.setPipeline(mDevice->composePipeline.get());
   device.setTexture(0, mDevice->lightBuffer->getColorTexture(0), mDevice->sampler.get());
   device.setTexture(1, mDevice->gbuffer->getColorTexture(GBUFFER_DIFFUSE), mDevice->sampler.get());
@@ -261,5 +269,6 @@ void LightPrepassRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& ou
   mTransRend.render(ctx, Mesh::DRAW_TRANSPARENT);
   ctx.setBlend(blend);
   device.endPass();
+  mEnvironment.end(ctx, output);
   ctx.clearShadows();
 }

@@ -144,7 +144,7 @@ void Graphic::render_(){
   //a scene without lights, a sky light or light probes would be drawn unlit:
   //a key and a fill light from the camera's side, turning with it
   std::vector<Light*>& lights = getScene().getLights();
-  bool defaultLights = mDefaultLights && lights.empty() && getScene().getSkyStrength() <= 0 && !getScene().getLightProbes();
+  bool defaultLights = mDefaultLights && lights.empty() && !getScene().hasAmbientLight() && !getScene().getLightProbes();
   Light key(Light::Directional, Vec3f());
   Light fill(Light::Directional, Vec3f());
   if (defaultLights){

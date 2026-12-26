@@ -685,8 +685,9 @@ private:
   size_t addScene(const std::string& rel, const Section* over, const TextResource* overRes, const std::string& overFile,
                   size_t parent, std::map<std::string, size_t>* paths, std::vector<std::string>& stack);
   size_t addNode(const NodeView& node, size_t parent, const std::string& scene, const std::string& path);
-  //! a WorldEnvironment's light from everywhere as the level's "sky"; an empty object if it has none
-  JsonValue skyLight(const Ref& env, const std::string& name);
+  //! an Environment resource; light: the light from everywhere that isn't its sky's; copy: a panorama's image goes into the target
+  CGE::Environment environment(const Ref& ref, const std::string& name, const std::string& asset, bool copy,
+                               std::vector<std::string>& notes, double light[3]);
   JsonValue writeLevelNode(size_t index);
 
   const ImportOptions& options_;
@@ -716,7 +717,8 @@ private:
   std::vector<LevelNode> nodes_;
   std::vector<size_t> top_;
   std::map<std::string, int> leftOut_;
-  //! the level's sky light (its first WorldEnvironment's); null: no environment yet, an empty object: one without light
+  //! the level's first WorldEnvironment, and its sky light (the light from everywhere besides its sky's; null: none)
+  CGE::Environment environment_;
   JsonValue sky_;
   std::string level_;
   std::set<std::string> levelModelFiles_;
@@ -999,6 +1001,7 @@ Material* ProjectImport::material(const Ref& ref, ModelFile& model, std::map<std
     // Godot's default material: white; grey here, as for the other importers
     m->setDiffuse(Color(0.8f, 0.8f, 0.8f, 1));
     m->setRoughness(0.5f);
+    m->setDiffuseModel(Material::DiffuseModel::Burley);
     if (ref.section)
       note(where, "is a " + type + ", which isn't imported: grey");
     Material* added = model.addMaterial(std::move(m));
@@ -1016,6 +1019,11 @@ Material* ProjectImport::material(const Ref& ref, ModelFile& model, std::map<std
   m->setOpacity(alpha);
   m->setMetallic((float)s.property("metallic").getNumber(0));
   m->setRoughness((float)s.property("roughness").getNumber(1));
+  int64_t diffuse = s.property("diffuse_mode").getInt(0);
+  if (diffuse == 0)
+    m->setDiffuseModel(Material::DiffuseModel::Burley);
+  else if (diffuse > 1)
+    note(where, "its diffuse mode (Lambert wrap or toon) is Lambert here");
   switch (transparency){
     case 0:
       m->setAlphaMode(Material::AlphaMode::Opaque);
@@ -1555,10 +1563,24 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
         std::vector<double> a = colorOf(env.section->property("ambient_light_color"), {0, 0, 0, 1});
         properties.set("ambientColor", numberText(a[0]) + " " + numberText(a[1]) + " " + numberText(a[2]));
         properties.set("ambientEnergy", numberText(env.section->property("ambient_light_energy").getNumber(1)));
-        if (sky_.isNull())
-          sky_ = skyLight(env, name);
-        else
-          note(level_, "more than one WorldEnvironment: the sky light is the first one's, not " + name + "'s");
+        if (environment_.enabled)
+          note(level_, "more than one WorldEnvironment: the level's is the first one, not " + name);
+        else{
+          std::vector<std::string> notes;
+          double light[3];
+          environment_ = environment(env, name, level_, true, notes, light);
+          for (const std::string& text : notes)
+            note(level_, text);
+          double brightest = (std::max)(light[0], (std::max)(light[1], light[2]));
+          if (brightest > 0){
+            JsonValue color = JsonValue::array();
+            for (double v : light)
+              color.append(tidy(srgbOf(v / brightest)));
+            sky_ = JsonValue::object();
+            sky_.set("color", color);
+            sky_.set("strength", tidy(brightest));
+          }
+        }
       }
     }
   }
@@ -1585,79 +1607,156 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
   return index;
 }
 
-// the light from everywhere, as Godot's renderer takes it from an environment
-// (RenderSceneDataRD::update_ubo): the background's colour, or the ambient
-// colour mixed with the sky's by the sky's contribution. Of a sky, the light
-// a surface facing up takes, since what is below the horizon is mostly
-// hidden by the level itself
-JsonValue ProjectImport::skyLight(const Ref& env, const std::string& name){
-  const Section& s = *env.section;
-  // Environment.BGMode: 0 the clear colour, 1 a colour, 2 a sky; Environment.AmbientSource: 0 the background, 1 none, 2 the colour, 3 the sky
+// an environment's background, tone mapping and fog, and the light from
+// everywhere as Godot's renderer takes it (RenderSceneDataRD::update_ubo):
+// the background's colour, or the ambient colour mixed with the sky's light by
+// the sky's contribution. light: the part that isn't the sky's, linear
+CGE::Environment ProjectImport::environment(const Ref& ref, const std::string& name, const std::string& asset, bool copy,
+                                            std::vector<std::string>& notes, double light[3]){
+  using CGE::Environment;
+  using CGE::Color;
+  const Section& s = *ref.section;
+  auto number = [](const Section& in, const char* property, double def){
+    return (float)in.property(property).getNumber(def);
+  };
+  auto color = [](const Section& in, const char* property, const Color& def){
+    std::vector<double> c = colorOf(in.property(property), {def.r, def.g, def.b, 1});
+    return Color((float)c[0], (float)c[1], (float)c[2], 1);
+  };
+  Environment env;
+  env.enabled = true;
+  env.backgroundEnergy = number(s, "background_energy_multiplier", 1);
+
+  // Environment.BGMode: 0 the clear colour, 1 a colour, 2 a sky
   int background = s.property("background_mode").getInt(0);
-  int source = s.property("ambient_light_source").getInt(0);
-  double backgroundEnergy = s.property("background_energy_multiplier").getNumber(1);
-  double light[3] = {0, 0, 0};
-  if (source == 1)
-    return JsonValue::object();
-  if (source == 0 && (background == 0 || background == 1)){
-    std::vector<double> c = {0.3, 0.3, 0.3, 1};
-    if (background == 1)
-      c = colorOf(s.property("background_color"), {0, 0, 0, 1});
-    else{
-      // the project's clear colour
-      TextResource project;
-      std::string error;
-      if (project_.readProjectFile(project, error)){
-        for (const Section* section : project.sectionsTagged("rendering"))
-          c = colorOf(section->property("environment/defaults/default_clear_color"), c);
+  if (background > 2)
+    notes.push_back("the background of " + name + " is a canvas, a camera or none: the clear colour here");
+  env.background = Environment::Background::Color;
+  if (background == 1)
+    env.color = color(s, "background_color", Color(0, 0, 0, 1));
+  else{
+    // the project's clear colour
+    env.color = Color(0.3f, 0.3f, 0.3f, 1);
+    TextResource project;
+    std::string error;
+    if (project_.readProjectFile(project, error)){
+      for (const Section* section : project.sectionsTagged("rendering"))
+        env.color = color(*section, "environment/defaults/default_clear_color", env.color);
+    }
+  }
+  // the sky, which may only light the scene, too
+  Environment sky = env;
+  Ref skyRef = resolve(s.property("sky"), ref.res, ref.file);
+  Ref material = skyRef.section ? resolve(skyRef.section->property("sky_material"), skyRef.res, skyRef.file) : Ref();
+  if (material.section){
+    const Section& m = *material.section;
+    // energy_multiplier: of all of it
+    float energy = number(m, "energy_multiplier", 1);
+    std::string type = material.type();
+    if (type == "PanoramaSkyMaterial"){
+      Ref image = resolve(m.property("panorama"), material.res, material.file);
+      if (!copy)
+        notes.push_back("the sky of " + name + " is a panorama: a colour here");
+      else if (texture(m.property("panorama"), material.res, material.file, asset, "panorama")){
+        sky.background = Environment::Background::Panorama;
+        sky.panorama = assetFolder_ + images_[image.file];
+        sky.backgroundEnergy *= energy;
       }
     }
-    for (int i = 0; i < 3; ++i)
-      light[i] = linearOf(c[i]) * backgroundEnergy;
-  }
-  else{
-    std::vector<double> c = colorOf(s.property("ambient_light_color"), {0, 0, 0, 1});
-    double energy = s.property("ambient_light_energy").getNumber(1);
-    for (int i = 0; i < 3; ++i)
-      light[i] = linearOf(c[i]) * energy;
-    if (source == 3 || (source == 0 && background == 2)){
-      double share = s.property("ambient_light_sky_contribution").getNumber(1);
-      double fromSky[3] = {0, 0, 0};
-      Ref sky = resolve(s.property("sky"), env.res, env.file);
-      Ref material = sky.section ? resolve(sky.section->property("sky_material"), sky.res, sky.file) : Ref();
-      if (material.section && material.type() == "ProceduralSkyMaterial"){
-        const Section& m = *material.section;
-        std::vector<double> top = colorOf(m.property("sky_top_color"), {0.385, 0.454, 0.55, 1});
-        std::vector<double> horizon = colorOf(m.property("sky_horizon_color"), {0.6463, 0.6558, 0.6708, 1});
-        double curve = (std::max)(m.property("sky_curve").getNumber(0.15), 1e-4);
-        double brightness = m.property("sky_energy_multiplier").getNumber(1) * m.property("energy_multiplier").getNumber(1);
-        // the sky's colour by the height over the horizon (its shader), weighted by the cosine to straight up
-        const int steps = 256;
-        double toTop = 0;
-        for (int i = 0; i < steps; ++i){
-          double sine = std::sqrt((i + 0.5) / steps);
-          double c = 1 - std::acos(sine) / (kPi / 2);
-          toTop += (1 - std::pow(1 - c, 1 / curve)) / steps;
-        }
-        for (int i = 0; i < 3; ++i)
-          fromSky[i] = (linearOf(horizon[i]) * (1 - toTop) + linearOf(top[i]) * toTop) * brightness * backgroundEnergy;
+    else{
+      sky.background = Environment::Background::Sky;
+      if (type == "ProceduralSkyMaterial"){
+        CGE::ProceduralSky& p = sky.sky;
+        p.top = color(m, "sky_top_color", p.top);
+        p.horizon = color(m, "sky_horizon_color", p.horizon);
+        p.curve = number(m, "sky_curve", p.curve);
+        p.energy = number(m, "sky_energy_multiplier", 1)*energy;
+        p.groundBottom = color(m, "ground_bottom_color", p.groundBottom);
+        p.groundHorizon = color(m, "ground_horizon_color", p.groundHorizon);
+        p.groundCurve = number(m, "ground_curve", p.groundCurve);
+        p.groundEnergy = number(m, "ground_energy_multiplier", 1)*energy;
+        p.sunAngle = number(m, "sun_angle_max", p.sunAngle);
+        p.sunCurve = number(m, "sun_curve", p.sunCurve);
+        if (!m.property("sky_cover").isNull())
+          notes.push_back("the sky of " + name + " has a cover, which is left out");
       }
       else
-        note(level_, "the sky of " + name + " isn't a ProceduralSkyMaterial: its light is left out of the sky light");
-      for (int i = 0; i < 3; ++i)
-        light[i] = light[i] * (1 - share) + fromSky[i] * share;
+        notes.push_back("the sky of " + name + " is a " + type + ": a ProceduralSkyMaterial with its default colours here");
+    }
+    std::vector<double> turn;
+    if (s.property("sky_rotation").getNumbers(turn) && turn != std::vector<double>{0, 0, 0})
+      notes.push_back("the sky of " + name + " is turned in Godot, but not here");
+  }
+  else if (background == 2)
+    env.color = Color(0, 0, 0, 1);
+  if (background == 2)
+    env = sky;
+
+  // Environment.AmbientSource: 0 the background, 1 none, 2 the colour, 3 the sky
+  int source = s.property("ambient_light_source").getInt(0);
+  env.skyShare = 0;
+  for (int i = 0; i < 3; ++i)
+    light[i] = 0;
+  if (source == 0 && background != 2){
+    CGE::Vec3f c = CGE::linearColor(env.color)*env.backgroundEnergy;
+    light[0] = c.x;
+    light[1] = c.y;
+    light[2] = c.z;
+  }
+  else if (source != 1){
+    std::vector<double> c = colorOf(s.property("ambient_light_color"), {0, 0, 0, 1});
+    double energy = s.property("ambient_light_energy").getNumber(1);
+    double share = source == 2 ? 0 : (std::min)(1.0, (std::max)(0.0, s.property("ambient_light_sky_contribution").getNumber(1)));
+    for (int i = 0; i < 3; ++i)
+      light[i] = linearOf(c[i]) * energy;
+    if (background == 2)
+      env.skyShare = (float)share;
+    else if (share > 0){
+      // the sky isn't seen: what a surface facing up takes of it
+      CGE::Vec3f up(0, 0, 0);
+      if (sky.background == Environment::Background::Sky)
+        up = CGE::SkyMap(sky.sky, {}).getLight().evaluate(CGE::Vec3f(0, 1, 0))*sky.backgroundEnergy;
+      else
+        notes.push_back("the light of the sky of " + name + ", which isn't its background, is left out");
+      light[0] = light[0] * (1 - share) + up.x * share;
+      light[1] = light[1] * (1 - share) + up.y * share;
+      light[2] = light[2] * (1 - share) + up.z * share;
+    }
+    // the light that is the level's sky light is taken by the rest of the share
+    if (env.skyShare >= 1)
+      light[0] = light[1] = light[2] = 0;
+  }
+
+  int tone = s.property("tonemap_mode").getInt(0);
+  if (tone > 3){
+    notes.push_back("the tone mapping of " + name + " is AgX: filmic here");
+    tone = 2;
+  }
+  env.toneMapping = (Environment::ToneMapping)(std::max)(tone, 0);
+  env.exposure = number(s, "tonemap_exposure", 1);
+  env.white = number(s, "tonemap_white", 1);
+
+  if (s.property("fog_enabled").getBool(false)){
+    env.fog = true;
+    env.fogColor = color(s, "fog_light_color", env.fogColor);
+    env.fogEnergy = number(s, "fog_light_energy", 1);
+    env.fogDensity = number(s, "fog_density", env.fogDensity);
+    env.fogSkyAffect = number(s, "fog_sky_affect", 1);
+    if (s.property("fog_mode").getInt(0) != 0)
+      notes.push_back("the fog of " + name + " is a depth fog: an exponential one here");
+    for (const char* property : {"fog_height_density", "fog_aerial_perspective", "fog_sun_scatter"}){
+      if (s.property(property).getNumber(0) != 0)
+        notes.push_back("the fog of " + name + " has a " + property + ", which is left out");
     }
   }
-  double brightest = (std::max)(light[0], (std::max)(light[1], light[2]));
-  JsonValue json = JsonValue::object();
-  if (brightest <= 0)
-    return json;
-  JsonValue color = JsonValue::array();
-  for (double v : light)
-    color.append(tidy(srgbOf(v / brightest)));
-  json.set("color", color);
-  json.set("strength", tidy(brightest));
-  return json;
+  std::string without;
+  for (const char* effect : {"glow", "ssao", "ssil", "ssr", "sdfgi", "volumetric_fog", "adjustment"}){
+    if (s.property(std::string(effect) + "_enabled").getBool(false))
+      without += (without.empty() ? "" : ", ") + std::string(effect);
+  }
+  if (!without.empty())
+    notes.push_back("the environment " + name + " is taken without its " + without);
+  return env;
 }
 
 size_t ProjectImport::addScene(const std::string& rel, const Section* over, const TextResource* overRes, const std::string& overFile,
@@ -1793,6 +1892,7 @@ void ProjectImport::importLevel(const std::string& rel){
   top_.clear();
   leftOut_.clear();
   sky_ = JsonValue();
+  environment_ = CGE::Environment();
   level_ = resOf(rel);
   std::vector<std::string> stack;
   addScene(rel, nullptr, nullptr, std::string(), SIZE_MAX, nullptr, stack);
@@ -1825,6 +1925,8 @@ void ProjectImport::importLevel(const std::string& rel){
   level.set("models", JsonValue::array());
   if (sky_.has("strength"))
     level.set("sky", sky_);
+  if (environment_.enabled)
+    level.set("environment", environment_.toJson());
   JsonValue& list = level.set("nodes", JsonValue::array());
   for (size_t n : top_)
     list.append(writeLevelNode(n));
@@ -2154,6 +2256,26 @@ bool ProjectImport::settings(ProjectSettings& settings, std::vector<std::string>
   std::vector<double> down;
   if (setting("physics", "3d/default_gravity_vector").getNumbers(down) && down != std::vector<double>{0, -1, 0})
     notes.push_back("project.godot: the gravity doesn't point down in Godot: it does here");
+
+  // the environment of scenes without one
+  std::string defaultEnvironment = relOf(setting("rendering", "environment/defaults/default_environment").getString());
+  if (!defaultEnvironment.empty()){
+    Ref env;
+    env.file = defaultEnvironment;
+    env.res = project_.has(defaultEnvironment) ? text(defaultEnvironment) : nullptr;
+    env.section = env.res ? env.res->getMainResource() : nullptr;
+    if (!env.section)
+      notes.push_back("project.godot: the default environment " + resOf(defaultEnvironment) + " can't be read: left out");
+    else{
+      std::vector<std::string> more;
+      double light[3];
+      settings.environment = environment(env, resOf(defaultEnvironment), "project.godot", false, more, light);
+      if (light[0] > 0 || light[1] > 0 || light[2] > 0)
+        more.push_back("the default environment's ambient colour is left out: set the levels' sky light");
+      for (const std::string& note : more)
+        notes.push_back("project.godot: " + note);
+    }
+  }
 
   for (const Section& s : file.getSections()){
     if (s.tag != "input")

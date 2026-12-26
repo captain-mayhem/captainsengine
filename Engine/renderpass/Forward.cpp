@@ -22,22 +22,29 @@ bool ForwardRenderer::createResources(Gfx::DrawContext& ctx){
   //lightmapped models draw the mixed lights' baked shadows
   mShadows.setUseShadowMasks(true);
   mShadowResources = mShadows.createResources(ctx);
-  return mShadowResources;
+  return mEnvironment.createResources(ctx) && mShadowResources;
 }
 
 void ForwardRenderer::releaseResources(Gfx::DrawContext& ctx){
   mShadows.releaseResources(ctx);
+  mEnvironment.releaseResources(ctx);
   mShadowResources = false;
 }
 
 void ForwardRenderer::render(Gfx::DrawContext& ctx, const Gfx::PassDesc& output){
-  bool shadows = mShadowResources && mShadowsEnabled && mScene;
+  if (!mScene)
+    return;
+  bool shadows = mShadowResources && mShadowsEnabled;
   if (shadows)
     mShadows.render(ctx, *mScene);
-  if (ctx.getDevice().beginPass(output)){
+  if (Camera* cam = mScene->getActiveCam())
+    cam->activate(ctx);
+  if (ctx.getDevice().beginPass(mEnvironment.begin(ctx, *mScene, output))){
+    mEnvironment.drawBackground(ctx, *mScene);
     render(ctx, Mesh::DRAW_ALL);
     ctx.getDevice().endPass();
   }
+  mEnvironment.end(ctx, output);
   if (shadows)
     ctx.clearShadows();
 }
@@ -54,8 +61,8 @@ void ForwardRenderer::render(Gfx::DrawContext& ctx, Mesh::DrawPart part){
     qsort(lights.data(), lights.size(), sizeof(Light*), compareLightDist);
   }
   ctx.setLights(lights);
-  if (mScene->getSkyStrength() > 0)
-    ctx.setAmbientLight(SphericalLight(mScene->getSkyLight()));
+  if (mScene->hasAmbientLight())
+    ctx.setAmbientLight(mScene->getAmbientLight(), mScene->getReflectedLight());
   ctx.setLightProbes(mScene->getLightProbes().get());
   ctx.setDepth(true, true);
   mScene->render(ctx, part);

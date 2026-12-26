@@ -35,12 +35,12 @@ void main(){
     return;
   }
   cge_useShadowMask(v_lightmapCoord);
-  o_color = vec4(cge_linearToSrgb(cge_pbrShadeLightmapped(surface, v_position, baked)), color.a);
+  o_color = cge_writeSurface(cge_pbrShadeLightmapped(surface, v_position, baked), color.a, v_position);
 #else
   if (cge_ambientFlags.w != 0){
     o_color = vec4(cge_lightingView(cge_ambientFlags.x != 0 ? cge_ambientAt(surface.normal) : vec3(0.0), vec2(0.0), false), 1.0);
     return;
   }
-  o_color = vec4(cge_linearToSrgb(cge_pbrShade(surface, v_position)), color.a);
+  o_color = cge_writeSurface(cge_pbrShade(surface, v_position), color.a, v_position);
 #endif
 }

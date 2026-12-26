@@ -10,6 +10,7 @@
 #include <string>
 #include <mesh/model.h>
 #include <renderer/material.h>
+#include <renderer/environment.h>
 
 namespace CGE{
 class Ray;
@@ -57,6 +58,24 @@ public:
   float getSkyStrength() const {return mSkyStrength;}
   //! the sky's light, linear; black without one
   Vec3f getSkyLight() const;
+  //! the look around the scene: its background, tone mapping and fog; not enabled by default
+  /*! The panorama's image is read here (an asset); false (with the reason)
+      if it can't be: the background is black then. */
+  bool setEnvironment(const Environment& environment, std::string* error = nullptr);
+  const Environment& getEnvironment() const {return mEnvironment;}
+  //! the environment's panorama; nullptr without
+  const std::shared_ptr<MaterialTexture>& getPanorama() const {return mPanorama;}
+  //! whether the scene has a light from everywhere besides the light probes: the sky light's or the environment's sky's
+  bool hasAmbientLight() const;
+  //! that light by the surfaces' normals: the sky light and the sky of the environment by its share (Environment::skyShare)
+  /*! The sky is worked out again when it or the directional lights changed. */
+  const SphericalLight& getAmbientLight() const;
+  //! what surfaces reflect of the environment's sky, whatever its share; nullptr without a sky
+  const SphericalLight* getReflectedLight() const;
+  //! the part of it that comes from the environment's sky, by direction; nullptr without a sky
+  std::shared_ptr<const SkyMap> getSkyMap() const;
+  //! the part of the sky light that is left beside the environment's sky, linear
+  Vec3f getPlainSkyLight() const;
   //! the baked light for the models that aren't lightmapped, in place of the sky's (renderer/lightprobes.h); nullptr for none
   void setLightProbes(const std::shared_ptr<const LightProbeGrid>& probes) {mLightProbes = probes;}
   const std::shared_ptr<const LightProbeGrid>& getLightProbes() const {return mLightProbes;}
@@ -65,7 +84,7 @@ public:
       as they are; see ForwardRenderer for a pass with the scene's camera
       and lights. */
   void render(Gfx::DrawContext& ctx, Mesh::DrawPart part=Mesh::DRAW_ALL);
-  //! deletes the models, meshes and lights; the sky light and the light probes go too
+  //! deletes the models, meshes and lights; the sky light, the light probes and the environment go too
   /*! Also what is on a render device, so call it before the device goes
       when the scene lives longer. */
   void clear();
@@ -95,6 +114,17 @@ protected:
   Color mSkyColor = Color(1, 1, 1, 1);
   float mSkyStrength = 0;
   std::shared_ptr<const LightProbeGrid> mLightProbes;
+  Environment mEnvironment;
+  std::shared_ptr<MaterialTexture> mPanorama;
+  //! the panorama's light, without the environment's energy and share
+  std::shared_ptr<const SkyMap> mPanoramaMap;
+  //! getSkyMap's and getAmbientLight's results, and what they were made of
+  mutable std::shared_ptr<const SkyMap> mSkyMap;
+  mutable Environment mSkyMapEnvironment;
+  mutable std::vector<SkySun> mSkyMapSuns;
+  //! the whole sky's, without the share
+  mutable SphericalLight mSkyMapLight;
+  mutable SphericalLight mAmbientLight;
 };
 
 }

@@ -62,7 +62,7 @@ TEST(ShaderLibrary, BuiltinDescriptionsBindTheEngineSlots){
   EXPECT_EQ(desc.name, "engine/textured");
   EXPECT_FALSE(desc.vertexSource.empty());
   EXPECT_NE(desc.fragmentSource.find("cge_texture"), std::string::npos);
-  ASSERT_EQ(desc.uniformBlocks.size(), 7u);
+  ASSERT_EQ(desc.uniformBlocks.size(), 8u);
   EXPECT_EQ(desc.uniformBlocks[0].name, "CGE_Frame");
   EXPECT_EQ(desc.uniformBlocks[0].slot, SLOT_FRAME);
   EXPECT_EQ(desc.uniformBlocks[1].name, "CGE_Draw");
@@ -77,6 +77,8 @@ TEST(ShaderLibrary, BuiltinDescriptionsBindTheEngineSlots){
   EXPECT_EQ(desc.uniformBlocks[5].slot, SLOT_SHADOWS);
   EXPECT_EQ(desc.uniformBlocks[6].name, "CGE_Ambient");
   EXPECT_EQ(desc.uniformBlocks[6].slot, SLOT_AMBIENT);
+  EXPECT_EQ(desc.uniformBlocks[7].name, "CGE_Environment");
+  EXPECT_EQ(desc.uniformBlocks[7].slot, SLOT_ENVIRONMENT);
   //cge_texture, the metallic-roughness material's textures (pbr.glsl), the shadow map, the lightmap and its shadow mask
   ASSERT_EQ(desc.textures.size(), 8u);
   EXPECT_EQ(desc.textures[0].name, "cge_texture");

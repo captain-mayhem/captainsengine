@@ -1,8 +1,9 @@
 // glTF's metallic-roughness material, lit by the engine's lights in view
 // space (lighting.glsl): the BRDF of glTF's specification (GGX, the
 // height-correlated Smith visibility, Schlick's Fresnel), in linear
-// colours. The engine's colours and textures are sRGB; cge_srgbToLinear and
-// cge_linearToSrgb convert them. The light from everywhere (the material's
+// colours; the diffuse light is Lambert's or, by the material, Burley's
+// (Material::DiffuseModel). The engine's colours and textures are sRGB; cge_srgbToLinear and
+// cge_linearToSrgb (environment.glsl) convert them. The light from everywhere (the material's
 // ambient colour times the lights' colours) is diffuse and an approximation
 // of the specular reflection of an even surrounding (Karis' analytic
 // environment BRDF), dimmed by the occlusion texture. On lightmapped
@@ -19,16 +20,6 @@ uniform sampler2D cge_metallicRoughnessTexture;
 uniform sampler2D cge_normalTexture;
 uniform sampler2D cge_occlusionTexture;
 uniform sampler2D cge_emissiveTexture;
-
-vec3 cge_srgbToLinear(vec3 c){
-  c = clamp(c, 0.0, 1.0);
-  return mix(c/12.92, pow((c + 0.055)/1.055, vec3(2.4)), step(0.04045, c));
-}
-
-vec3 cge_linearToSrgb(vec3 c){
-  c = clamp(c, 0.0, 1.0);
-  return mix(c*12.92, 1.055*pow(c, vec3(1.0/2.4)) - 0.055, step(0.0031308, c));
-}
 
 // what the surface is at a point, in linear colours
 struct CGE_PbrSurface{
@@ -107,6 +98,9 @@ vec2 cge_pbrEnvironment(float roughness, float NdotV){
   return vec2(-1.04, 1.04)*a004 + r.zw;
 }
 
+// whether cge_pbrShadeIn's surrounding light is a lightmap's
+bool cge_bakedSurrounding = false;
+
 // the surface lit by the lights, in linear colours; position in view space
 /*! Without lights, the base and the emissive colour (unlit). A light of
     colour c shining straight onto a white rough dielectric gives about c.
@@ -146,12 +140,22 @@ vec3 cge_pbrShadeIn(CGE_PbrSurface surface, vec3 position, bool given, bool bake
     float visibility = 0.5/(NdotL*sqrt(NdotV*NdotV*(1.0 - alpha2) + alpha2) +
       NdotV*sqrt(NdotL*NdotL*(1.0 - alpha2) + alpha2));
     // the lights' colours are the irradiance of a surface facing them, times pi
-    vec3 brdf = (bakedLight ? vec3(0.0) : (1.0 - fresnel)*diffuseColor) + CGE_PI*fresnel*distribution*visibility;
+    vec3 diffuse = 1.0 - fresnel;
+    if (cge_materialFlags.z != 0){
+      // Burley's: rough surfaces are brighter at grazing angles
+      float fd90 = 2.0*VdotH*VdotH*surface.roughness - 0.5;
+      diffuse = vec3((1.0 + fd90*pow(1.0 - NdotV, 5.0))*(1.0 + fd90*pow(1.0 - min(NdotL, 1.0), 5.0)));
+    }
+    vec3 brdf = (bakedLight ? vec3(0.0) : diffuse*diffuseColor) + CGE_PI*fresnel*distribution*visibility;
     color += brdf*lightColor*NdotL*att;
   }
   vec2 env = cge_pbrEnvironment(surface.roughness, NdotV);
   vec3 ambient = given ? surrounding : cge_srgbToLinear(cge_ambient.rgb)*lightSum;
-  color += ambient*(diffuseColor + max(f0*env.x + env.y, 0.0))*surface.occlusion;
+  // a sky is reflected from where it is, blurred; anything else as an even surrounding
+  vec3 reflected = ambient;
+  if (given && !cge_bakedSurrounding && cge_reflectedLight[0].w != 0.0)
+    reflected = cge_reflectedAt(normalize(mix(reflect(-v, n), n, surface.roughness*surface.roughness)));
+  color += (ambient*diffuseColor + reflected*max(f0*env.x + env.y, 0.0))*surface.occlusion;
   return color + surface.emissive;
 }
 
@@ -165,5 +169,6 @@ vec3 cge_pbrShade(CGE_PbrSurface surface, vec3 position){
 
 // the surface lit by the lights and the lightmap's light baked (cge_lightmapLight)
 vec3 cge_pbrShadeLightmapped(CGE_PbrSurface surface, vec3 position, vec3 baked){
+  cge_bakedSurrounding = true;
   return cge_pbrShadeIn(surface, position, true, true, baked);
 }

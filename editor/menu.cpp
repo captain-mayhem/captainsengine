@@ -649,6 +649,12 @@ void materialEditor(Material& mat){
       mat.setRoughness(roughness);
       changed();
     }
+    int model = (int)mat.getDiffuseModel();
+    const char* models[] = {"Lambert (glTF)", "Burley (Godot)"};
+    if (ImGui::Combo("Diffuse light", &model, models, 2)){
+      mat.setDiffuseModel((Material::DiffuseModel)model);
+      changed();
+    }
     CGE::Color emissive = mat.getEmissive();
     if (colorEdit("Emissive", emissive, false)){
       mat.setEmissive(emissive);
@@ -1534,7 +1540,93 @@ void inspectorWindow(){
   ImGui::End();
 }
 
-// --- the level: its script and materials ---
+// --- the level: its script, materials and environment ---
+
+void environmentEditor(){
+  CGE::Environment env = level().getEnvironment();
+  bool edited = ImGui::Checkbox("Use##environment", &env.enabled);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("The level's background, tone mapping and fog.\nWithout one, a game takes the project file's, if it has one");
+  if (env.enabled){
+    using Background = CGE::Environment::Background;
+    auto drag = [&](const char* label, float& value, float speed, float low, float high, const char* tip){
+      if (ImGui::DragFloat(label, &value, speed, low, high, "%.3f")){
+        value = (std::min)(high, (std::max)(low, value));
+        edited = true;
+      }
+      if (tip && ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tip);
+    };
+    int background = (int)env.background;
+    if (ImGui::Combo("Background", &background, "None (grey)\0Colour\0Sky\0Panorama\0")){
+      env.background = (Background)background;
+      edited = true;
+    }
+    if (env.background == Background::Color)
+      edited = colorEdit("Colour##background", env.color, false) || edited;
+    if (env.background == Background::Sky){
+      CGE::ProceduralSky& sky = env.sky;
+      edited = colorEdit("Top", sky.top, false) || edited;
+      edited = colorEdit("Horizon", sky.horizon, false) || edited;
+      drag("Curve", sky.curve, 0.005f, 0.001f, 1, "How far the horizon's colour reaches up");
+      drag("Brightness", sky.energy, 0.01f, 0, 100, nullptr);
+      edited = colorEdit("Ground", sky.groundBottom, false) || edited;
+      edited = colorEdit("Ground's horizon", sky.groundHorizon, false) || edited;
+      drag("Ground's curve", sky.groundCurve, 0.005f, 0.001f, 1, nullptr);
+      drag("Ground's brightness", sky.groundEnergy, 0.01f, 0, 100, nullptr);
+      drag("Sun's glow", sky.sunAngle, 0.5f, 0, 180, "How far the glow around the directional lights reaches, in degrees");
+      drag("Sun's curve", sky.sunCurve, 0.005f, 0.001f, 1, "How the glow falls off");
+    }
+    if (env.background == Background::Panorama){
+      //the field shows the level's file until it is edited
+      static string panorama;
+      static bool typing = false;
+      if (!typing)
+        panorama = env.panorama;
+      bool enter = inputString("Image##panorama", panorama, ImGuiInputTextFlags_EnterReturnsTrue);
+      typing = ImGui::IsItemActive();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("An image of everything around (twice as wide as high); drop one from the Assets here");
+      if (ImGui::BeginDragDropTarget()){
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(PAYLOAD_IMAGE)){
+          panorama = string((const char*)payload->Data, payload->DataSize);
+          enter = true;
+        }
+        ImGui::EndDragDropTarget();
+      }
+      if (enter || ImGui::IsItemDeactivatedAfterEdit()){
+        env.panorama = panorama;
+        edited = true;
+      }
+    }
+    if (env.background != Background::Clear)
+      drag("Energy", env.backgroundEnergy, 0.01f, 0, 100, "Multiplies the background's light");
+    if (env.hasSky())
+      drag("Sky's share", env.skyShare, 0.005f, 0, 1, "How much of the light from everywhere comes from this sky; the rest is the sky light above.\n"
+        "The bake takes it, too (bake again after a change)");
+    ImGui::Separator();
+    int tone = (int)env.toneMapping;
+    if (ImGui::Combo("Tone mapping", &tone, "Linear\0Reinhard\0Filmic\0ACES\0")){
+      env.toneMapping = (CGE::Environment::ToneMapping)tone;
+      edited = true;
+    }
+    drag("Exposure", env.exposure, 0.01f, 0, 100, nullptr);
+    if (env.toneMapping != CGE::Environment::ToneMapping::Linear)
+      drag("White", env.white, 0.01f, 0.01f, 100, "The light that becomes white");
+    ImGui::Separator();
+    edited = ImGui::Checkbox("Fog", &env.fog) || edited;
+    if (env.fog){
+      edited = colorEdit("Colour##fog", env.fogColor, false) || edited;
+      drag("Energy##fog", env.fogEnergy, 0.01f, 0, 100, nullptr);
+      drag("Density", env.fogDensity, 0.0005f, 0, 10, nullptr);
+      drag("Hides the sky", env.fogSkyAffect, 0.005f, 0, 1, nullptr);
+    }
+  }
+  if (edited){
+    level().setEnvironment(env);
+    changed();
+  }
+}
 
 void levelWindow(){
   if (!state.showLevel)
@@ -1587,6 +1679,8 @@ void levelWindow(){
     if (const CGE::LightProbeGrid* probes = level().getScene().getLightProbes().get())
       ImGui::TextDisabled("Light probes: %d x %d x %d", probes->getCount(0), probes->getCount(1), probes->getCount(2));
   }
+  if (ImGui::CollapsingHeader("Environment", ImGuiTreeNodeFlags_DefaultOpen))
+    environmentEditor();
   if (ImGui::CollapsingHeader("Game object types", ImGuiTreeNodeFlags_DefaultOpen)){
     ImGui::TextDisabled("A JSON file of the game's types (the engine's ObjectTypes); drop one from the Assets here");
     //the field shows the level's file until it is edited

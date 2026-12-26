@@ -274,6 +274,14 @@ bool Level::save(const std::string& path, std::string* error) const{
   return true;
 }
 
+bool Level::setEnvironment(const Environment& environment){
+  std::string error;
+  if (mScene.setEnvironment(environment, &error))
+    return true;
+  mWarnings.push_back(error);
+  return false;
+}
+
 JsonValue Level::toJson() const{
   JsonValue json = JsonValue::object();
   json.set("format", FORMAT);
@@ -315,6 +323,8 @@ JsonValue Level::toJson() const{
     sky.set("color", color(getSkyColor(), false));
     sky.set("strength", getSkyStrength());
   }
+  if (getEnvironment().enabled)
+    json.set("environment", getEnvironment().toJson());
   if (!mLightProbesFile.empty())
     json.set("lightProbes", mLightProbesFile);
   if (!mLightmapFiles.empty()){
@@ -376,6 +386,7 @@ bool Level::fromJson(const JsonValue& json, std::string* error){
   }
   if (json["sky"].isObject())
     setSkyLight(readColor(json["sky"]["color"], Color(1, 1, 1, 1)), json["sky"]["strength"].getFloat(1));
+  setEnvironment(Environment::fromJson(json["environment"]));
   if (!json["lightProbes"].getString().empty())
     setLightProbes(json["lightProbes"].getString());
   //before the nodes, which take their places in them
@@ -412,6 +423,7 @@ void Level::clear(){
   mShadowMasks.clear();
   setLightProbes("");
   setSkyLight(Color(1, 1, 1, 1), 0);
+  setEnvironment(Environment());
   //the models' materials as in their files
   for (const auto& entry : mModelFiles){
     for (Material* material : getMaterialSlots(*entry.second)){
@@ -1501,6 +1513,8 @@ JsonValue Level::materialToJson(const Material& material, const Material* base) 
   if (pbr){
     json.set("metallic", material.getMetallic());
     json.set("roughness", material.getRoughness());
+    if (material.getDiffuseModel() != Material::DiffuseModel::Lambert || (base && base->getDiffuseModel() != material.getDiffuseModel()))
+      json.set("diffuseModel", material.getDiffuseModel() == Material::DiffuseModel::Burley ? "burley" : "lambert");
     json.set("emissive", color(material.getEmissive(), false));
     json.set("emissiveStrength", material.getEmissiveStrength());
     json.set("normalScale", material.getNormalScale());
@@ -1548,6 +1562,8 @@ void Level::materialFromJson(Material& material, const JsonValue& json){
   }
   material.setMetallic(json["metallic"].getFloat(material.getMetallic()));
   material.setRoughness(json["roughness"].getFloat(material.getRoughness()));
+  if (json.has("diffuseModel"))
+    material.setDiffuseModel(json["diffuseModel"].getString() == "burley" ? Material::DiffuseModel::Burley : Material::DiffuseModel::Lambert);
   material.setEmissive(readColor(json["emissive"], material.getEmissive()));
   material.setEmissiveStrength(json["emissiveStrength"].getFloat(material.getEmissiveStrength()));
   material.setNormalScale(json["normalScale"].getFloat(material.getNormalScale()));

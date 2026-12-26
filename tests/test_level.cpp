@@ -133,6 +133,54 @@ TEST(Level, KeepsItsNodesThroughAFile){
   std::remove(file.c_str());
 }
 
+TEST(Level, KeepsItsEnvironmentThroughAFile){
+  Level level;
+  EXPECT_FALSE(level.getEnvironment().enabled);
+  EXPECT_FALSE(level.toJson().has("environment"));
+  Environment env;
+  env.enabled = true;
+  env.background = Environment::Background::Sky;
+  env.backgroundEnergy = 1.5f;
+  env.sky.top = Color(0.1f, 0.2f, 0.3f, 1);
+  env.sky.groundHorizon = Color(0.4f, 0.5f, 0.6f, 1);
+  env.sky.curve = 0.25f;
+  env.sky.sunAngle = 12;
+  env.skyShare = 0.75f;
+  env.toneMapping = Environment::ToneMapping::Aces;
+  env.exposure = 1.25f;
+  env.white = 6;
+  env.fog = true;
+  env.fogColor = Color(0.7f, 0.8f, 0.9f, 1);
+  env.fogDensity = 0.02f;
+  env.fogSkyAffect = 0.5f;
+  ASSERT_TRUE(level.setEnvironment(env));
+  JsonValue json = level.toJson();
+  EXPECT_EQ("sky", json["environment"]["background"].getString());
+  Level loaded;
+  std::string error;
+  ASSERT_TRUE(loaded.fromJson(json, &error)) << error;
+  EXPECT_TRUE(loaded.getEnvironment() == env);
+  EXPECT_TRUE(loaded.getScene().getEnvironment() == env);
+  EXPECT_EQ(json.write(2), loaded.toJson().write(2));
+  //a panorama that isn't there is told and kept
+  env.background = Environment::Background::Panorama;
+  env.panorama = "gone/sky.png";
+  EXPECT_FALSE(level.setEnvironment(env));
+  ASSERT_TRUE(loaded.fromJson(level.toJson(), &error)) << error;
+  EXPECT_EQ(loaded.getWarnings().size(), 1u);
+  EXPECT_EQ("gone/sky.png", loaded.getEnvironment().panorama);
+  loaded.clear();
+  EXPECT_FALSE(loaded.getEnvironment().enabled);
+  //what is missing or unknown gets its default
+  ASSERT_TRUE(JsonValue::parse("{\"background\": \"nebula\", \"fog\": {\"density\": 0.5}}", json));
+  Environment few = Environment::fromJson(json);
+  EXPECT_TRUE(few.enabled);
+  EXPECT_EQ(Environment::Background::Clear, few.background);
+  EXPECT_TRUE(few.fog);
+  EXPECT_FLOAT_EQ(0.5f, few.fogDensity);
+  EXPECT_EQ(Environment::ToneMapping::Linear, few.toneMapping);
+}
+
 TEST(Level, MovesDuplicatesAndRemovesNodes){
   Level level;
   SceneNode* a = level.addEmpty("a");
@@ -199,6 +247,7 @@ TEST(Level, MaterialsOfTheLevelAndOfTheModels){
   EXPECT_EQ(level.addMaterial("Red metal")->getName(), "Red metal 2");
   red->setDiffuse(Color(1, 0, 0, 1));
   red->setRoughness(0.2f);
+  red->setDiffuseModel(Material::DiffuseModel::Burley);
   std::shared_ptr<MaterialTexture> image = level.loadTexture("image.png", &error);
   ASSERT_TRUE(image) << error;
   EXPECT_EQ(level.loadTexture("image.png"), image);
@@ -253,6 +302,8 @@ TEST(Level, MaterialsOfTheLevelAndOfTheModels){
   Material* loadedRed = level.findMaterial("Red metal");
   ASSERT_TRUE(loadedRed);
   EXPECT_FLOAT_EQ(loadedRed->getRoughness(), 0.2f);
+  EXPECT_EQ(loadedRed->getDiffuseModel(), Material::DiffuseModel::Burley);
+  EXPECT_FALSE(json["models"][0]["materials"][0].has("diffuseModel"));
   EXPECT_EQ(loadedRed->getDiffuseTexture(), image);
   SceneNode* loadedFirst = level.getChildren(nullptr)[0];
   EXPECT_EQ(level.getMaterial(loadedFirst, 1), loadedRed);

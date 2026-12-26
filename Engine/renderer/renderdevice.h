@@ -231,7 +231,8 @@ public:
   int getSamples() const {return samples_;}
   //! resolves the multisampled source's colour attachments into those of
   //! destination, which has one sample and the same size and number of
-  //! attachments; in a frame, outside passes
+  //! attachments, and its depth, if both have the same depth format; in a
+  //! frame, outside passes
   bool resolve(RenderTarget* source, RenderTarget* destination);
 
   // --- bindings: in a pass for draws, outside passes for dispatches ---

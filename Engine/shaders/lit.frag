@@ -25,8 +25,8 @@ void main(){
     return;
   }
   cge_useShadowMask(v_lightmapCoord);
-  o_color = cge_shadeLightmapped(color, cge_surfaceNormal(v_normal), v_position, baked);
+  o_color = cge_writeSrgbSurface(cge_shadeLightmapped(color, cge_surfaceNormal(v_normal), v_position, baked), v_position);
 #else
-  o_color = cge_shade(color, cge_surfaceNormal(v_normal), v_position);
+  o_color = cge_writeSrgbSurface(cge_shade(color, cge_surfaceNormal(v_normal), v_position), v_position);
 #endif
 }

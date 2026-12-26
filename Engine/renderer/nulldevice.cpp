@@ -103,6 +103,7 @@ bool NullDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
   caps_.storageBufferOffsetAlignment = 256;
   caps_.maxVertexStorageBuffers = MAX_STORAGE_BUFFERS;
   caps_.timers = true;
+  caps_.floatTargets = true;
   samples_ = desc.samples < 1 ? 1 : desc.samples > caps_.maxSamples ? caps_.maxSamples : desc.samples;
   return true;
 }

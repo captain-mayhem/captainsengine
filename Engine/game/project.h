@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../io/json.h"
+#include "../renderer/environment.h"
 
 namespace CGE{
 
@@ -67,6 +68,8 @@ public:
   //! how fast things get when they fall, downwards, in m/s²
   float gravity = 9.8f;
   std::vector<InputAction> actions;
+  //! what levels without an environment of their own are drawn with (Level::setEnvironment); not enabled: none
+  Environment environment;
 
   //! nullptr if there is no action of that name
   const InputAction* findAction(const std::string& name) const;

@@ -832,6 +832,8 @@ private:
       if (m->isMetallicRoughness()){
         pbr.metallic_factor = m->getMetallic();
         pbr.roughness_factor = m->getRoughness();
+        if (m->getDiffuseModel() == Material::DiffuseModel::Burley)
+          g.extras.data = str("{\"diffuseModel\": \"burley\"}");
       }
       else{
         //a dielectric with the roughness whose Phong exponent is the shininess (the inverse of the reader's mapping)

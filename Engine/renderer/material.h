@@ -96,6 +96,13 @@ public:
         Phong colours stay for what draws without it (the light prepass). */
     MetallicRoughness,
   };
+  //! how a MetallicRoughness material scatters a light's diffuse light
+  enum class DiffuseModel{
+    //! evenly, less what is reflected (glTF's)
+    Lambert,
+    //! Burley's (Disney's): rough surfaces are brighter at grazing angles (Godot's default)
+    Burley,
+  };
   //! how the alpha of the diffuse colour and texture is used
   enum class AlphaMode{
     //! blended if the opacity is below 1 or there is an opacity texture (as in MTL files)
@@ -146,6 +153,9 @@ public:
   //! 0 for a mirror, 1 for a fully rough surface (MetallicRoughness); 1 by default
   void setRoughness(float roughness) { mRoughness = roughness; }
   float getRoughness() const { return mRoughness; }
+  //! Lambert by default; glTF files keep it in the material's extras ("diffuseModel")
+  void setDiffuseModel(DiffuseModel model) { mDiffuseModel = model; }
+  DiffuseModel getDiffuseModel() const { return mDiffuseModel; }
   //! the light the surface gives off (sRGB, like the other colours); black by default
   void setEmissive(const Color& emissive) { mEmissive = emissive; }
   const Color& getEmissive() const { return mEmissive; }
@@ -198,6 +208,7 @@ protected:
   Shading mShading;
   float mMetallic;
   float mRoughness;
+  DiffuseModel mDiffuseModel = DiffuseModel::Lambert;
   Color mEmissive;
   float mEmissiveStrength;
   float mNormalScale;

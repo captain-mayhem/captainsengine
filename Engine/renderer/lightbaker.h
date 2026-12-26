@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "environment.h"
 #include "light.h"
 #include "lightprobes.h"
 #include "material.h"
@@ -43,7 +44,9 @@ struct LightBakeSettings{
   int bounceSamples = 64;
   //! the sky's light where a bounce's ray leaves the scene (linear, as the lightmaps hold it); black by default
   Vec3f sky = Vec3f(0, 0, 0);
-  //! bakeLevel takes the level's sky light (Level::setSkyLight) in place of sky
+  //! more light of the sky, by direction (Scene::getSkyMap); nullptr for none
+  std::shared_ptr<const SkyMap> skyMap;
+  //! bakeLevel takes the level's sky light and its environment's sky (Level::setSkyLight, setEnvironment) in place of sky and skyMap
   bool levelSky = true;
   //! the passes of the edge-aware filter over each bounce's light (each reaches twice as far as the one before: 2, 6, 14, 30 texels); 0: none
   int denoise = 3;

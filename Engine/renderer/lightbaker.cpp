@@ -1108,7 +1108,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   auto incoming = [&](const Vec3f& origin, const Vec3f& dir, Rng& rng, const std::vector<std::vector<Vec3f>>& before){
     TriangleBvh::Hit hit;
     if (!bvh.intersect(origin, dir, kFar, hit, filter))
-      return settings.sky;
+      return settings.skyMap ? settings.sky+settings.skyMap->at(dir) : settings.sky;
     const TriInfo& info = infos[hit.triangle];
     if (!hit.front && !info.doubleSided)
       return Vec3f(0, 0, 0);
@@ -1311,7 +1311,7 @@ bool CGE::bakeLightmaps(const std::vector<LightBakeInstance>& instances, const s
   //the direct light
   if (bounces == 0 && emissive)
     result.warnings.push_back("emissive surfaces light nothing without bounces");
-  if (bounces == 0 && (settings.sky.x > 0 || settings.sky.y > 0 || settings.sky.z > 0))
+  if (bounces == 0 && (settings.skyMap || settings.sky.x > 0 || settings.sky.y > 0 || settings.sky.z > 0))
     result.warnings.push_back("the sky lights nothing without bounces");
   const float kProbeShare = 0.05f;
   const float kBakeShare = 0.9f-kProbeShare;
@@ -1687,8 +1687,10 @@ bool CGE::prepareLevelBake(Level& level, const std::string& prefix, const LightB
     instance.receives = instance.mesh->hasLightmapCoords();
     bake.instances.push_back(instance);
   }
-  if (settings.levelSky)
-    bake.settings.sky = level.getScene().getSkyLight();
+  if (settings.levelSky){
+    bake.settings.sky = level.getScene().getPlainSkyLight();
+    bake.settings.skyMap = level.getScene().getSkyMap();
+  }
   return true;
 }
 

@@ -92,6 +92,10 @@ JsonValue ProjectSettings::toJson() const{
   json.set("physicsRate", physicsRate);
   //to a few digits, not a float's in binary
   json.set("gravity", std::round(gravity*1e5)/1e5);
+  if (environment.enabled)
+    json.set("environment", environment.toJson());
+  else if (json.has("environment"))
+    json.set("environment", JsonValue());
   JsonValue input = JsonValue::object();
   for (const InputAction& action : actions){
     JsonValue& entry = input.set(action.name, JsonValue::object());
@@ -124,6 +128,7 @@ bool ProjectSettings::fromJson(const JsonValue& json, std::string* error){
   if (physicsRate <= 0)
     physicsRate = def.physicsRate;
   gravity = json["gravity"].getFloat(def.gravity);
+  environment = Environment::fromJson(json["environment"]);
   actions.clear();
   for (const auto& member : json["input"].getMembers()){
     InputAction action;

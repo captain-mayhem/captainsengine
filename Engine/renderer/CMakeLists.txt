@@ -4,6 +4,7 @@ SET(Engine_renderer_SRCS
 	${PRE}/bvh.cpp
 	${PRE}/camera.cpp
 	${PRE}/drawcontext.cpp
+	${PRE}/environment.cpp
 	${PRE}/font.cpp
 	${PRE}/flyups.cpp
 	${PRE}/forms.cpp
@@ -35,6 +36,7 @@ SET(RENDERER_HDRS_CORE
 	${PRE}/bvh.h
 	${PRE}/camera.h
 	${PRE}/drawcontext.h
+	${PRE}/environment.h
 	${PRE}/font.h
 	${PRE}/flyups.h
 	${PRE}/forms.h

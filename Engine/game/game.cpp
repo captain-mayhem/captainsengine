@@ -136,6 +136,8 @@ bool Game::start(const std::string& level, std::string* error){
     return failed(error, "cannot start the level "+file+": "+reason);
   stop();
   mLevel = std::move(next);
+  if (!mLevel->getEnvironment().enabled)
+    mLevel->setEnvironment(mSettings.environment);
   mLevelFile = file;
   mLevel->updateLights();
   mLevel->getScene().setActiveCam(&mCamera);

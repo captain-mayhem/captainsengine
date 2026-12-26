@@ -1,8 +1,9 @@
 // The engine's material, lights and shadows (std140) for lit shaders, and
-// the lighting of the old renderers. Includes common.glsl.
+// the lighting of the old renderers. Includes common.glsl and environment.glsl.
 // Gfx::MaterialUniforms, Gfx::LightUniforms, Gfx::ShadowUniforms and Gfx::AmbientUniforms
 // (renderer/shaderlibrary.h) have the same layout.
 #include "engine/common.glsl"
+#include "engine/environment.glsl"
 
 #define CGE_MAX_LIGHTS 8
 #define CGE_MAX_SHADOW_VIEWS 48
@@ -15,7 +16,8 @@ layout(std140) uniform CGE_Material{
   // rgb, w: the shininess (specular exponent)
   vec4 cge_specular;
   // x: 1 if the surface is textured with cge_texture, y: the bits of the
-  // metallic-roughness textures that are bound (pbr.glsl)
+  // metallic-roughness textures that are bound, z: 1 for Burley's diffuse
+  // light, 0 for Lambert's (pbr.glsl)
   ivec4 cge_materialFlags;
   // x: the alpha cutoff (0: none), y: 1 if double-sided, z: 1 if opaque
   vec4 cge_materialParams;
@@ -78,6 +80,9 @@ layout(std140) uniform CGE_Ambient{
   vec4 cge_ambientLight[9];
   // the light probes' occlusion of the mixed lights, by their channel
   vec4 cge_probeOcclusion;
+  // what surfaces reflect of a sky (as cge_ambientLight); the first one's w: 1 if there is one, else
+  // they reflect cge_ambientLight's light
+  vec4 cge_reflectedLight[9];
 };
 
 // the baked shadows of the mixed lights at the surface being drawn, by their
@@ -148,6 +153,16 @@ vec3 cge_ambientAt(vec3 normal){
     cge_ambientLight[3].rgb*n.x + cge_ambientLight[4].rgb*(n.x*n.y) + cge_ambientLight[5].rgb*(n.y*n.z) +
     cge_ambientLight[6].rgb*(3.0*n.z*n.z - 1.0) + cge_ambientLight[7].rgb*(n.x*n.z) +
     cge_ambientLight[8].rgb*(n.x*n.x - n.y*n.y);
+  return max(light, vec3(0.0));
+}
+
+// the sky's light from around a direction in view space (normalised), softly: cge_reflectedLight
+vec3 cge_reflectedAt(vec3 direction){
+  vec3 n = normalize(direction*mat3(cge_view));
+  vec3 light = cge_reflectedLight[0].rgb + cge_reflectedLight[1].rgb*n.y + cge_reflectedLight[2].rgb*n.z +
+    cge_reflectedLight[3].rgb*n.x + cge_reflectedLight[4].rgb*(n.x*n.y) + cge_reflectedLight[5].rgb*(n.y*n.z) +
+    cge_reflectedLight[6].rgb*(3.0*n.z*n.z - 1.0) + cge_reflectedLight[7].rgb*(n.x*n.z) +
+    cge_reflectedLight[8].rgb*(n.x*n.x - n.y*n.y);
   return max(light, vec3(0.0));
 }
 

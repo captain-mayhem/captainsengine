@@ -137,6 +137,10 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
   settings.window.aspect = "expand";
   settings.physicsRate = 120;
   settings.gravity = 1.62f;
+  settings.environment.enabled = true;
+  settings.environment.background = Environment::Background::Color;
+  settings.environment.color = Color(0.1f, 0.2f, 0.3f, 1);
+  settings.environment.toneMapping = Environment::ToneMapping::Filmic;
   InputAction jump;
   jump.name = "jump";
   jump.keys = {"Space"};
@@ -160,6 +164,7 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
   EXPECT_EQ("expand", read.window.aspect);
   EXPECT_EQ(120, read.physicsRate);
   EXPECT_FLOAT_EQ(1.62f, read.gravity);
+  EXPECT_TRUE(settings.environment == read.environment);
   ASSERT_NE(nullptr, read.findAction("jump"));
   EXPECT_EQ(nullptr, read.findAction("fly"));
   EXPECT_EQ(jump.keys, read.findAction("jump")->keys);
@@ -171,7 +176,7 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
 
 TEST_F(ProjectFile, KeepsWhatItDoesntKnowAndTakesDefaults){
   JsonValue json;
-  ASSERT_TRUE(JsonValue::parse("{\"format\": \"CGE project\", \"version\": 1, \"environment\": {\"fog\": 2},"
+  ASSERT_TRUE(JsonValue::parse("{\"format\": \"CGE project\", \"version\": 1, \"lighting\": {\"rooms\": 2},"
     " \"window\": {\"width\": 640, \"icon\": \"a.png\", \"stretch\": \"rubber\"}, \"physicsRate\": -5}", json));
   ProjectSettings settings;
   ASSERT_TRUE(settings.fromJson(json));
@@ -182,7 +187,9 @@ TEST_F(ProjectFile, KeepsWhatItDoesntKnowAndTakesDefaults){
   EXPECT_FLOAT_EQ(9.8f, settings.gravity);
   settings.name = "New";
   JsonValue out = settings.toJson();
-  EXPECT_EQ(2, out["environment"]["fog"].getInt());
+  EXPECT_EQ(2, out["lighting"]["rooms"].getInt());
+  EXPECT_FALSE(settings.environment.enabled);
+  EXPECT_FALSE(out.has("environment"));
   EXPECT_EQ("a.png", out["window"]["icon"].getString());
   EXPECT_EQ("New", out["name"].getString());
 }
@@ -284,7 +291,8 @@ TEST_F(GameFiles, DrawsItsLevelThroughItsCamera){
   {
     Gfx::DrawContext ctx(*device);
     Game game;
-    ASSERT_TRUE(game.open(makeProject("draw").string()));
+    fs::path project = makeProject("draw");
+    ASSERT_TRUE(game.open(project.string()));
     ASSERT_TRUE(game.createResources(ctx));
     auto isRed = [](const Image& image, int x, int y){
       return image.getPixelChannel(x, y, 0) > 200 && image.getPixelChannel(x, y, 1) < 30 && image.getPixelChannel(x, y, 2) < 30;
@@ -319,6 +327,24 @@ TEST_F(GameFiles, DrawsItsLevelThroughItsCamera){
     device->endFrame();
     EXPECT_TRUE(isRed(image, width/2, height/2-aside));
     EXPECT_TRUE(isGrey(image, width/2, height/2+aside));
+    //the project's environment for a level without one
+    Environment env;
+    env.enabled = true;
+    env.background = Environment::Background::Color;
+    env.color = Color(0, 0, 1, 1);
+    ProjectSettings settings = game.getSettings();
+    settings.environment = env;
+    std::string error;
+    ASSERT_TRUE(settings.save((project/"project.json").string(), &error)) << error;
+    ASSERT_TRUE(game.open(project.string(), &error)) << error;
+    ASSERT_TRUE(game.start("levels/left.json"));
+    EXPECT_TRUE(game.getLevel().getEnvironment() == env);
+    ASSERT_TRUE(device->beginFrame());
+    ASSERT_TRUE(game.capture(ctx, width, height, image));
+    device->endFrame();
+    EXPECT_EQ(0, image.getPixelChannel(width/2, 2, 0));
+    EXPECT_EQ(255, image.getPixelChannel(width/2, 2, 2));
+    EXPECT_GT(image.getPixelChannel(width/2-aside, height/2, 0), 200);
     game.releaseResources(ctx);
     game.close();
   }
@@ -614,7 +640,13 @@ TEST_F(ImportInto, TakesTheSettingsOfAGodotProject){
     "Object(InputEventKey,\"keycode\":4194325,\"script\":null)\n, "
     "Object(InputEventKey,\"keycode\":4194438,\"script\":null)\n, "
     "Object(InputEventMIDI,\"channel\":0,\"script\":null)\n]\n}\n\n"
-    "[physics]\n\ncommon/physics_ticks_per_second=30\n");
+    "[physics]\n\ncommon/physics_ticks_per_second=30\n3d/default_gravity=3.7\n\n"
+    "[rendering]\n\nenvironment/defaults/default_environment=\"res://default_env.tres\"\n");
+  writeText(source/"default_env.tres",
+    "[gd_resource type=\"Environment\" load_steps=3 format=3]\n\n"
+    "[sub_resource type=\"ProceduralSkyMaterial\" id=\"1\"]\nsky_top_color = Color(0.1, 0.2, 0.3, 1)\n\n"
+    "[sub_resource type=\"Sky\" id=\"2\"]\nsky_material = SubResource(\"1\")\n\n"
+    "[resource]\nbackground_mode = 2\nsky = SubResource(\"2\")\ntonemap_mode = 3\n");
   writeText(source/"levels/start.tscn",
     "[gd_scene format=3 uid=\"uid://start\"]\n\n[node name=\"Start\" type=\"Node3D\"]\n\n[node name=\"Eye\" type=\"Camera3D\" parent=\".\"]\n");
   fs::path game = makeFolder("game");
@@ -636,6 +668,12 @@ TEST_F(ImportInto, TakesTheSettingsOfAGodotProject){
   EXPECT_EQ("canvas_items", settings.window.stretch);
   EXPECT_EQ("keep", settings.window.aspect);
   EXPECT_EQ(30, settings.physicsRate);
+  EXPECT_FLOAT_EQ(3.7f, settings.gravity);
+  EXPECT_TRUE(settings.environment.enabled);
+  EXPECT_EQ(Environment::Background::Sky, settings.environment.background);
+  EXPECT_NEAR(0.2f, settings.environment.sky.top.g, 1e-6f);
+  EXPECT_FLOAT_EQ(1, settings.environment.skyShare);
+  EXPECT_EQ(Environment::ToneMapping::Aces, settings.environment.toneMapping);
   ASSERT_EQ(2u, settings.actions.size());
   const InputAction& forward = settings.actions[0];
   EXPECT_EQ("forward", forward.name);

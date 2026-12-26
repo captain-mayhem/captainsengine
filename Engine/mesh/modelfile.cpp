@@ -18,6 +18,7 @@
 #include "../image/image.h"
 #include "../image/loader.h"
 #include "../io/Tracing.h"
+#include "../io/json.h"
 #include "../platform/assets.h"
 #include "../renderer/drawcontext.h"
 #include "../renderer/material.h"
@@ -377,6 +378,9 @@ private:
     result->setMetallic(metallic);
     result->setRoughness(roughness);
     if (mat){
+      JsonValue extras;
+      if (mat->extras.data && JsonValue::parse(mat->extras.data, extras) && extras["diffuseModel"].getString() == "burley")
+        result->setDiffuseModel(Material::DiffuseModel::Burley);
       if (mat->has_pbr_metallic_roughness)
         result->setMetallicRoughnessTexture(texture(mat->pbr_metallic_roughness.metallic_roughness_texture, result->getName(), "metallic-roughness"));
       result->setNormalTexture(texture(mat->normal_texture, result->getName(), "normal"));

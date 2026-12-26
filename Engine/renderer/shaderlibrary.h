@@ -48,6 +48,8 @@ const int SLOT_SKIN = 4;
 const int SLOT_SHADOWS = 5;
 //! uniform buffer slot of the CGE_Ambient block (AmbientUniforms) of lit shaders
 const int SLOT_AMBIENT = 6;
+//! uniform buffer slot of the CGE_Environment block (EnvironmentUniforms) of lit shaders
+const int SLOT_ENVIRONMENT = 7;
 //! the lights a lit draw takes into account
 const int MAX_LIGHTS = 8;
 //! the shadow views (ShadowView) a lit draw takes: six for each of its lights
@@ -103,7 +105,8 @@ struct MaterialUniforms{
   //! rgb, w: the shininess (specular exponent)
   float specular[4] = {0, 0, 0, 10};
   //! x: 1 if the surface is textured, y: the MaterialTextureBits of the
-  //! bound metallic-roughness textures (both set by DrawContext::prepare)
+  //! bound metallic-roughness textures (both set by DrawContext::prepare),
+  //! z: the Material::DiffuseModel
   int32_t flags[4] = {0, 0, 0, 0};
   //! x: the alpha cutoff (0: none), y: 1 if double-sided (the back is lit
   //! as the front), z: 1 if opaque (the alpha is ignored)
@@ -162,8 +165,45 @@ struct AmbientUniforms{
   float light[9][4] = {};
   //! the probes' occlusion of the mixed lights, by their channel of the shadow masks
   float occlusion[4] = {1, 1, 1, 1};
+  //! what surfaces reflect of a sky; the first one's fourth number is 1 if there is one
+  float reflected[9][4] = {};
 };
-static_assert(sizeof(AmbientUniforms) == 176, "AmbientUniforms must match CGE_Ambient");
+static_assert(sizeof(AmbientUniforms) == 320, "AmbientUniforms must match CGE_Ambient");
+
+//! the CGE_Environment block (std140) of lit shaders and the background (environment.glsl); EnvironmentPass fills it
+struct EnvironmentUniforms{
+  //! what the lit shaders write
+  enum Output{
+    //! sRGB colours, without an environment
+    Srgb = 0,
+    //! linear light of any brightness, tone-mapped later
+    LinearLight = 1,
+    //! tone-mapped at once, for devices without floating-point targets
+    ToneMapped = 2,
+  };
+  //! x: the Output, y: the tone mapping (Environment::ToneMapping), z: 1 with fog, w: 1 if clip-space depth runs from 0 to 1
+  int32_t flags[4] = {0, 0, 0, 0};
+  //! x: the exposure, y: the light that becomes white
+  float tone[4] = {1, 1, 0, 0};
+  //! rgb: the fog's linear colour, a: its density
+  float fog[4] = {0, 0, 0, 0};
+  //! x: how much of the background the fog hides, zw: 2 over the target's size
+  float fogParams[4] = {0, 0, 0, 0};
+  Matrix clipToView = Matrix(Matrix::Identity);
+  //! x: 0 skyColor, 1 the procedural sky, 2 a panorama; y: the suns
+  int32_t skyFlags[4] = {0, 0, 0, 0};
+  float skyColor[4] = {0, 0, 0, 1};
+  float skyTop[4] = {0, 0, 0, 1};
+  float skyHorizon[4] = {0, 0, 0, 1};
+  float skyGroundBottom[4] = {0, 0, 0, 1};
+  float skyGroundHorizon[4] = {0, 0, 0, 1};
+  //! the exponents of x: the upper half, y: the lower half, w: the suns' glow; z: the cosine of the glow's angle
+  float skyCurves[4] = {1, 1, 1, 1};
+  //! xyz: towards the sun, w: the cosine of its radius
+  float sunDirection[4][4] = {};
+  float sunColor[4][4] = {};
+};
+static_assert(sizeof(EnvironmentUniforms) == 368, "EnvironmentUniforms must match CGE_Environment");
 
 //! the CGE_Skin block (std140) of skinned shaders (skinning.glsl): the joint matrices
 /*! Each takes a vertex of the bind pose into the mesh node's space
@@ -248,7 +288,7 @@ public:
   static bool loadSource(const std::string& path, std::string& source);
   //! a shader description from a vertex and a fragment shader file
   /*! The description binds the engine's blocks and sampler (CGE_Frame,
-      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, CGE_Shadows, CGE_Ambient,
+      CGE_Draw, CGE_Material, CGE_Lights, CGE_Skin, CGE_Shadows, CGE_Ambient, CGE_Environment,
       cge_texture, cge_shadowMap and the samplers of pbr.glsl); add more bindings
       before creating the shader. */
   /*! defines: names #defined at the start of both sources, for variants of

@@ -179,10 +179,13 @@ bool mergeProject(const fs::path& file, const ProjectSettings& settings, const J
   JsonValue from = settings.toJson();
   //the file's own members and the groups are merged on their own, the main level only if there is none
   JsonValue plain = JsonValue::object();
-  for (const char* key : {"name", "physicsRate"})
-    plain.set(key, from[key]);
+  const char* const plainKeys[] = {"name", "physicsRate", "gravity", "environment"};
+  for (const char* key : plainKeys){
+    if (from.has(key))
+      plain.set(key, from[key]);
+  }
   JsonValue plainBefore = JsonValue::object();
-  for (const char* key : {"name", "physicsRate"}){
+  for (const char* key : plainKeys){
     if (before.has(key))
       plainBefore.set(key, before[key]);
   }

@@ -379,6 +379,13 @@ bool GLDevice::doInit(const NativeWindow& window, const DeviceDesc& desc){
 #else
   caps_.timers = resourcesSupported_;
 #endif
+#if defined(CGE_GLES)
+  caps_.floatTargets = resourcesSupported_ && (caps_.apiVersion >= 32 || hasExtension("GL_EXT_color_buffer_float") ||
+    hasExtension("GL_EXT_color_buffer_half_float"));
+#else
+  caps_.floatTargets = resourcesSupported_;
+#endif
+  TR_INFO("Floating-point targets: %s", caps_.floatTargets ? "yes" : "no");
   TR_INFO("GPU timers: %s", caps_.timers ? "yes" : "no");
   disjointCount_ = 0;
   //OpenGL's conventions are the reference, so nothing differs
@@ -541,6 +548,15 @@ bool GLDevice::doResolve(RenderTarget* source, RenderTarget* destination){
   const RenderTargetDesc& desc = from->getDesc();
   //sRGB attachments are averaged as linear colours, as passes into targets write them
   blit(from->getFbo(), to->getFbo(), desc.width, desc.height, (int)desc.colorFormats.size(), true);
+  if (desc.depthFormat != Format::Undefined && desc.depthFormat == to->getDesc().depthFormat){
+    //the depth of one of the samples; the scissor test applies to it, too
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, from->getFbo());
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to->getFbo());
+    glBlitFramebuffer(0, 0, desc.width, desc.height, 0, 0, desc.width, desc.height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+    glEnable(GL_SCISSOR_TEST);
+  }
   return true;
 }
 
@@ -1560,7 +1576,8 @@ std::unique_ptr<Shader> GLDevice::createShader(const ShaderDesc& desc){
       else
         glUniform1i(location, texture.slot);
     }
-    glUseProgram(previous);
+    //one that was deleted while it was current went with the change of the program
+    glUseProgram(previous && glIsProgram(previous) ? previous : 0);
     if (!ok)
       return nullptr;
   }

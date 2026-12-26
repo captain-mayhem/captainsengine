@@ -56,6 +56,11 @@ class SceneNode;
     the models that aren't lightmapped (what moves), in place of the sky
     light and the static lights. Both are the scene's, and saved.
 
+    The environment (setEnvironment): the background (a colour, a sky or a
+    panorama), the sky's share of the light from everywhere, tone mapping
+    and fog. It is the scene's, and saved. A level without one is drawn as
+    it is, or by Game with the project's (ProjectSettings::environment).
+
     Materials: the materials of a model file are shared by its copies;
     changes to them are saved as the model's materials. The level also has
     materials of its own (addMaterial), which a model's copy draws in place
@@ -127,8 +132,9 @@ public:
     Collider collider;
   };
   //! the version save writes; load reads it and the ones before
-  /*! 3: lightmaps (2026-12-20); 4: bodies and colliders (2026-12-26). */
-  static constexpr int FILE_VERSION = 4;
+  /*! 3: lightmaps (2026-12-20); 4: bodies and colliders (2026-12-26);
+      5: the environment (2026-12-26). */
+  static constexpr int FILE_VERSION = 5;
 
   Level();
   ~Level();
@@ -163,7 +169,7 @@ public:
   //! adds the nodes of another level file (an asset, read once) below a new plain node named after the file
   /*! With the materials of its own that they draw; their scripts and
       properties stay. What belongs to the whole level isn't taken over: its
-      script, sky light, lightmaps and probes, and its changes to the models'
+      script, sky light, environment, lightmaps and probes, and its changes to the models'
       materials. No camera of it is the start camera, and its lights are
       real-time ones. nullptr if it can't be read. */
   SceneNode* addScene(const std::string& file, SceneNode* parent = nullptr, std::string* error = nullptr);
@@ -245,6 +251,10 @@ public:
   bool setLightProbes(const std::string& file);
   //! the light probes' file, as setLightProbes was given it
   const std::string& getLightProbesFile() const {return mLightProbesFile;}
+
+  //! the look around the level (Scene::setEnvironment); false if its panorama can't be read: a warning (getWarnings)
+  bool setEnvironment(const Environment& environment);
+  const Environment& getEnvironment() const {return mScene.getEnvironment();}
 
   // --- cameras ---
   //! the camera nodes, depth first

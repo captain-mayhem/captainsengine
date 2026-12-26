@@ -1,6 +1,7 @@
 SET(PRE renderpass)
 
 SET(Engine_renderpass_SRCS
+	${PRE}/EnvironmentPass.cpp
 	${PRE}/Forward.cpp
 	${PRE}/LightPrepass.cpp
 	${PRE}/ShadowMaps.cpp
@@ -8,6 +9,7 @@ SET(Engine_renderpass_SRCS
 )
 
 SET(Engine_renderpass_HDRS
+	${PRE}/EnvironmentPass.h
 	${PRE}/Forward.h
 	${PRE}/LightPrepass.h
 	${PRE}/ShadowMaps.h

@@ -10,6 +10,8 @@
 #include "../renderer/camera.h"
 #include "../renderer/renderdevice.h"
 #include "../renderer/textureloader.h"
+#include "../image/image.h"
+#include "../image/loader.h"
 
 #include <iostream>
 #include <fstream>
@@ -59,6 +61,72 @@ void Scene::clear(){
   mSkyColor = Color(1, 1, 1, 1);
   mSkyStrength = 0;
   mLightProbes.reset();
+  setEnvironment(Environment());
+}
+
+bool Scene::setEnvironment(const Environment& environment, std::string* error){
+  const bool wanted = environment.enabled && environment.background == Environment::Background::Panorama;
+  const bool had = mPanoramaMap && mEnvironment.panorama == environment.panorama;
+  mEnvironment = environment;
+  if (wanted && had)
+    return true;
+  mPanorama.reset();
+  mPanoramaMap.reset();
+  mSkyMap.reset();
+  if (!wanted)
+    return true;
+  //its own copy: a shared texture's image is gone once it was drawn
+  std::unique_ptr<Image> image;
+  if (!environment.panorama.empty())
+    image.reset(ImageLoader::load(environment.panorama.c_str()));
+  if (!image){
+    if (error)
+      *error = environment.panorama.empty() ? std::string("the environment's panorama has no image") :
+        "cannot load the environment's panorama "+environment.panorama;
+    return false;
+  }
+  mPanoramaMap = std::make_shared<const SkyMap>(*image);
+  mPanorama = std::make_shared<MaterialTexture>(std::move(image), environment.panorama);
+  return true;
+}
+
+std::shared_ptr<const SkyMap> Scene::getSkyMap() const{
+  if (!getReflectedLight() || mEnvironment.skyShare <= 0)
+    return nullptr;
+  return mSkyMap;
+}
+
+const SphericalLight* Scene::getReflectedLight() const{
+  if (!mEnvironment.hasSky() ||
+    (mEnvironment.background == Environment::Background::Panorama && !mPanoramaMap))
+    return nullptr;
+  std::vector<SkySun> suns = skySuns(mLights);
+  if (mSkyMap && mSkyMapEnvironment == mEnvironment && mSkyMapSuns == suns)
+    return &mSkyMapLight;
+  std::shared_ptr<SkyMap> map = mEnvironment.background == Environment::Background::Panorama ?
+    std::make_shared<SkyMap>(*mPanoramaMap) : std::make_shared<SkyMap>(mEnvironment.sky, suns);
+  map->scale(mEnvironment.backgroundEnergy);
+  mSkyMapLight = map->getLight();
+  map->scale(mEnvironment.skyShare);
+  mSkyMap = map;
+  mSkyMapEnvironment = mEnvironment;
+  mSkyMapSuns = suns;
+  return &mSkyMapLight;
+}
+
+Vec3f Scene::getPlainSkyLight() const{
+  return mEnvironment.hasSky() ? getSkyLight()*(1-mEnvironment.skyShare) : getSkyLight();
+}
+
+bool Scene::hasAmbientLight() const{
+  return mSkyStrength > 0 || mEnvironment.hasSky();
+}
+
+const SphericalLight& Scene::getAmbientLight() const{
+  mAmbientLight = SphericalLight(getPlainSkyLight());
+  if (getSkyMap())
+    mAmbientLight.add(mSkyMapLight, mEnvironment.skyShare);
+  return mAmbientLight;
 }
 
 Vec3f Scene::getSkyLight() const{

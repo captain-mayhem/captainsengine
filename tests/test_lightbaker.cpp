@@ -1313,6 +1313,17 @@ TEST(LightBaker, TheSkyLightsWhatSeesIt){
     EXPECT_NEAR(baked.x, 0.2f, 1e-6f) << x << " " << y;
     EXPECT_NEAR(baked.z, 0.4f, 1e-6f) << x << " " << y;
   }), 400);
+  //light by direction: a red sky over a blue ground, on a floor facing up; added to the even one
+  ProceduralSky sky;
+  sky.top = sky.horizon = Color(1, 0, 0, 1);
+  sky.groundBottom = sky.groundHorizon = Color(0, 0, 1, 1);
+  settings.skyMap = std::make_shared<SkyMap>(sky, std::vector<SkySun>());
+  ASSERT_TRUE(bakeLightmaps({instance(floor.get())}, {}, settings, result));
+  forFloor(result, [&](int x, int y, const Vec3f&, const Vec3f& baked){
+    EXPECT_NEAR(baked.x, 1.2f, 1e-4f) << x << " " << y;
+    EXPECT_NEAR(baked.z, 0.4f, 1e-4f) << x << " " << y;
+  });
+  settings.skyMap.reset();
   //under a roof (that has no light of its own), less of it
   std::unique_ptr<Mesh> roof = flat(-0.5f, -0.5f, 0.5f, 0.5f, 0.3f, false, false);
   ASSERT_TRUE(bakeLightmaps({instance(floor.get()), instance(roof.get(), false)}, {}, settings, result));

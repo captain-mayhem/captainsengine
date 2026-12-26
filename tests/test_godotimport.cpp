@@ -407,6 +407,8 @@ TEST(GodotImport, ImportsModelsAndLevels){
   EXPECT_NEAR(2.0f, leaves->getEmissiveStrength(), 1e-4f);
   // Godot's default roughness
   EXPECT_NEAR(1.0f, leaves->getRoughness(), 1e-4f);
+  // and its default diffuse light, through the glTF file
+  EXPECT_EQ(Material::DiffuseModel::Burley, leaves->getDiffuseModel());
 
   // the crate: its material from the .tres, found by its uid, with the image
   std::unique_ptr<ModelFile> crate = ModelFile::load(utf8(target / "props/crate.gltf"), &loadError);
@@ -751,6 +753,83 @@ TEST(GodotImport, BodiesAndCollisionShapes){
   std::vector<std::string> notes;
   ASSERT_TRUE(importer.readSettings(utf8(project), settings, notes));
   EXPECT_FLOAT_EQ(3.7f, settings.gravity);
+}
+
+TEST(GodotImport, EnvironmentsBecomeTheLevels){
+  fs::path project = fs::temp_directory_path() / "cge_test_godotimport" / "environments";
+  fs::remove_all(project);
+  writeText(project / "project.godot",
+    "config_version=5\n\n[application]\nconfig/name=\"Skies\"\n\n[rendering]\nenvironment/defaults/default_clear_color=Color(0.1, 0.2, 0.3, 1)\n");
+  auto scene = [&](const char* name, const std::string& environment){
+    writeText(project / (std::string(name) + ".tscn"),
+      "[gd_scene format=3]\n\n"
+      "[sub_resource type=\"ProceduralSkyMaterial\" id=\"Mat\"]\nsky_top_color = Color(0.2, 0.3, 0.8, 1)\nsky_curve = 0.25\n"
+      "sky_energy_multiplier = 2.0\nenergy_multiplier = 1.5\nground_bottom_color = Color(0.1, 0.1, 0.1, 1)\nsun_angle_max = 10.0\n\n"
+      "[sub_resource type=\"PhysicalSkyMaterial\" id=\"Physical\"]\n\n"
+      "[sub_resource type=\"Sky\" id=\"Sky\"]\nsky_material = SubResource(\"Mat\")\n\n"
+      "[sub_resource type=\"Sky\" id=\"Sky2\"]\nsky_material = SubResource(\"Physical\")\n\n"
+      "[sub_resource type=\"Environment\" id=\"Env\"]\n" + environment +
+      "\n[node name=\"Main\" type=\"Node3D\"]\n\n[node name=\"World\" type=\"WorldEnvironment\" parent=\".\"]\nenvironment = SubResource(\"Env\")\n");
+  };
+  scene("sky", "background_mode = 2\nsky = SubResource(\"Sky\")\nambient_light_color = Color(1, 1, 1, 1)\nambient_light_sky_contribution = 0.75\n"
+    "ambient_light_energy = 0.5\ntonemap_mode = 2\ntonemap_exposure = 1.2\ntonemap_white = 6.0\nfog_enabled = true\n"
+    "fog_light_color = Color(0.5, 0.6, 0.7, 1)\nfog_light_energy = 0.9\nfog_density = 0.03\nfog_sky_affect = 0.25\n");
+  scene("clear", "tonemap_mode = 4\nglow_enabled = true\nssao_enabled = true\nfog_enabled = true\nfog_height_density = 0.5\n");
+  scene("color", "background_mode = 1\nbackground_color = Color(1, 0, 0, 1)\nbackground_energy_multiplier = 0.5\nambient_light_source = 1\n");
+  scene("physical", "background_mode = 2\nsky = SubResource(\"Sky2\")\nsky_rotation = Vector3(0, 1, 0)\n");
+  fs::path target = targetFolder("environments");
+  ImportOptions options;
+  options.assetFolder = utf8(target);
+  ImportReport report;
+  std::string error;
+  Godot::ProjectImporter importer;
+  ASSERT_TRUE(importer.run(utf8(project), utf8(target), options, report, error)) << error;
+  auto load = [&](Level& level, const char* name){
+    ASSERT_TRUE(level.load(utf8(target / name), &error)) << error;
+  };
+  Level level;
+  load(level, "sky.json");
+  Environment env = level.getEnvironment();
+  EXPECT_TRUE(env.enabled);
+  EXPECT_EQ(Environment::Background::Sky, env.background);
+  EXPECT_NEAR(0.8f, env.sky.top.b, 1e-6f);
+  // Godot's defaults where nothing is set
+  EXPECT_NEAR(0.6463f, env.sky.horizon.r, 1e-6f);
+  EXPECT_FLOAT_EQ(0.25f, env.sky.curve);
+  EXPECT_FLOAT_EQ(3, env.sky.energy);
+  EXPECT_FLOAT_EQ(1.5f, env.sky.groundEnergy);
+  EXPECT_FLOAT_EQ(10, env.sky.sunAngle);
+  EXPECT_FLOAT_EQ(0.75f, env.skyShare);
+  EXPECT_EQ(Environment::ToneMapping::Filmic, env.toneMapping);
+  EXPECT_FLOAT_EQ(1.2f, env.exposure);
+  EXPECT_FLOAT_EQ(6, env.white);
+  EXPECT_TRUE(env.fog);
+  EXPECT_NEAR(0.6f, env.fogColor.g, 1e-6f);
+  EXPECT_FLOAT_EQ(0.9f, env.fogEnergy);
+  EXPECT_FLOAT_EQ(0.03f, env.fogDensity);
+  EXPECT_FLOAT_EQ(0.25f, env.fogSkyAffect);
+  // the ambient colour's quarter, at half its energy
+  EXPECT_NEAR(0.125f, level.getScene().getPlainSkyLight().x, 1e-4f);
+
+  Level clear;
+  load(clear, "clear.json");
+  env = clear.getEnvironment();
+  EXPECT_EQ(Environment::Background::Color, env.background);
+  EXPECT_NEAR(0.3f, env.color.b, 1e-6f);
+  EXPECT_EQ(Environment::ToneMapping::Filmic, env.toneMapping);
+  // the background lights
+  EXPECT_NEAR(linearColor(env.color).z, clear.getScene().getPlainSkyLight().z, 1e-4f);
+  Level color;
+  load(color, "color.json");
+  EXPECT_FLOAT_EQ(1, color.getEnvironment().color.r);
+  EXPECT_FLOAT_EQ(0.5f, color.getEnvironment().backgroundEnergy);
+  EXPECT_FALSE(color.getScene().hasAmbientLight());
+  Level physical;
+  load(physical, "physical.json");
+  EXPECT_EQ(Environment::Background::Sky, physical.getEnvironment().background);
+  for (const char* note : {"the tone mapping of World is AgX: filmic here", "taken without its glow, ssao", "fog_height_density, which is left out",
+                           "is a PhysicalSkyMaterial", "is turned in Godot"})
+    EXPECT_TRUE(hasLine(report.notes, note)) << note << "\n" << joined(report.notes);
 }
 
 TEST(GodotImport, HalvesTexturesToTheLimit){

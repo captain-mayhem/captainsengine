@@ -20,6 +20,7 @@
 #include <platform/assets.h>
 #include <renderer/camera.h>
 #include <renderer/drawcontext.h>
+#include <renderer/environment.h>
 #include <renderer/screentext.h>
 #include <renderer/spritebatch.h>
 #include <renderer/forms.h>
@@ -1266,6 +1267,424 @@ TEST_F(Drawing, ForwardAndLightPrepassLightTheSame){
   //the quad covers about half of the view, and one of its texels is black
   EXPECT_GT(lit, (int)forwardPixels.size()/4);
   EXPECT_LT(lit, (int)forwardPixels.size());
+}
+
+namespace{
+
+//! linear light as the screen's bytes
+Pixel srgbPixel(const Vec3f& light){
+  auto byte = [](float c){
+    c = c <= 0.0031308f ? c*12.92f : 1.055f*std::pow(c, 1/2.4f)-0.055f;
+    return (uint8_t)std::lround(255*(std::min)(1.0f, (std::max)(0.0f, c)));
+  };
+  return {byte(light.x), byte(light.y), byte(light.z), 255};
+}
+
+//! how a scene with an environment is drawn: into a floating-point picture or straight into the output, forward or with the light prepass
+struct Way{
+  const char* name;
+  bool floats;
+  bool prepass;
+};
+const Way kWays[] = {{"forward", true, false}, {"forward without floating-point targets", false, false},
+  {"light prepass", true, true}, {"light prepass without floating-point targets", false, true}};
+
+//! what Godot 4.8 shows of a background colour (BG_COLOR), by the tone mapping
+struct ToneCase{
+  Color color;
+  float energy, exposure, white;
+  int expected[4][3];
+};
+const ToneCase kToneCases[] = {
+  {Color(0.5f, 0.7f, 0.3f, 1), 1, 1, 1, {{127, 178, 76}, {127, 178, 76}, {162, 210, 97}, {175, 217, 110}}},
+  {Color(0.9f, 0.4f, 0.6f, 1), 2, 1.5f, 4, {{255, 169, 250}, {232, 147, 190}, {245, 172, 215}, {255, 206, 232}}},
+  {Color(0.8f, 0.8f, 0.2f, 1), 5, 0.8f, 6, {{255, 255, 102}, {225, 225, 96}, {240, 240, 108}, {250, 248, 199}}},
+};
+
+class EnvironmentDrawing : public Drawing{
+protected:
+  //! the scene's picture, rows from the bottom up; after: drawn into the output afterwards, over its colours and depth
+  std::vector<Pixel> draw(Scene& scene, const Way& way, int width, int height, const std::function<void()>& after = nullptr){
+    ForwardRenderer forward;
+    LightPrepassRenderer prepass;
+    RenderTechnique& technique = way.prepass ? (RenderTechnique&)prepass : (RenderTechnique&)forward;
+    technique.setScene(scene);
+    EXPECT_TRUE(technique.createResources(*ctx_));
+    (way.prepass ? prepass.getEnvironmentPass() : forward.getEnvironmentPass()).setFloatTargets(way.floats);
+    auto rt = target(width, height, Format::Depth24);
+    EXPECT_TRUE(device_->beginFrame());
+    PassDesc output;
+    output.target = rt.get();
+    technique.render(*ctx_, output);
+    if (after){
+      output.colorLoad = output.depthLoad = LoadAction::Load;
+      EXPECT_TRUE(device_->beginPass(output));
+      after();
+      device_->endPass();
+    }
+    device_->endFrame();
+    technique.releaseResources(*ctx_);
+    return read(rt.get());
+  }
+
+  //! a quad of one colour around the camera's axis at z = 0, seen from (0, 0, distance)
+  void addQuad(Scene& scene, Camera& cam, float size, float distance, const char* material){
+    Mesh* mesh = new Mesh();
+    ASSERT_TRUE(mesh->loadFromFile(writeQuadObj("environment", -size, -size, size, size, 0, material)));
+    ASSERT_TRUE(mesh->buildBuffers(*device_));
+    scene.addMesh(mesh);
+    scene.addModel(new Model(mesh));
+    cam.project(60, 1, 0.1f, 100);
+    cam.lookAt(Vec3f(0, 0, distance), Vec3f(0, 0, 0), Vec3f(0, 1, 0));
+    scene.setActiveCam(&cam);
+  }
+};
+
+}
+
+TEST(Environment, ToneMapsAsGodot){
+  for (const ToneCase& c : kToneCases){
+    for (int mode = 0; mode < 4; ++mode){
+      Environment env;
+      env.toneMapping = (Environment::ToneMapping)mode;
+      env.exposure = c.exposure;
+      env.white = c.white;
+      const int* e = c.expected[mode];
+      EXPECT_TRUE(isNear(srgbPixel(env.toneMap(linearColor(c.color)*c.energy)), e[0], e[1], e[2], 1)) << "mode " << mode << ", white " << c.white;
+    }
+  }
+}
+
+TEST_F(EnvironmentDrawing, BackgroundColoursAreToneMappedAsInGodot){
+  for (const Way& way : kWays){
+    SCOPED_TRACE(way.name);
+    Scene scene;
+    Camera cam;
+    cam.project(60, 1, 0.1f, 100);
+    cam.lookAt(Vec3f(0, 0, 1), Vec3f(0, 0, 0), Vec3f(0, 1, 0));
+    scene.setActiveCam(&cam);
+    for (const ToneCase& c : kToneCases){
+      for (int mode = 0; mode < 4; ++mode){
+        Environment env;
+        env.enabled = true;
+        env.background = Environment::Background::Color;
+        env.color = c.color;
+        env.backgroundEnergy = c.energy;
+        env.toneMapping = (Environment::ToneMapping)mode;
+        env.exposure = c.exposure;
+        env.white = c.white;
+        scene.setEnvironment(env);
+        const int* e = c.expected[mode];
+        EXPECT_TRUE(isNear(draw(scene, way, 4, 4)[5], e[0], e[1], e[2])) << "mode " << mode << ", white " << c.white;
+      }
+    }
+  }
+}
+
+TEST_F(EnvironmentDrawing, FogHidesSurfacesByTheirDistanceAsInGodot){
+  //a surface of (0.9, 0.5, 0.2), unlit, 10 away in front of a coloured
+  //background, half of which the fog hides: the colours of Godot 4.8's frame
+  for (const Way& way : kWays){
+    SCOPED_TRACE(way.name);
+    Scene scene;
+    Camera cam;
+    addQuad(scene, cam, 2, 10, "Kd 0.9 0.5 0.2\n");
+    Environment env;
+    env.enabled = true;
+    env.background = Environment::Background::Color;
+    env.color = Color(0.9f, 0.4f, 0.6f, 1);
+    env.backgroundEnergy = 2;
+    env.toneMapping = Environment::ToneMapping::Reinhard;
+    env.exposure = 1.5f;
+    env.white = 4;
+    env.fog = true;
+    env.fogDensity = 0.05f;
+    env.fogColor = Color(0.2f, 0.6f, 0.9f, 1);
+    env.fogSkyAffect = 0.5f;
+    EXPECT_NEAR(env.fogAmount(10), 1-std::exp(-0.5f), 1e-6f);
+    scene.setEnvironment(env);
+    std::vector<Pixel> pixels = draw(scene, way, 65, 65);
+    //without lights, the light prepass has black surfaces
+    Pixel black = srgbPixel(env.toneMap(linearColor(env.fogColor)*env.fogAmount(10)));
+    EXPECT_TRUE(way.prepass ? isNear(pixels[32*65+32], black.r, black.g, black.b) : isNear(pixels[32*65+32], 178, 145, 158));
+    EXPECT_TRUE(isNear(pixels[2*65+2], 202, 152, 196));
+  }
+}
+
+TEST_F(EnvironmentDrawing, TheSkyHasItsColoursAtTheZenithAndTheHorizon){
+  Environment env;
+  env.enabled = true;
+  env.background = Environment::Background::Sky;
+  env.sky.top = Color(0.2f, 0.3f, 0.8f, 1);
+  env.sky.horizon = Color(0.7f, 0.8f, 0.9f, 1);
+  env.sky.groundBottom = Color(0.3f, 0.2f, 0.1f, 1);
+  env.sky.groundHorizon = Color(0.6f, 0.5f, 0.4f, 1);
+  env.sky.curve = 0.3f;
+  env.sky.groundCurve = 0.2f;
+  const int size = 33;
+  const float half = std::tan(30*3.14159265f/180);
+  struct View{
+    Vec3f at, up;
+    Color middle;
+  };
+  const View views[] = {{Vec3f(0, 1, 0), Vec3f(0, 0, 1), env.sky.top}, {Vec3f(0, -1, 0), Vec3f(0, 0, 1), env.sky.groundBottom},
+    {Vec3f(0, 0, -1), Vec3f(0, 1, 0), env.sky.horizon}, {Vec3f(1, 0, 0), Vec3f(0, 1, 0), env.sky.horizon}};
+  for (const Way& way : kWays){
+    SCOPED_TRACE(way.name);
+    for (const View& view : views){
+      Scene scene;
+      Camera cam;
+      cam.project(60, 1, 0.1f, 100);
+      cam.lookAt(Vec3f(0, 0, 0), view.at, view.up);
+      scene.setActiveCam(&cam);
+      //a sun 20 degrees above the horizon, to the front, that shows a glow
+      Light* sun = new Light(Light::Directional, Vec3f(0, std::sin(0.349f), -std::cos(0.349f)));
+      sun->setColor(Color(1, 0.9f, 0.6f, 1));
+      scene.addLight(sun);
+      scene.setEnvironment(env);
+      std::vector<Pixel> pixels = draw(scene, way, size, size);
+      Pixel middle = srgbPixel(linearColor(view.middle));
+      if (view.at.z == 0)
+        EXPECT_TRUE(isNear(pixels[size/2*size+size/2], middle.r, middle.g, middle.b)) << view.at.x << " " << view.at.y;
+      //every pixel as proceduralSkyLight has it
+      Vec3f right = view.at.cross(view.up);
+      std::vector<SkySun> suns = skySuns(scene.getLights());
+      int wrong = 0;
+      for (int y = 0; y < size; ++y){
+        for (int x = 0; x < size; ++x){
+          Vec3f d = view.at+right*(((x+0.5f)/size*2-1)*half)+view.up*(((y+0.5f)/size*2-1)*half);
+          d = d*(1/d.length());
+          //the halves needn't meet: the row on the horizon may be either's
+          if (std::fabs(d.y) < 0.001f)
+            continue;
+          Pixel p = srgbPixel(proceduralSkyLight(env.sky, suns, d));
+          if (!isNear(pixels[y*size+x], p.r, p.g, p.b))
+            ++wrong;
+        }
+      }
+      EXPECT_EQ(wrong, 0) << view.at.x << " " << view.at.y << " " << view.at.z;
+    }
+  }
+}
+
+TEST_F(EnvironmentDrawing, PanoramasAreSeenWhereTheyAre){
+  //a panorama of four columns: their middles are at 45, 135, 225 and
+  //315 degrees around, 0 towards -z and 90 towards +x, as Godot 4.8 shows it
+  std::filesystem::path dir = std::filesystem::temp_directory_path()/"cge_test_drawing";
+  std::filesystem::create_directories(dir);
+  Image image(3, 64, 32);
+  image.allocateData();
+  const int colours[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0}};
+  for (unsigned y = 0; y < 32; ++y){
+    for (unsigned x = 0; x < 64; ++x){
+      for (unsigned c = 0; c < 3; ++c)
+        image.getData()[(y*64+x)*3+c] = (uint8_t)(y < 4 ? 255 : colours[x/16][c]);
+    }
+  }
+  std::vector<uint8_t> png;
+  ASSERT_TRUE(image.encodePng(png));
+  {
+    std::ofstream out(dir/"panorama.png", std::ios::binary);
+    out.write((const char*)png.data(), (std::streamsize)png.size());
+  }
+  Environment env;
+  env.enabled = true;
+  env.background = Environment::Background::Panorama;
+  env.panorama = (dir/"panorama.png").string();
+  Scene scene;
+  std::string error;
+  ASSERT_TRUE(scene.setEnvironment(env, &error)) << error;
+  Camera cam;
+  cam.project(30, 1, 0.1f, 100);
+  scene.setActiveCam(&cam);
+  for (int i = 0; i < 4; ++i){
+    float angle = (45+90*i)*3.14159265f/180;
+    Vec3f at(std::sin(angle), 0, -std::cos(angle));
+    cam.lookAt(Vec3f(0, 0, 0), at, Vec3f(0, 1, 0));
+    const int* c = colours[i];
+    EXPECT_TRUE(isNear(draw(scene, kWays[0], 9, 9)[40], c[0], c[1], c[2])) << i;
+    //the light from there, too
+    ASSERT_TRUE(scene.getSkyMap());
+    Vec3f light = scene.getSkyMap()->at(at);
+    EXPECT_NEAR(light.x, c[0]/255.0f, 0.01f) << i;
+    EXPECT_NEAR(light.y, c[1]/255.0f, 0.01f) << i;
+    EXPECT_NEAR(light.z, c[2]/255.0f, 0.01f) << i;
+  }
+  cam.lookAt(Vec3f(0, 0, 0), Vec3f(0, 1, 0), Vec3f(0, 0, 1));
+  EXPECT_TRUE(isNear(draw(scene, kWays[0], 9, 9)[40], 255, 255, 255));
+
+  env.panorama = (dir/"missing.png").string();
+  EXPECT_FALSE(scene.setEnvironment(env, &error));
+  EXPECT_NE(error.find("missing.png"), std::string::npos) << error;
+  EXPECT_FALSE(scene.getSkyMap());
+  collector_.problems.clear();
+  EXPECT_TRUE(isNear(draw(scene, kWays[0], 9, 9)[40], 0, 0, 0));
+}
+
+TEST_F(EnvironmentDrawing, WhatIsDrawnAfterwardsIsHiddenBehindTheScene){
+  for (const Way& way : kWays){
+    SCOPED_TRACE(way.name);
+    Scene scene;
+    Camera cam;
+    addQuad(scene, cam, 0.5f, 3, "Kd 1 0 0\n");
+    Environment env;
+    env.enabled = true;
+    env.background = Environment::Background::Color;
+    env.color = Color(0, 0, 1, 1);
+    scene.setEnvironment(env);
+    //a green quad over the whole view, behind the scene's
+    std::vector<Pixel> pixels = draw(scene, way, 33, 33, [&](){
+      cam.activate(*ctx_);
+      ctx_->setDepth(true, true);
+      ctx_->setColor(0, 1, 0);
+      ctx_->model().push();
+      ctx_->model().translate(0, 0, -1);
+      forms_->drawQuad(*ctx_, Vec2f(-5, -5), Vec2f(10, 10));
+      ctx_->model().pop();
+      ctx_->setColor(1, 1, 1);
+      ctx_->setDepth(false, false);
+    });
+    EXPECT_TRUE(isNear(pixels[16*33+16], way.prepass ? 0 : 255, 0, 0));
+    EXPECT_TRUE(isNear(pixels[2*33+2], 0, 255, 0));
+  }
+}
+
+TEST_F(EnvironmentDrawing, LightBrighterThanWhiteIsKeptForTheToneMapping){
+  //a surface that gives off 4 times (1, 0.5, 0.25) (linear), at an exposure of a quarter
+  std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_emissive.gltf");
+  ASSERT_NE(model, nullptr);
+  for (const auto& material : model->getMaterials()){
+    material->setDiffuse(Color(0, 0, 0, 1));
+    material->setEmissive(Color(1, 0.735357f, 0.537099f, 1));
+    material->setEmissiveTexture(nullptr);
+    material->setEmissiveStrength(4);
+  }
+  Scene scene;
+  scene.addNode(model->getRoot()->clone());
+  Vec3f middle = model->getMeshes()[0]->getExtents().getCenter();
+  Camera cam;
+  cam.project(1, 1, 0.1f, 1000);
+  cam.lookAt(middle+Vec3f(0, 0, 10), middle, Vec3f(0, 1, 0));
+  scene.setActiveCam(&cam);
+  Environment env;
+  env.enabled = true;
+  env.exposure = 0.25f;
+  scene.setEnvironment(env);
+  for (bool floats : {true, false}){
+    Way way = {"", floats, false};
+    EXPECT_TRUE(isNear(draw(scene, way, 4, 4)[5], 255, 188, 137)) << floats;
+  }
+  //without an environment it is cut off
+  scene.setEnvironment(Environment());
+  EXPECT_TRUE(isNear(draw(scene, kWays[0], 4, 4)[5], 255, 255, 255));
+}
+
+TEST_F(EnvironmentDrawing, LitScenesLookTheSameEveryWay){
+  Scene scene;
+  Camera cam;
+  fillScene(scene, cam, {writeQuadObj("environmentLit", 0, 0, 3, 2, 0)});
+  Environment env;
+  env.enabled = true;
+  env.background = Environment::Background::Color;
+  env.color = Color(0.2f, 0.4f, 0.6f, 1);
+  env.toneMapping = Environment::ToneMapping::Filmic;
+  env.exposure = 1.5f;
+  env.white = 3;
+  env.fog = true;
+  env.fogDensity = 0.1f;
+  scene.setEnvironment(env);
+  std::vector<Pixel> expected = draw(scene, kWays[0], 30, 20);
+  Pixel corner = srgbPixel(env.toneMap(linearColor(env.fogColor)));
+  EXPECT_TRUE(isNear(expected[0], corner.r, corner.g, corner.b));
+  EXPECT_FALSE(isNear(expected[10*30+15], corner.r, corner.g, corner.b, 10));
+  for (const Way& way : kWays){
+    SCOPED_TRACE(way.name);
+    std::vector<Pixel> pixels = draw(scene, way, 30, 20);
+    for (size_t i = 0; i < pixels.size(); ++i)
+      EXPECT_TRUE(isNear(pixels[i], expected[i].r, expected[i].g, expected[i].b, 5)) << "pixel " << i;
+  }
+}
+
+TEST_F(EnvironmentDrawing, SurfacesTakeTheSkysLightByTheirNormal){
+  //a sky that is red above and blue below: rough white quads facing up and down
+  Environment env;
+  env.enabled = true;
+  env.background = Environment::Background::Sky;
+  env.sky.top = env.sky.horizon = Color(1, 0, 0, 1);
+  env.sky.groundBottom = env.sky.groundHorizon = Color(0, 0, 1, 1);
+  Scene scene;
+  scene.setEnvironment(env);
+  ASSERT_TRUE(scene.hasAmbientLight());
+  Vec3f up = scene.getAmbientLight().evaluate(Vec3f(0, 1, 0));
+  Vec3f side = scene.getAmbientLight().evaluate(Vec3f(1, 0, 0));
+  Vec3f down = scene.getAmbientLight().evaluate(Vec3f(0, -1, 0));
+  EXPECT_NEAR(up.x, 1, 0.02f);
+  EXPECT_NEAR(up.z, 0, 0.02f);
+  EXPECT_NEAR(side.x, 0.5f, 0.02f);
+  EXPECT_NEAR(side.z, 0.5f, 0.02f);
+  EXPECT_NEAR(down.x, 0, 0.02f);
+  EXPECT_NEAR(down.z, 1, 0.02f);
+  //a quarter of the sky's, the rest the plain sky light; what is reflected is the whole sky's
+  scene.setSkyLight(Color(0, 1, 0, 1), 0.4f);
+  env.skyShare = 0.25f;
+  scene.setEnvironment(env);
+  up = scene.getAmbientLight().evaluate(Vec3f(0, 1, 0));
+  EXPECT_NEAR(up.x, 0.25f, 0.01f);
+  EXPECT_NEAR(up.y, 0.3f, 0.01f);
+  ASSERT_TRUE(scene.getReflectedLight());
+  EXPECT_NEAR(scene.getReflectedLight()->evaluate(Vec3f(0, 1, 0)).x, 1, 0.02f);
+  EXPECT_NEAR(scene.getPlainSkyLight().y, 0.3f, 1e-5f);
+  //no share: only the plain light, but still a sky to reflect
+  env.skyShare = 0;
+  scene.setEnvironment(env);
+  EXPECT_FALSE(scene.getSkyMap());
+  EXPECT_NEAR(scene.getAmbientLight().evaluate(Vec3f(0, 1, 0)).x, 0, 1e-6f);
+  EXPECT_TRUE(scene.getReflectedLight());
+  //disabled: as without
+  env.enabled = false;
+  scene.setEnvironment(env);
+  EXPECT_FALSE(scene.getReflectedLight());
+  EXPECT_NEAR(scene.getPlainSkyLight().y, 0.4f, 1e-5f);
+}
+
+TEST_F(Drawing, BurleysDiffuseLightIsBrighterAtGrazingAngles){
+  //the rough white quad seen at 80 degrees from its normal, the light from
+  //behind the viewer: by hand, Burley's factor there is
+  //(1+1.5*(1-cos 80)^5)^2 for light and view in one direction
+  auto draw = [&](Material::DiffuseModel diffuse, float degrees){
+    std::unique_ptr<ModelFile> model = ModelFile::load("gltf/quad_lightmap.gltf");
+    EXPECT_NE(model, nullptr);
+    Material* material = model->getMeshes()[0]->getMaterials()[1];
+    material->setDiffuseModel(diffuse);
+    material->setAmbient(Color(0, 0, 0, 1));
+    material->setMetallic(0);
+    material->setRoughness(1);
+    auto rt = target(2, 1);
+    begin(rt.get());
+    viewFromAfar(*ctx_, *device_, 2, 1);
+    Vec3f middle = model->getMeshes()[0]->getExtents().getCenter();
+    Light light(Light::Directional, Vec3f(0, 0, 1));
+    //the light at half, so that nothing is cut off
+    light.setColor(Color(0.735357f, 0.735357f, 0.735357f, 1));
+    std::vector<Light*> lights = {&light};
+    ctx_->setLights(lights);
+    ctx_->model().push();
+    ctx_->model().translate(middle.x, middle.y, middle.z);
+    ctx_->model().rotate(degrees, 0, 1, 0);
+    ctx_->model().scale(20, 1, 1);
+    ctx_->model().translate(-middle.x, -middle.y, -middle.z);
+    model->render(*ctx_);
+    ctx_->model().pop();
+    end();
+    Pixel p = read(rt.get())[0];
+    return linearColor(Color(p.r/255.0f, p.g/255.0f, p.b/255.0f, 1)).x;
+  };
+  const float cosine = std::cos(80*3.14159265f/180);
+  const float grazing = std::pow(1-cosine, 5.0f);
+  const float burley = (1+1.5f*grazing)*(1+1.5f*grazing);
+  //the diffuse parts' difference: the highlights are the same, and Lambert's is less what is reflected (4 %)
+  EXPECT_NEAR(draw(Material::DiffuseModel::Burley, 80)-draw(Material::DiffuseModel::Lambert, 80), 0.5f*cosine*(burley-0.96f), 0.01f);
+  EXPECT_NEAR(draw(Material::DiffuseModel::Burley, 0)-draw(Material::DiffuseModel::Lambert, 0), 0.5f*0.04f, 0.01f);
 }
 
 TEST_F(Drawing, LightPrepassHidesTransparentSurfacesBehindOpaqueOnes){
