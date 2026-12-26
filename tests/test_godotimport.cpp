@@ -545,6 +545,8 @@ TEST(GodotImport, ImportsModelsAndLevels){
   EXPECT_EQ((std::vector<float>{5, 0, 0}), numbers((*hero)["translation"]));
   EXPECT_EQ("CharacterBody3D", (*hero)["properties"]["godotClass"].getString());
   EXPECT_EQ("res://scripts/walker.gd", (*hero)["properties"]["script"].getString());
+  // the Lua file it is ported to
+  EXPECT_EQ("assets/fixture/scripts/walker.lua", (*hero)["script"].getString());
   const JsonValue* head = findNode((*hero)["children"], "Head");
   ASSERT_NE(nullptr, head);
   EXPECT_EQ((std::vector<float>{0, 1.5f, 0}), numbers((*head)["translation"]));

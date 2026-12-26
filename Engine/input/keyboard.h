@@ -5,6 +5,9 @@
 
 #include <cstddef>
 #include <list>
+#include <map>
+#include <string>
+#include <utility>
 
 #ifdef WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -248,12 +251,26 @@ public:
   void text(const char* utf8, size_t length);
   //! is the key held down?
   bool isPressed(int key) const;
+  //! releases all keys held down, when the window loses the focus: their releases go elsewhere
+  void releaseAll();
+  //! a key's name by what is printed on it, as the games' input actions have it (game/project.h); empty for an unknown one
+  std::string getLabel(int key) const;
+  //! a key's name by its place, that of the key there on a US keyboard
+  std::string getPlace(int key) const;
+#if defined(__EMSCRIPTEN__)
+  //! what the browser says of a key (KeyboardEvent's key and code), which its key code doesn't tell
+  void setBrowserNames(int key, const char* label, const char* code);
+#endif
   void enableBuitInConsole(bool doit) { mBuiltInConsole = doit; }
 protected:
   static Keyboard* key_;
   Keyboard();
   //! the key state
   std::list<int> pressedKeys_;
+#if defined(__EMSCRIPTEN__)
+  //! the labels and places of the keys, from the browser
+  std::map<int, std::pair<std::string, std::string>> names_;
+#endif
   //! enable built-in console
   bool mBuiltInConsole;
 };

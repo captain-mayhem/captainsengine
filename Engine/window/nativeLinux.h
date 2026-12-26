@@ -20,6 +20,9 @@ public:
   inline Display* getDisplay() const {return disp_;}
   //! get window
   inline Window getWindow() const {return win_;}
+  bool holdMouse(bool doit) override;
+  //! the pointer is at (x,y): while the mouse is held, its motion goes to Input::Mouse; false if it isn't held
+  bool mouseMoved(int x, int y);
   //! get screen
   inline int getScreen() const {return screen_;}
   //! the input context for typed characters (Xutf8LookupString), nullptr if
@@ -84,6 +87,15 @@ protected:
   //! the copied text while the window owns the clipboard
   std::string clipboardText_;
   bool ownsClipboard_;
+  //! the mouse is held; where it was last, and it is on its way back to the middle
+  bool holdsMouse_;
+  bool warping_;
+  int mouseX_;
+  int mouseY_;
+  int warpX_;
+  int warpY_;
+  //! sends the held mouse to the window's middle if it is far from it
+  void warpBack();
 };
 
 }

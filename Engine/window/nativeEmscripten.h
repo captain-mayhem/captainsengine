@@ -38,6 +38,7 @@ public:
   void messageBox(const std::string& title, const std::string& message) override;
   //! the CSS selector of the canvas
   const std::string& getCanvas() const {return canvas_;}
+  bool holdMouse(bool doit) override;
   //! sizes the drawing buffer to the canvas's CSS size and devicePixelRatio
   /*! Returns true if the size changed. The engine calls it every frame,
       which also covers zooming and moving to a screen with another

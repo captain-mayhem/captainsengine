@@ -11,6 +11,7 @@
 #include "system/process.h"
 
 #include "graphics.h"
+#include "scripteditor.h"
 
 #ifdef WIN32
 #include <process.h>
@@ -55,6 +56,8 @@ void addOutput(const std::string& text){
     Line::Kind kind = line.compare(0, 7, "ERROR: ") == 0 ? Line::Kind::Error :
       line.compare(0, 9, "WARNING: ") == 0 ? Line::Kind::Warning : Line::Kind::Output;
     addLine(kind, line);
+    if (kind == Line::Kind::Error)
+      ScriptEditor::addError(line);
   }
 }
 
@@ -106,6 +109,9 @@ fs::path projectFolder(){
 //! starts the runner on the project, with a level in place of the main one unless it is empty
 void start(const std::string& level){
   Run::stop();
+  //the game reads its files
+  if (!ScriptEditor::saveAll())
+    return;
   fs::path runner = findRunner();
   if (runner.empty()){
     fail("CGERunner isn't next to the editor, nor in ../CGERunner");
@@ -118,6 +124,7 @@ void start(const std::string& level){
   }
   rest.clear();
   lines.clear();
+  ScriptEditor::clearErrors();
   game.setExecutable(runner.string());
   game.setArgumentList(arguments);
   //the runner's own engine.ini, not the editor's
@@ -276,6 +283,13 @@ void Run::window(const char* title, bool* show){
           ImGui::PushStyleColor(ImGuiCol_Text, color);
           ImGui::TextUnformatted(line.text.c_str());
           ImGui::PopStyleColor();
+          std::string script;
+          int scriptLine;
+          if (ImGui::IsItemHovered() && ScriptEditor::findLine(line.text, script, scriptLine)){
+            ImGui::SetTooltip("Double-click: %s, line %d", script.c_str(), scriptLine);
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+              ScriptEditor::open(script, scriptLine);
+          }
         }
       }
       //the newest line stays in view unless the user scrolled up

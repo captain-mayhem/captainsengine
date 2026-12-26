@@ -2,6 +2,7 @@
 #include "graphics.h"
 #include "editor.h"
 #include "run.h"
+#include "scripteditor.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -79,6 +80,7 @@ const char* PAYLOAD_NODE = "CGE_LEVEL_NODE";
 const char* PAYLOAD_MODEL = "CGE_ASSET_MODEL";
 const char* PAYLOAD_IMAGE = "CGE_ASSET_IMAGE";
 const char* PAYLOAD_TYPES = "CGE_ASSET_TYPES";
+const char* PAYLOAD_SCRIPT = "CGE_ASSET_SCRIPT";
 
 //! the dialogs; one is open at a time
 enum class Dialog{
@@ -1360,10 +1362,8 @@ void inspectorWindow(){
   }
   if (ImGui::CollapsingHeader(typed.empty() ? "Properties###properties" : "Other properties###properties", ImGuiTreeNodeFlags_DefaultOpen))
     propertiesEditor(*info, typed);
-  if (ImGui::CollapsingHeader("Script")){
-    ImGui::TextDisabled("Kept with the node for the game to run (e.g. Lua)");
-    if (inputString("##script", info->script, ImGuiInputTextFlags_AllowTabInput, true,
-      ImVec2(-FLT_MIN, 10*ImGui::GetTextLineHeight())))
+  if (ImGui::CollapsingHeader("Script", info->script.empty() ? 0 : ImGuiTreeNodeFlags_DefaultOpen)){
+    if (ScriptEditor::section("node", info->script, nodeLabel(node)))
       changed();
   }
   ImGui::End();
@@ -1511,10 +1511,12 @@ void levelWindow(){
     ImGui::EndDisabled();
   }
   if (ImGui::CollapsingHeader("Script")){
-    ImGui::TextDisabled("Kept with the level for the game to run (e.g. Lua)");
+    ImGui::TextDisabled("Runs before the nodes' scripts; self is the level");
     string script = level().getScript();
-    if (inputString("##levelscript", script, ImGuiInputTextFlags_AllowTabInput, true,
-      ImVec2(-FLT_MIN, 12*ImGui::GetTextLineHeight()))){
+    string name = gfx()->getLevelFile();
+    name = name.substr(name.find_last_of("/\\")+1);
+    name = name.substr(0, name.find_last_of('.'));
+    if (ScriptEditor::section("level", script, name.empty() ? "level" : name)){
       level().setScript(script);
       changed();
     }
@@ -1548,6 +1550,11 @@ void dropOnNode(SceneNode* target){
     }
     else
       gfx()->setMessage(error);
+  }
+  if (const ImGuiPayload* payload = target ? ImGui::AcceptDragDropPayload(PAYLOAD_SCRIPT) : nullptr){
+    level().getInfo(target)->script.assign((const char*)payload->Data, payload->DataSize);
+    gfx()->setCurrNode(target);
+    changed();
   }
   ImGui::EndDragDropTarget();
 }
@@ -1645,7 +1652,7 @@ void listAssets(){
     [](const string& d){return d == "." || d == ".." || d.empty() || d[0] == '.';}), state.assetDirs.end());
   state.assetFiles.clear();
   for (const string& file : Filesystem::getFiles(dir)){
-    if (Graphic::isModelFile(file) || Graphic::isImageFile(file) || Graphic::isLevelFile(file))
+    if (Graphic::isModelFile(file) || Graphic::isImageFile(file) || Graphic::isLevelFile(file) || ScriptEditor::isScriptFile(file))
       state.assetFiles.push_back(file);
     //a JSON file is a level or the game's object types
     if (Graphic::isLevelFile(file)){
@@ -1740,7 +1747,8 @@ void assetsWindow(){
       ImGui::BeginGroup();
       bool image = Graphic::isImageFile(file);
       bool model = Graphic::isModelFile(file);
-      bool types = state.typesFiles[path];
+      bool script = ScriptEditor::isScriptFile(file);
+      bool types = !script && state.typesFiles[path];
       if (image){
         CGE::Gfx::Texture* texture = thumbnail(path);
         if (texture)
@@ -1749,13 +1757,13 @@ void assetsWindow(){
           ImGui::Button("[image]", ImVec2(cell, cell));
       }
       else
-        ImGui::Button(model ? "[model]" : types ? "[types]" : "[level]", ImVec2(cell, cell));
+        ImGui::Button(model ? "[model]" : script ? "[script]" : types ? "[types]" : "[level]", ImVec2(cell, cell));
       bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s\n%s", path.c_str(), model ? "Double-click: add; drag into the view or onto a node" :
-          image ? "Drag onto a material's texture" : types ? "Object types; double-click: the level's types" : "Double-click: open");
-      if ((model || image || types) && ImGui::BeginDragDropSource()){
-        ImGui::SetDragDropPayload(model ? PAYLOAD_MODEL : image ? PAYLOAD_IMAGE : PAYLOAD_TYPES, path.data(), path.size());
+          image ? "Drag onto a material's texture" : script ? "Double-click: open; drag onto a node, or into a Script section" : types ? "Object types; double-click: the level's types" : "Double-click: open");
+      if ((model || image || script || types) && ImGui::BeginDragDropSource()){
+        ImGui::SetDragDropPayload(model ? PAYLOAD_MODEL : image ? PAYLOAD_IMAGE : script ? PAYLOAD_SCRIPT : PAYLOAD_TYPES, path.data(), path.size());
         ImGui::Text("%s", file.c_str());
         if (model)
           state.draggedModel = path;
@@ -1764,6 +1772,8 @@ void assetsWindow(){
       if (doubleClicked){
         if (model)
           gfx()->addModelFile(path);
+        else if (script)
+          ScriptEditor::open(path);
         else if (types)
           gfx()->setTypesFile(path);
         else if (!image)
@@ -1777,7 +1787,7 @@ void assetsWindow(){
       next();
     }
     if (state.assetDirs.empty() && state.assetFiles.empty())
-      ImGui::TextDisabled("No models, images or levels here. The assets are the files below the working directory.");
+      ImGui::TextDisabled("No models, images, levels or scripts here. The assets are the files below the working directory.");
     if (!enter.empty()){
       state.assetPath = state.assetPath.empty() ? enter : state.assetPath+"/"+enter;
       listAssets();
@@ -2563,7 +2573,7 @@ void importWindow(){
 
 bool shortcut(ImGuiKeyChord chord){
   //nothing changes the level while its lighting is baked
-  return !ImGui::GetIO().WantTextInput && !bakeState.running && ImGui::IsKeyChordPressed(chord);
+  return !ImGui::GetIO().WantTextInput && !ScriptEditor::isFocused() && !bakeState.running && ImGui::IsKeyChordPressed(chord);
 }
 
 //! starts the level or the project, with its output in view
@@ -2594,6 +2604,8 @@ void mainMenu(){
       }
       if (ImGui::MenuItem("Save level as...", "Ctrl+Shift+S"))
         openFile(FileAction::SaveLevel);
+      if (ImGui::MenuItem("Save the scripts", nullptr, false, ScriptEditor::hasChanges()))
+        ScriptEditor::saveAll();
       ImGui::Separator();
       if (ImGui::MenuItem("Import...", nullptr, false, !bakeState.running))
         openImport();
@@ -2806,9 +2818,11 @@ void mainMenu(){
     gfx()->redo();
   if (shortcut(ImGuiMod_Ctrl | ImGuiKey_D))
     gfx()->duplicateSelection();
-  if (shortcut(ImGuiKey_F5))
+  //also while a script is typed
+  bool run = !ImGui::GetIO().WantTextInput || ScriptEditor::isFocused();
+  if (run && !bakeState.running && ImGui::IsKeyPressed(ImGuiKey_F5, false))
     runGame(false);
-  if (shortcut(ImGuiKey_F6))
+  if (run && !bakeState.running && ImGui::IsKeyPressed(ImGuiKey_F6, false))
     runGame(true);
   if (ImGui::IsKeyPressed(ImGuiKey_F8, false))
     Run::stop();
@@ -2870,6 +2884,7 @@ void Menu::render(){
   Run::update();
   Run::window(CONSOLE, &state.showConsole);
   assetsWindow();
+  ScriptEditor::window();
   messageWindow();
   importWindow();
   bakeWindow();
@@ -2902,4 +2917,5 @@ void Menu::release(){
   stopBake();
   stopImportJob();
   thumbnails.clear();
+  ScriptEditor::release();
 }

@@ -6,7 +6,8 @@ SET(editor_SRCS
 	graphics.cpp
 	main.cpp
 	menu.cpp
-	run.cpp)
+	run.cpp
+	scripteditor.cpp)
 
 SET(editor_HDRS
 	camera.h
@@ -14,7 +15,8 @@ SET(editor_HDRS
 	editor.h
 	graphics.h
 	menu.h
-	run.h)
+	run.h
+	scripteditor.h)
 
 if (OS STREQUAL "android")
 add_library(CGEditor SHARED
@@ -23,7 +25,7 @@ else()
 ADD_EXECUTABLE(CGEditor ${editor_SRCS} ${editor_HDRS})
 endif()
 
-TARGET_LINK_LIBRARIES(CGEditor PRIVATE CGE::Engine)
+TARGET_LINK_LIBRARIES(CGEditor PRIVATE CGE::Engine imguicolortextedit)
 
 IF (${OS} STREQUAL "windows")
 SET_TARGET_PROPERTIES(CGEditor PROPERTIES WIN32_EXECUTABLE TRUE)

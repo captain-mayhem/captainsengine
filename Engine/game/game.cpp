@@ -41,7 +41,7 @@ bool endsWith(const std::string& text, const std::string& end){
 
 }
 
-Game::Game() : mHasProjectFile(false), mOpen(false), mLevel(new Level()), mTime(0), mPhysicsSteps(0), mRenderer(new ForwardRenderer()), mResources(false){
+Game::Game() : mHasProjectFile(false), mOpen(false), mLevel(new Level()), mTime(0), mPhysicsSteps(0), mSeed(0), mScripts(mInput), mRenderer(new ForwardRenderer()), mResources(false){
 }
 
 Game::~Game(){
@@ -81,10 +81,13 @@ bool Game::open(const std::string& source, std::string* error){
     close();
     return failed(error, reason);
   }
+  mInput.setActions(mSettings.actions);
+  mScripts.open(mSeed);
   return true;
 }
 
 void Game::stop(){
+  mScripts.stop();
   //not only cleared: a level keeps the model files it read
   mLevel.reset(new Level());
   mLevelFile.clear();
@@ -94,6 +97,9 @@ void Game::stop(){
 
 void Game::close(){
   stop();
+  mScripts.close();
+  mInput.setActions({});
+  mInput.setMouseMode(GameInput::MouseMode::Visible);
   mSettings = ProjectSettings();
   mHasProjectFile = false;
   if (!mOpen)
@@ -110,17 +116,20 @@ bool Game::start(const std::string& level, std::string* error){
   std::string file = level.empty() ? mSettings.mainLevel : level;
   if (file.empty())
     return failed(error, mHasProjectFile ? "the project names no main level" : std::string("there is no ")+ProjectSettings::FILE_NAME+" that names a main level");
-  stop();
+  //a level that can't be read leaves the one before running
+  std::unique_ptr<Level> next(new Level());
   std::string reason;
-  if (!mLevel->load(file, &reason)){
-    stop();
+  if (!next->load(file, &reason))
     return failed(error, "cannot start the level "+file+": "+reason);
-  }
+  stop();
+  mLevel = std::move(next);
   mLevelFile = file;
   mLevel->updateLights();
   mLevel->getScene().setActiveCam(&mCamera);
   if (!mLevel->getStartCamera())
     TR_WARN("The level %s has no camera: it is seen from above its origin", file.c_str());
+  mScripts.start(*mLevel, file);
+  mLevel->updateLights();
   return true;
 }
 
@@ -128,6 +137,9 @@ void Game::advance(double dt){
   if (dt <= 0)
     return;
   mTime += dt;
+  GameEvent event;
+  while (mInput.nextEvent(event))
+    mScripts.event(event);
   //the steps due by now, counted from the start, so they don't drift from the time;
   //a step that is due but for the rounding of the times added up is due
   long long due = (long long)std::floor(mTime*mSettings.physicsRate+1e-6);
@@ -136,13 +148,23 @@ void Game::advance(double dt){
     physicsProcess(1.0/mSettings.physicsRate);
   }
   process(dt);
+  std::string next = mScripts.getNextLevel();
+  std::string error;
+  if (!next.empty() && !mScripts.isQuitting() && !start(next, &error)){
+    TR_USE(CGE_Game);
+    TR_ERROR("%s", error.c_str());
+    mScripts.forgetNextLevel();
+  }
 }
 
 void Game::physicsProcess(double dt){
-  //nothing moves by itself yet
+  mScripts.physicsProcess(dt);
+  mInput.endPhysicsStep();
 }
 
 void Game::process(double dt){
+  mScripts.process(dt);
+  mInput.endFrame();
   //the lights follow their nodes
   mLevel->updateLights();
 }

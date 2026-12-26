@@ -1,5 +1,6 @@
 #if defined(LINUX)
 #include <X11/Xutil.h>
+#include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xresource.h>
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <string>
 #include "../system/engine.h"
+#include "../input/mouse.h"
 #include "../renderer/renderdevice.h"
 #include "nativeLinux.h"
 
@@ -23,6 +25,12 @@ X11Window::X11Window(Gfx::RenderDevice* device, const Gfx::DeviceDesc& desc) : A
   win_ = 0;
   screen_ = 0;
   contentScale_ = 0;
+  holdsMouse_ = false;
+  warping_ = false;
+  mouseX_ = 0;
+  mouseY_ = 0;
+  warpX_ = 0;
+  warpY_ = 0;
   im_ = nullptr;
   ic_ = nullptr;
   wmProtocols_ = None;
@@ -78,6 +86,8 @@ void X11Window::init(const std::string& name){
 
   disp_ = XOpenDisplay(0);
   screen_ = DefaultScreen(disp_);
+  //a key held down repeats its press only, as on the other systems, not its release, too
+  XkbSetDetectableAutoRepeat(disp_, True, nullptr);
 
   //the render device may need a particular visual for its context
   XVisualInfo templ;
@@ -453,6 +463,60 @@ void X11Window::show(bool doit){
   else
     XUnmapWindow(disp_, win_);
   AppWindow::show(doit);
+}
+
+bool X11Window::holdMouse(bool doit){
+  if (!win_)
+    return false;
+  if (!doit){
+    holdsMouse_ = false;
+    XUngrabPointer(disp_, CurrentTime);
+    XFlush(disp_);
+    return true;
+  }
+  if (XGrabPointer(disp_, win_, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync, GrabModeAsync,
+    win_, None, CurrentTime) != GrabSuccess)
+    return false;
+  holdsMouse_ = true;
+  //where it is now
+  Window root, child;
+  int rootX, rootY;
+  unsigned buttons;
+  XQueryPointer(disp_, win_, &root, &child, &rootX, &rootY, &mouseX_, &mouseY_, &buttons);
+  warping_ = false;
+  warpBack();
+  return true;
+}
+
+void X11Window::warpBack(){
+  int middleX = getWidth()/2, middleY = getHeight()/2;
+  if (warping_ || (std::abs(mouseX_-middleX) <= getWidth()/4 && std::abs(mouseY_-middleY) <= getHeight()/4))
+    return;
+  warping_ = true;
+  warpX_ = middleX;
+  warpY_ = middleY;
+  XWarpPointer(disp_, None, win_, 0, 0, 0, 0, middleX, middleY);
+  XFlush(disp_);
+}
+
+bool X11Window::mouseMoved(int x, int y){
+  if (!holdsMouse_)
+    return false;
+  int dx = x-mouseX_, dy = y-mouseY_;
+  //the way back isn't the player's: the first place nearer to the middle than
+  //to the last one. What they moved before it is reported before it, and what
+  //they moved since may be in the same event
+  if (warping_ && std::abs(x-warpX_)+std::abs(y-warpY_) < std::abs(dx)+std::abs(dy)){
+    warping_ = false;
+    dx = x-warpX_;
+    dy = y-warpY_;
+  }
+  mouseX_ = x;
+  mouseY_ = y;
+  Input::Mouse::instance()->motion(dx, dy);
+  //back before it comes to the window's border, where it would stop
+  warpBack();
+  return true;
 }
 
 void X11Window::setTitle(const std::string& title){

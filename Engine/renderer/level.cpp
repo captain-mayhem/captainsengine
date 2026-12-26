@@ -53,6 +53,40 @@ std::string slashes(std::string path){
   return path;
 }
 
+//! a level's node as Level::addScene puts it into another level: its materials by their names there, and nothing of the bake
+JsonValue sceneNodeJson(const JsonValue& node, const std::map<std::string, std::string>& materials){
+  JsonValue json = JsonValue::object();
+  for (const auto& member : node.getMembers()){
+    if (member.first == "lightmap")
+      continue;
+    JsonValue& value = json.set(member.first, member.second);
+    if (member.first == "children"){
+      value = JsonValue::array();
+      for (const JsonValue& child : member.second.getElements())
+        value.append(sceneNodeJson(child, materials));
+    }
+    else if (member.first == "materials"){
+      value = JsonValue::array();
+      for (JsonValue slot : member.second.getElements()){
+        auto found = materials.find(slot["material"].getString());
+        if (found != materials.end())
+          slot.set("material", found->second);
+        value.append(slot);
+      }
+    }
+    else if (member.first == "camera")
+      value.set("start", false);
+    else if (member.first == "light"){
+      value = JsonValue::object();
+      for (const auto& setting : member.second.getMembers()){
+        if (setting.first != "mobility" && setting.first != "shadowMask")
+          value.set(setting.first, setting.second);
+      }
+    }
+  }
+  return json;
+}
+
 //! a transformation's number to 6 digits, so that reading and writing a file again keeps it as it is
 /*! (A pose made from a matrix differs from the one the matrix was made of
     in the last bits.) */
@@ -324,6 +358,7 @@ void Level::clear(){
     delete node;
   }
   mInfos.clear();
+  mScenes.clear();
   mMaterials.clear();
   mScript.clear();
   mTypesFile.clear();
@@ -718,6 +753,46 @@ SceneNode* Level::addModel(const std::string& file, SceneNode* parent, std::stri
   else
     mScene.addNode(node);
   return node;
+}
+
+SceneNode* Level::addScene(const std::string& file, SceneNode* parent, std::string* error){
+  std::string path = slashes(file);
+  std::unique_ptr<JsonValue>& nodes = mScenes[path];
+  if (!nodes){
+    std::string text;
+    std::string reason;
+    JsonValue json;
+    if (!Assets::loadText(path, text))
+      reason = "cannot read "+path;
+    else if (!JsonValue::parse(text, json, &reason))
+      reason = path+": "+reason;
+    else if (json["format"].getString() != FORMAT || json["version"].getInt() > FILE_VERSION)
+      reason = path+": not a level file of this version";
+    if (!reason.empty()){
+      mScenes.erase(path);
+      if (error)
+        *error = reason;
+      return nullptr;
+    }
+    //its materials may have names that this level's have, too
+    std::map<std::string, std::string> names;
+    for (const JsonValue& entry : json["materials"].getElements()){
+      Material* material = addMaterial(entry["name"].getString());
+      std::string name = material->getName();
+      materialFromJson(*material, entry);
+      renameMaterial(material, name);
+      names[entry["name"].getString()] = name;
+    }
+    nodes.reset(new JsonValue(JsonValue::array()));
+    for (const JsonValue& node : json["nodes"].getElements())
+      nodes->append(sceneNodeJson(node, names));
+  }
+  std::string name = path.substr(path.find_last_of('/')+1);
+  SceneNode* root = addEmpty(name.substr(0, name.find_last_of('.')), parent);
+  for (const JsonValue& node : nodes->getElements())
+    nodeFromJson(node, root);
+  updateLights();
+  return root;
 }
 
 SceneNode* Level::addEmpty(const std::string& name, SceneNode* parent){

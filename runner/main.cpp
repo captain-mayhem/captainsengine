@@ -17,7 +17,10 @@
 //   window's size and the screen's scaling have no part in it
 // --verbose: also prints what the engine traces besides warnings and errors
 //
-// It prints to the standard output, and returns 0, or 1 if the game
+// Written frames are the same every time: the scripts' random numbers, too.
+//
+// It prints to the standard output (also what the scripts print; their errors
+// are marked as the engine's: "ERROR: scripts/hero.lua:12: ..."), and returns 0, or 1 if the game
 // couldn't be started or a frame not be written, or 2 for a wrong command
 // line.
 
@@ -41,6 +44,7 @@
 #include "game/game.h"
 #include "image/image.h"
 #include "input/keyboard.h"
+#include "input/mouse.h"
 #include "io/TraceManager.h"
 #include "io/Tracing.h"
 #include "platform/assets.h"
@@ -49,6 +53,8 @@
 #include "system/application.h"
 #include "system/engine.h"
 #include "window/window.h"
+
+TR_CHANNEL(CGE_Runner);
 
 namespace{
 
@@ -149,7 +155,29 @@ public:
       fail(error);
   }
   //the keys are the game's: Escape doesn't quit
-  void onKeyDown(int key) override {}
+  void onKeyDown(int key) override {onKey(key, true);}
+  void onKeyUp(int key) override {onKey(key, false);}
+  void onMouseDown(int x, int y, int button) override {onButton(x, y, button, true);}
+  void onMouseUp(int x, int y, int button) override {onButton(x, y, button, false);}
+  //the second press; the game gets presses only
+  void onDoubleClick(int x, int y, int button) override {onButton(x, y, button, true);}
+  void onMouseMove(int x, int y, int buttons) override{
+    CGE::Vec2i pos = CGE::Engine::instance()->getVirtualScreen().toWindow(x, y);
+    //the first place is no motion
+    mGame.getInput().mouseMotion(pos.x, pos.y, mMouseKnown ? pos.x-mMouse.x : 0, mMouseKnown ? pos.y-mMouse.y : 0);
+    mMouse = pos;
+    mMouseKnown = true;
+  }
+  void onMouseMotion(double dx, double dy) override{
+    mGame.getInput().mouseMotion(mMouse.x, mMouse.y, dx, dy);
+    //where it is freed isn't a motion either
+    mMouseKnown = false;
+  }
+  void onMouseWheel(int x, int y, int delta) override{
+    CGE::Vec2i pos = CGE::Engine::instance()->getVirtualScreen().toWindow(x, y);
+    mGame.getInput().mouseWheel(delta > 0, pos.x, pos.y);
+  }
+  void onPause() override {mGame.getInput().releaseAll();}
 
   //! what the program returns
   int getExitCode() const {return mExitCode;}
@@ -157,11 +185,18 @@ public:
 private:
   void fail(const std::string& reason, int exitCode = 1);
   void writeFrame();
+  void onKey(int key, bool pressed);
+  void onButton(int x, int y, int button, bool pressed);
+  //! what the scripts want of the mouse and the program
+  void applyWishes();
 
   Options mOptions;
   CGE::Game mGame;
   std::string mLostLevel;
   int mFrame = 0;
+  //where the mouse was last, in the window's pixels
+  CGE::Vec2i mMouse;
+  bool mMouseKnown = false;
   //1 until the game runs, so that an engine that doesn't start counts, too
   int mExitCode = 1;
   bool mInteractive = false;
@@ -177,6 +212,27 @@ void RunnerApp::fail(const std::string& reason, int exitCode){
   CGE::Engine::instance()->requestShutdown();
 }
 
+void RunnerApp::onKey(int key, bool pressed){
+  const Input::Keyboard* keyboard = Input::Keyboard::instance();
+  mGame.getInput().key(keyboard->getLabel(key), keyboard->getPlace(key), pressed);
+}
+
+void RunnerApp::onButton(int x, int y, int button, bool pressed){
+  CGE::Vec2i pos = CGE::Engine::instance()->getVirtualScreen().toWindow(x, y);
+  const char* name = button == MB_LEFT ? "Left" : button == MB_RIGHT ? "Right" : "Middle";
+  mGame.getInput().mouseButton(name, pressed, pos.x, pos.y);
+}
+
+void RunnerApp::applyWishes(){
+  using MouseMode = CGE::GameInput::MouseMode;
+  MouseMode mode = mGame.getInput().getMouseMode();
+  Input::Mouse* mouse = Input::Mouse::instance();
+  mouse->setCaptured(mode == MouseMode::Captured);
+  mouse->showCursor(mode == MouseMode::Visible);
+  if (mGame.isQuitting())
+    CGE::Engine::instance()->requestShutdown();
+}
+
 void RunnerApp::init(int argc, char** argv){
   mInteractive = argc <= 1;
   std::string error;
@@ -185,6 +241,24 @@ void RunnerApp::init(int argc, char** argv){
   std::string project = mOptions.project;
   if (project.empty() && !CGE::Assets::exists(CGE::ProjectSettings::FILE_NAME) && CGE::Assets::exists("game.zip"))
     project = "game.zip";
+  mGame.setOutput([](CGE::GameScripts::Message type, const std::string& text){
+    TR_USE(CGE_Runner);
+    using Message = CGE::GameScripts::Message;
+#if defined(ANDROID)
+    //the log is all there is
+    if (type == Message::Error)
+      TR_ERROR("%s", text.c_str());
+    else if (type == Message::Warning)
+      TR_WARN("%s", text.c_str());
+    else
+      TR_INFO("%s", text.c_str());
+#else
+    printf("%s%s\n", type == Message::Error ? "ERROR: " : type == Message::Warning ? "WARNING: " : "", text.c_str());
+    fflush(stdout);
+#endif
+  });
+  if (!mOptions.framesFolder.empty())
+    mGame.setRandomSeed(1);
   if (!mGame.open(project, &error))
     return fail(error);
   if (!mGame.start(mOptions.level, &error))
@@ -237,6 +311,7 @@ void RunnerApp::render(){
     return;
   }
   mGame.advance((std::min)(engine->getFrameInterval(), MAX_FRAME_TIME));
+  applyWishes();
   CGE::Gfx::RenderDevice* device = engine->getRenderDevice();
   CGE::Gfx::PassDesc pass;
   pass.clearColor = {0.3f, 0.3f, 0.3f, 1};

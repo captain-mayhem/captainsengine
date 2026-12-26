@@ -65,6 +65,7 @@ ADD_LIBRARY(Engine ${CGE_LIBRARY_TYPE}
 	${Engine_audio_HDRS}
 	${Engine_audio_internal_HDRS}
 	${Engine_game_HDRS}
+	${Engine_game_internal_HDRS}
 	${Engine_image_HDRS}
 	${Engine_import_HDRS}
 	${Engine_input_HDRS}
@@ -230,7 +231,7 @@ endif()
 SOURCE_GROUP("audio" FILES ${Engine_audio_SRCS})
 SOURCE_GROUP("audio" FILES ${Engine_audio_HDRS} ${Engine_audio_internal_HDRS})
 SOURCE_GROUP("game" FILES ${Engine_game_SRCS})
-SOURCE_GROUP("game" FILES ${Engine_game_HDRS})
+SOURCE_GROUP("game" FILES ${Engine_game_HDRS} ${Engine_game_internal_HDRS})
 SOURCE_GROUP("image" FILES ${Engine_image_SRCS})
 SOURCE_GROUP("image" FILES ${Engine_image_HDRS})
 SOURCE_GROUP("import" FILES ${Engine_import_SRCS})

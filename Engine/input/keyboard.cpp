@@ -102,6 +102,12 @@ void Keyboard::text(const char* utf8, size_t length){
   }
 }
 
+void Keyboard::releaseAll(){
+  const std::list<int> keys = pressedKeys_;
+  for (int key : keys)
+    keyUp(key);
+}
+
 bool Keyboard::isPressed(int key) const{
   for (int pressed : pressedKeys_){
     if (pressed == key)

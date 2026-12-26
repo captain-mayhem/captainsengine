@@ -9,7 +9,9 @@
 #include "../renderer/camera.h"
 #include "../renderer/gfxtypes.h"
 #include "../renderer/level.h"
+#include "input.h"
 #include "project.h"
+#include "scripts.h"
 
 namespace CGE{
 
@@ -25,7 +27,9 @@ class RenderTarget;
 /*! What the runner (CGERunner) runs. The project is a folder or a zip of
     one, which becomes the assets' root (Assets) until close; its levels name
     their models relative to it. The time goes on only by advance, so the
-    same calls give the same game. */
+    same calls and the same input (getInput) give the same game, if the
+    random numbers are the same, too (setRandomSeed). The level's Lua
+    scripts run (GameScripts). */
 class CGE_API Game{
 public:
   Game();
@@ -42,9 +46,14 @@ public:
   void close();
   const ProjectSettings& getSettings() const {return mSettings;}
   bool hasProjectFile() const {return mHasProjectFile;}
+  //! where the scripts' messages go: what they print, and their errors
+  void setOutput(const GameScripts::Output& output) {mScripts.setOutput(output);}
+  //! the scripts get the same random numbers each time, for the next open; 0 (the default): others each time
+  void setRandomSeed(unsigned seed) {mSeed = seed;}
 
   //! starts a level (an asset, or an absolute path) from its beginning; empty: the project's main level
-  /*! False (with the reason) if it can't be read. What the level had to
+  /*! False (with the reason) if it can't be read; the level before it goes on
+      then. What the level had to
       leave out is in getLevel().getWarnings(). */
   bool start(const std::string& level = "", std::string* error = nullptr);
   //! ends the level and frees its models and textures; the project stays open. Before the render device goes or is lost
@@ -52,8 +61,13 @@ public:
   //! the level's file, as start was given it; empty without a level
   const std::string& getLevelFile() const {return mLevelFile;}
   Level& getLevel() {return *mLevel;}
+  //! what the player does, for the next step
+  GameInput& getInput() {return mInput;}
+  //! a script ended the game (Game.quit)
+  bool isQuitting() const {return mScripts.isQuitting();}
 
-  //! the time goes on by dt seconds: the physics steps that are due, then one step of the game
+  //! the time goes on by dt seconds: the input, the physics steps that are due, then one step of the game
+  /*! A level that a script asked for starts at the end. */
   void advance(double dt);
   //! the time since start, in seconds
   double getTime() const {return mTime;}
@@ -85,6 +99,9 @@ private:
   Camera mCamera;
   double mTime;
   long long mPhysicsSteps;
+  unsigned mSeed;
+  GameInput mInput;
+  GameScripts mScripts;
   std::unique_ptr<ForwardRenderer> mRenderer;
   bool mResources;
   //! capture's targets: the one drawn into, and with multisampling the one it is resolved into

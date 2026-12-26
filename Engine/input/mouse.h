@@ -66,6 +66,17 @@ namespace Input{
     inline bool isGuiClick() {return gui_click_;}
     //! show the cursor
     void showCursor(bool visible);
+    //! keeps the mouse in the window, hidden, and reports how far it moves instead of where it is
+    /*! IApplication::onMouseMotion gets the motion then, onMouseMove nothing.
+        The mouse is free while another window has the focus. A browser only
+        captures it after a click or a key press on the page, and lets it go
+        with Escape; the next click captures it again. Nothing on Android. */
+    void setCaptured(bool captured);
+    inline bool isCaptured() const {return captured_;}
+    //! the captured mouse moved by dx, dy window pixels (from the window code)
+    void motion(double dx, double dy);
+    //! the window got the focus or lost it (from the window code)
+    void focus(bool focused);
     //! set the mouse position in virtual coordinates
     void setMousePos(int x, int y);
     //! is the mouse visible
@@ -91,6 +102,11 @@ namespace Input{
     int lastPressButton_;
     //! the time of that press
     double lastPressTime_;
+    //! the mouse is captured, and whether the platform holds it now
+    bool captured_;
+    bool holding_;
+    //! takes hold of the mouse or lets it go
+    void hold(bool doit);
 #ifdef LINUX
     //! app has graphics context
     bool graphics_;

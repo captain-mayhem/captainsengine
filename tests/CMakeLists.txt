@@ -30,6 +30,7 @@ add_executable(cge_tests
 	test_renderdevice.cpp
 	test_screentransition.cpp
 	test_services.cpp
+	test_scripts.cpp
 	test_settings.cpp
 	test_shadows.cpp
 	test_skin.cpp

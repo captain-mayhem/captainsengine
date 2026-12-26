@@ -34,6 +34,8 @@ Mouse::Mouse(){
   lastPressButton_ = 0;
   lastPressTime_ = 0;
   gui_click_ = false;
+  captured_ = false;
+  holding_ = false;
 #ifdef LINUX
   graphics_ = false;
 #endif
@@ -153,6 +155,9 @@ void Mouse::press(int x, int y, int button){
 }
 
 void Mouse::move(int x, int y, int buttons){
+  //it is hidden and stays where it is
+  if (holding_)
+    return;
   //map to virtual resolution
   if (!CGE::Engine::instance())
     return;
@@ -176,6 +181,34 @@ void Mouse::wheel(int x, int y, int delta){
     return;
   if (CGE::IApplication* app = CGE::Engine::instance()->getApplication())
     app->onMouseWheel(mousePos_.x, mousePos_.y, delta);
+}
+
+void Mouse::setCaptured(bool captured){
+  if (captured_ == captured)
+    return;
+  captured_ = captured;
+  showCursor(!captured);
+  hold(captured);
+}
+
+void Mouse::focus(bool focused){
+  if (captured_)
+    hold(focused);
+}
+
+void Mouse::hold(bool doit){
+#if !defined(ANDROID)
+  if (holding_ == doit || !CGE::Engine::instance() || !CGE::Engine::instance()->getWindow())
+    return;
+  holding_ = CGE::Engine::instance()->getWindow()->holdMouse(doit) && doit;
+#endif
+}
+
+void Mouse::motion(double dx, double dy){
+  if (!holding_ || (dx == 0 && dy == 0))
+    return;
+  if (CGE::IApplication* app = CGE::Engine::instance()->getApplication())
+    app->onMouseMotion(dx, dy);
 }
 
 void Mouse::showCursor(bool visible){

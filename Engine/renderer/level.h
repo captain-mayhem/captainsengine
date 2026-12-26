@@ -35,8 +35,8 @@ class SceneNode;
     .obj), plain nodes that group others or mark places, and lights, whose
     lights are the scene's (placed by updateLights). Every level node has
     its name, its transformation and the game's properties (keys and
-    values) and a script (text, e.g. Lua, that the game runs; the level
-    has one too). A model's own nodes below its copy aren't level nodes; level
+    values) and a script (the path of a .lua file, an asset, that Game runs;
+    the level has one too). A model's own nodes below its copy aren't level nodes; level
     nodes added below a model come after them.
 
     Shadows: a light may cast them (Light::setCastShadows, with its bias
@@ -112,7 +112,7 @@ public:
     std::map<int, Material*> materials;
     //! the game's data, in their order
     std::vector<std::pair<std::string, std::string>> properties;
-    //! the node's logic, e.g. Lua source, kept as text for the game to run
+    //! the node's logic: the path of its .lua file (an asset), which Game runs; empty for none
     std::string script;
   };
   //! the version save writes; load reads it and the ones before
@@ -137,7 +137,7 @@ public:
   JsonValue toJson() const;
   //! the level from a JSON document, in place of its nodes and materials; false if it isn't a level
   bool fromJson(const JsonValue& json, std::string* error = nullptr);
-  //! the level's own logic, e.g. Lua source, kept as text for the game to run (see NodeInfo::script)
+  //! the level's own logic: the path of its .lua file (see NodeInfo::script)
   const std::string& getScript() const {return mScript;}
   void setScript(const std::string& script) {mScript = script;}
   //! what the last load or fromJson left out
@@ -149,6 +149,13 @@ public:
   //! adds a copy of a model file's root (loaded once, loadModelFile) below parent (nullptr: at the top)
   /*! Named after the file; nullptr if it can't be loaded. */
   SceneNode* addModel(const std::string& file, SceneNode* parent = nullptr, std::string* error = nullptr);
+  //! adds the nodes of another level file (an asset, read once) below a new plain node named after the file
+  /*! With the materials of its own that they draw; their scripts and
+      properties stay. What belongs to the whole level isn't taken over: its
+      script, sky light, lightmaps and probes, and its changes to the models'
+      materials. No camera of it is the start camera, and its lights are
+      real-time ones. nullptr if it can't be read. */
+  SceneNode* addScene(const std::string& file, SceneNode* parent = nullptr, std::string* error = nullptr);
   //! adds a plain node
   SceneNode* addEmpty(const std::string& name, SceneNode* parent = nullptr);
   //! adds a light (white; a point light reaching about 20 units, a spot light of 30 degrees)
@@ -297,6 +304,8 @@ private:
   JsonValue nodeToJson(const SceneNode* node) const;
   SceneNode* nodeFromJson(const JsonValue& json, SceneNode* parent);
   Scene mScene;
+  //! the nodes of the level files added by addScene, drawing this level's copies of their materials
+  std::map<std::string, std::unique_ptr<JsonValue>> mScenes;
   std::map<const SceneNode*, NodeInfo> mInfos;
   std::map<std::string, std::unique_ptr<ModelFile>> mModelFiles;
   //! the model files' materials as the files have them

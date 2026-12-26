@@ -223,7 +223,8 @@ TEST_F(GameFiles, OpensAFolderItsProjectFileAndAZip){
     EXPECT_FLOAT_EQ(1.5f, game.getLevel().findNode("Square")->getTrafo().getTranslation().x);
     EXPECT_FALSE(game.start("levels/none.json", &error));
     EXPECT_NE(std::string::npos, error.find("levels/none.json")) << error;
-    EXPECT_EQ("", game.getLevelFile());
+    //the one that runs goes on
+    EXPECT_EQ("levels/right.json", game.getLevelFile());
   }
 }
 

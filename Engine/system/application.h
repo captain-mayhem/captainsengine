@@ -65,6 +65,8 @@ public:
   virtual void onDoubleClick(int x, int y, int button) {}
   //! the mouse moved to (x,y)
   virtual void onMouseMove(int x, int y, int buttons) {}
+  //! the captured mouse (Input::Mouse::setCaptured) moved by dx, dy window pixels
+  virtual void onMouseMotion(double dx, double dy) {}
   //! the mouse wheel turned by delta notches at (x,y)
   virtual void onMouseWheel(int x, int y, int delta) {}
 

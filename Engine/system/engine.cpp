@@ -699,6 +699,8 @@ void Engine::processEvents(){
         Input::Mouse::instance()->buttonUp(event.xbutton.x, event.xbutton.y, event.xbutton.button);
       break;
     case MotionNotify:
+      if (win->mouseMoved(event.xmotion.x, event.xmotion.y))
+        break;
       ImGui_ImplCGE_Platform_AddMousePos((float)event.xmotion.x, (float)event.xmotion.y);
       Input::Mouse::instance()->move(event.xmotion.x, event.xmotion.y, event.xmotion.state);
       break;
@@ -709,11 +711,17 @@ void Engine::processEvents(){
       if (win->getInputContext())
         XSetICFocus(win->getInputContext());
       ImGui_ImplCGE_Platform_AddFocus(true);
+      Input::Mouse::instance()->focus(true);
       break;
     case FocusOut:
       if (win->getInputContext())
         XUnsetICFocus(win->getInputContext());
       ImGui_ImplCGE_Platform_AddFocus(false);
+      //a grab (the window manager's, too) takes the focus only for a moment
+      if (event.xfocus.mode != NotifyGrab){
+        Input::Mouse::instance()->focus(false);
+        Input::Keyboard::instance()->releaseAll();
+      }
       break;
     case ClientMessage:
       if (win->isCloseRequest(event))

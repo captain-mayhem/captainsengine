@@ -86,6 +86,11 @@ LRESULT CALLBACK messageLoop(HWND wnd, UINT msg, WPARAM wparam, LPARAM lparam){
       }
       CGE::Engine::instance()->resume();
       CGE::Engine::instance()->resize(LOWORD(lparam), HIWORD(lparam));
+      //a captured mouse is kept in the window's middle, which is elsewhere now
+      if (Input::Mouse::instance() && GetFocus() == wnd){
+        Input::Mouse::instance()->focus(false);
+        Input::Mouse::instance()->focus(true);
+      }
       //draw the new size right away instead of stretching the old frame
       if (inSizeMove)
         CGE::Engine::instance()->runModalFrame();
@@ -135,8 +140,11 @@ LRESULT CALLBACK messageLoop(HWND wnd, UINT msg, WPARAM wparam, LPARAM lparam){
       Input::Keyboard::instance()->keyUp((int)wparam);
       return 0;
       break;
-    //Alt and F10 (only for ImGui); DefWindowProc keeps Alt+F4 working
+    //Alt and F10; DefWindowProc keeps Alt+F4 working
     case WM_SYSKEYDOWN:
+      //Alt itself and F10 are keys like others; what is pressed with Alt isn't
+      if (wparam == VK_MENU || wparam == VK_F10)
+        Input::Keyboard::instance()->keyDown((int)wparam);
       //Alt+Enter toggles fullscreen
       if (wparam == VK_RETURN && (lparam & (1 << 29))){
         WindowsWindow* window = engineWindow();
@@ -145,6 +153,9 @@ LRESULT CALLBACK messageLoop(HWND wnd, UINT msg, WPARAM wparam, LPARAM lparam){
         return 0;
       }
       imguiKey(wparam, true);
+      //it would open the window's menu, which keeps the keys to itself
+      if (wparam == VK_F10)
+        return 0;
       break;
     //Alt+Enter would beep
     case WM_SYSCHAR:
@@ -153,13 +164,51 @@ LRESULT CALLBACK messageLoop(HWND wnd, UINT msg, WPARAM wparam, LPARAM lparam){
       break;
     case WM_SYSKEYUP:
       imguiKey(wparam, false);
+      //also of a key that was pressed before Alt
+      if (Input::Keyboard::instance()->isPressed((int)wparam))
+        Input::Keyboard::instance()->keyUp((int)wparam);
+      //so would these
+      if (wparam == VK_MENU || wparam == VK_F10)
+        return 0;
       break;
     case WM_SETFOCUS:
       ImGui_ImplCGE_Platform_AddFocus(true);
+      if (Input::Mouse::instance())
+        Input::Mouse::instance()->focus(true);
       break;
     case WM_KILLFOCUS:
       ImGui_ImplCGE_Platform_AddFocus(false);
+      if (Input::Mouse::instance())
+        Input::Mouse::instance()->focus(false);
+      if (Input::Keyboard::instance())
+        Input::Keyboard::instance()->releaseAll();
       break;
+    //the captured mouse's motion (holdMouse)
+    case WM_INPUT:{
+      RAWINPUT input;
+      UINT size = sizeof(input);
+      if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+          input.header.dwType == RIM_TYPEMOUSE && Input::Mouse::instance()){
+        const RAWMOUSE& mouse = input.data.mouse;
+        if (!(mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+          Input::Mouse::instance()->motion(mouse.lLastX, mouse.lLastY);
+        else{
+          //a remote desktop or a virtual machine gives places, of 65536 across the screen
+          bool all = (mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+          double x = mouse.lLastX*(double)GetSystemMetrics(all ? SM_CXVIRTUALSCREEN : SM_CXSCREEN)/65536;
+          double y = mouse.lLastY*(double)GetSystemMetrics(all ? SM_CYVIRTUALSCREEN : SM_CYSCREEN)/65536;
+          static double lastX = 0, lastY = 0;
+          static bool known = false;
+          if (known)
+            Input::Mouse::instance()->motion(x-lastX, y-lastY);
+          lastX = x;
+          lastY = y;
+          known = true;
+        }
+      }
+      //DefWindowProc frees it
+      break;
+    }
     //UTF-16 (the window is a Unicode window); a character beyond the BMP
     //comes as two messages
     case WM_CHAR:{
@@ -439,6 +488,32 @@ void WindowsWindow::show(bool doit){
   else
     ShowWindow(handle_, SW_HIDE);
   AppWindow::show(doit);
+}
+
+bool WindowsWindow::holdMouse(bool doit){
+  if (!handle_ || (doit && GetFocus() != handle_))
+    return false;
+  RAWINPUTDEVICE device;
+  //the generic mouse
+  device.usUsagePage = 1;
+  device.usUsage = 2;
+  device.dwFlags = doit ? 0 : RIDEV_REMOVE;
+  device.hwndTarget = doit ? handle_ : nullptr;
+  if (!RegisterRawInputDevices(&device, 1, sizeof(device)) && doit)
+    return false;
+  if (!doit){
+    ClipCursor(nullptr);
+    return true;
+  }
+  //the cursor stays in the window's middle, so that a click is the window's
+  RECT client;
+  GetClientRect(handle_, &client);
+  POINT middle = {(client.left+client.right)/2, (client.top+client.bottom)/2};
+  ClientToScreen(handle_, &middle);
+  SetCursorPos(middle.x, middle.y);
+  RECT point = {middle.x, middle.y, middle.x+1, middle.y+1};
+  ClipCursor(&point);
+  return true;
 }
 
 void WindowsWindow::setTitle(const std::string& title){

@@ -1365,6 +1365,9 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
   if (!script.isNull()){
     Ref ref = resolve(script, in, inFile);
     properties.set("script", ref.file.empty() ? script.toText() : resOf(ref.file));
+    // the Lua file it is ported to by hand, at the same place among the assets
+    if (ref.file.size() > 3 && ref.file.compare(ref.file.size() - 3, 3, ".gd") == 0)
+      n.json.set("script", assetFolder_ + ref.file.substr(0, ref.file.size() - 3) + ".lua");
   }
   if (!node.property("visible").getBool(true))
     note(level_, "the node " + name + " is hidden in Godot: shown here");
@@ -1570,7 +1573,7 @@ JsonValue ProjectImport::writeLevelNode(size_t index){
   if (j.has("model"))
     json.set("model", j["model"]);
   setTransform(json, node.local);
-  for (const char* member : {"light", "camera", "properties"}){
+  for (const char* member : {"light", "camera", "script", "properties"}){
     if (j.has(member))
       json.set(member, j[member]);
   }

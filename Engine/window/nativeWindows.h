@@ -34,6 +34,8 @@ public:
 
   virtual void show(bool doit) override;
 
+  bool holdMouse(bool doit) override;
+
   virtual void setTitle(const std::string& title) override;
 protected:
   //! sizes the window to its windowed size and centres it on its monitor's work area

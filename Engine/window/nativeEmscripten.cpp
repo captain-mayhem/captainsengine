@@ -182,6 +182,12 @@ void tapKey(int key){
 
 // --- mouse ---
 
+//! whether the browser holds the mouse for the page
+bool pointerLocked(){
+  EmscriptenPointerlockChangeEvent status;
+  return emscripten_get_pointerlock_status(&status) == EMSCRIPTEN_RESULT_SUCCESS && status.isActive;
+}
+
 //! on the whole page, so a drag that leaves the canvas still ends
 EM_BOOL onMouseDown(int, const EmscriptenMouseEvent* event, void*){
   EmscriptenWindow* wnd = activeWindow();
@@ -194,6 +200,9 @@ EM_BOOL onMouseDown(int, const EmscriptenMouseEvent* event, void*){
   if (!wnd->contains(x, y))
     return EM_FALSE;
   modifiers(event->ctrlKey, event->shiftKey, event->altKey, event->metaKey);
+  //the browser let a captured mouse go (Escape): a click takes it again
+  if (Input::Mouse::instance()->isCaptured() && !pointerLocked())
+    wnd->holdMouse(true);
   press(x, y, button);
   return EM_TRUE;
 }
@@ -214,6 +223,13 @@ EM_BOOL onMouseMove(int, const EmscriptenMouseEvent* event, void*){
   EmscriptenWindow* wnd = activeWindow();
   if (!wnd)
     return EM_FALSE;
+  if (Input::Mouse::instance()->isCaptured()){
+    //CSS pixels to the canvas' own
+    double ratio = emscripten_get_device_pixel_ratio();
+    if (pointerLocked())
+      Input::Mouse::instance()->motion(event->movementX*ratio, event->movementY*ratio);
+    return EM_FALSE;
+  }
   int x, y;
   wnd->toWindow(event->clientX, event->clientY, x, y);
   if (!wnd->contains(x, y) && buttonState == 0){
@@ -337,6 +353,8 @@ EM_BOOL onKeyDown(int, const EmscriptenKeyboardEvent* event, void*){
   modifiers(event->ctrlKey, event->shiftKey, event->altKey, event->metaKey);
   int key = (int)event->keyCode;
   if (key != 0){
+    //with Shift, the character isn't the one printed on the key
+    Input::Keyboard::instance()->setBrowserNames(key, event->shiftKey ? "" : event->key, event->code);
     ImGui_ImplCGE_Platform_AddKey(key, true);
     Input::Keyboard::instance()->keyDown(key);
   }
@@ -365,6 +383,9 @@ EM_BOOL onKeyUp(int, const EmscriptenKeyboardEvent* event, void*){
 EM_BOOL onFocus(int type, const EmscriptenFocusEvent*, void*){
   if (activeWindow())
     ImGui_ImplCGE_Platform_AddFocus(type == EMSCRIPTEN_EVENT_FOCUS);
+  //the browser frees the mouse itself
+  if (activeWindow() && type == EMSCRIPTEN_EVENT_BLUR)
+    Input::Keyboard::instance()->releaseAll();
   return EM_FALSE;
 }
 
@@ -500,6 +521,14 @@ void EmscriptenWindow::changeSize(int width, int height){
     canvas.style.width = $1 + "px";
     canvas.style.height = $2 + "px";
   }, canvas_.c_str(), width, height);
+}
+
+bool EmscriptenWindow::holdMouse(bool doit){
+  //only possible in the page's event for a click or a key: asked for now, or in the next one
+  if (doit)
+    return emscripten_request_pointerlock(canvas_.c_str(), EM_TRUE) >= EMSCRIPTEN_RESULT_SUCCESS;
+  emscripten_exit_pointerlock();
+  return true;
 }
 
 void EmscriptenWindow::setTitle(const std::string& title){

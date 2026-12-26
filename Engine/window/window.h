@@ -69,6 +69,8 @@ public:
     height_ = height;
   }
 
+  //! keeps the mouse in the window and reports its motion (Input::Mouse::motion), or lets it go; false if it can't
+  virtual bool holdMouse(bool doit) {return false;}
   virtual void messageBox(const std::string& title, const std::string& message);
 
   virtual void show(bool doit){
