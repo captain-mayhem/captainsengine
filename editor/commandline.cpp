@@ -53,6 +53,12 @@
 //   level's, --probe-spacing the distance between the light probes (1;
 //   0: none), --probe-samples the rays per probe (256), --max-probes the
 //   most probes (32768)
+// --export <project> <platform> <output folder> [--runner <folder>]
+//   makes a game that runs without the editor from a project's folder
+//   (CGE::exportGame), for the platform windows, linux, web or android, and
+//   prints what was left out; --runner is the folder of the platform's
+//   runner (CGERunner with its runner.json; by default the one built or
+//   installed next to the editor, see CGE::findExportRunner)
 
 #include "commandline.h"
 
@@ -68,10 +74,13 @@
 #include <fstream>
 #include <string>
 
+#include "export/exporter.h"
 #include "import/importer.h"
 #include "import/unreal/package.h"
 #include "renderer/level.h"
 #include "renderer/lightbaker.h"
+
+#include "run.h"
 
 namespace{
 
@@ -240,6 +249,33 @@ int importProject(int argc, char** argv, int at){
   return report.errors.empty() ? 0 : 1;
 }
 
+int exportProject(int argc, char** argv, int at){
+  if (at + 3 >= argc){
+    fprintf(stderr, "usage: CGEditor --export <project> <windows|linux|web|android> <output folder> [--runner <folder>]\n");
+    return 2;
+  }
+  CGE::ExportOptions options;
+  options.programFolder = Run::programFolder();
+  options.androidProject = CGE_ANDROID_PROJECT;
+  for (int i = at + 4; i < argc; ++i){
+    if (strcmp(argv[i], "--runner") != 0 || i + 1 >= argc){
+      fprintf(stderr, "unknown option %s\n", argv[i]);
+      return 2;
+    }
+    options.runner = argv[++i];
+  }
+  CGE::ExportReport report;
+  std::string error;
+  if (!CGE::exportGame(argv[at+1], argv[at+2], argv[at+3], options, report, error)){
+    fprintf(stderr, "%s\n", error.c_str());
+    return 1;
+  }
+  for (const std::string& line : report.notes)
+    printf("%s\n", line.c_str());
+  printf("%zu files packed (%.1f MB); the game: %s\n", report.files, report.archiveSize/1048576.0, report.program.c_str());
+  return 0;
+}
+
 int scanProject(const std::string& source){
   CGE::Importer* importer = CGE::findImporter(source);
   if (!importer){
@@ -401,6 +437,15 @@ bool runCommandLine(int argc, char** argv, int& exitCode){
       attachConsole();
 #endif
       exitCode = importProject(argc, argv, i);
+      fflush(stdout);
+      fflush(stderr);
+      return true;
+    }
+    if (strcmp(argv[i], "--export") == 0){
+#ifdef WIN32
+      attachConsole();
+#endif
+      exitCode = exportProject(argc, argv, i);
       fflush(stdout);
       fflush(stderr);
       return true;

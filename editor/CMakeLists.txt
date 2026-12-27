@@ -3,6 +3,7 @@ SET(editor_SRCS
 	camera.cpp
 	commandline.cpp
 	editor.cpp
+	export.cpp
 	graphics.cpp
 	main.cpp
 	menu.cpp
@@ -13,6 +14,7 @@ SET(editor_HDRS
 	camera.h
 	commandline.h
 	editor.h
+	export.h
 	graphics.h
 	menu.h
 	run.h
@@ -32,6 +34,8 @@ SET_TARGET_PROPERTIES(CGEditor PROPERTIES WIN32_EXECUTABLE TRUE)
 ENDIF (${OS} STREQUAL "windows")
 
 cge_copy_runtime(CGEditor)
+# an Android export builds the runner from the sources; without them there is none
+target_compile_definitions(CGEditor PRIVATE CGE_ANDROID_PROJECT="${CaptainsEngine_SOURCE_DIR}/runner/android")
 # Run starts it
 if (TARGET CGERunner)
 	add_dependencies(CGEditor CGERunner)

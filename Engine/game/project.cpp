@@ -154,6 +154,21 @@ JsonValue ProjectSettings::toJson() const{
     entry.set("deadzone", action.deadzone);
   }
   json.set("input", input);
+  //only if there is something to say
+  const Export def;
+  if (json.has("export") || !exports.icon.empty() || !exports.exclude.empty() || !exports.applicationId.empty() ||
+      exports.version != def.version || exports.versionCode != def.versionCode){
+    JsonValue ex = json["export"].isObject() ? json["export"] : JsonValue::object();
+    ex.set("icon", exports.icon);
+    ex.set("applicationId", exports.applicationId);
+    ex.set("version", exports.version);
+    ex.set("versionCode", exports.versionCode);
+    JsonValue exclude = JsonValue::array();
+    for (const std::string& pattern : exports.exclude)
+      exclude.append(pattern);
+    ex.set("exclude", exclude);
+    json.set("export", ex);
+  }
   return json;
 }
 
@@ -179,6 +194,12 @@ bool ProjectSettings::fromJson(const JsonValue& json, std::string* error){
     physicsRate = def.physicsRate;
   gravity = json["gravity"].getFloat(def.gravity);
   environment = Environment::fromJson(json["environment"]);
+  const JsonValue& ex = json["export"];
+  exports.icon = ex["icon"].getString();
+  exports.applicationId = ex["applicationId"].getString();
+  exports.version = ex["version"].getString().empty() ? def.exports.version : ex["version"].getString();
+  exports.versionCode = (std::max)(1, ex["versionCode"].getInt(def.exports.versionCode));
+  readNames(ex["exclude"], exports.exclude);
   actions.clear();
   for (const auto& member : json["input"].getMembers()){
     InputAction action;

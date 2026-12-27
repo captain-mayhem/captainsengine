@@ -9,6 +9,7 @@ add_executable(cge_tests
 	test_audio.cpp
 	test_drawing.cpp
 	test_effects.cpp
+	test_export.cpp
 	test_fbxfile.cpp
 	test_game.cpp
 	test_godotimport.cpp

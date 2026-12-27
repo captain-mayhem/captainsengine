@@ -193,6 +193,14 @@ void Run::stop(){
     lines.back() = {Line::Kind::Editor, "Stopped"};
 }
 
+std::string Run::programFolder(){
+  return ::programFolder().string();
+}
+
+std::string Run::projectFolder(){
+  return ::projectFolder().string();
+}
+
 bool Run::isRunning(){
   return started;
 }

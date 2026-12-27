@@ -11,6 +11,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Captain's Game Engine</title>
+<!-- the data packages a page without ?data= loads: an exported game's -->
+<meta name="cge-packages" content="">
 <style>
   html, body {
     margin: 0;
@@ -127,7 +129,8 @@
   // Loads the data packages from ?data=a,b one after another, then the
   // application's script, so the packages are ready when it starts.
   (function() {
-    var param = new URLSearchParams(location.search).get("data");
+    var meta = document.querySelector("meta[name=cge-packages]");
+    var param = new URLSearchParams(location.search).get("data") || (meta && meta.getAttribute("content"));
     var packages = param ? param.split(",").filter(function(p) { return /^[\w.\-\/]+$/.test(p); }) : [];
     var main = document.getElementById("main-script").content.querySelector("script");
     function load(src, next) {

@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "export.h"
 #include "graphics.h"
 #include "editor.h"
 #include "run.h"
@@ -3147,6 +3148,11 @@ void mainMenu(){
         Run::makeMainLevel();
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The level the project starts with, in project.json");
+      ImGui::Separator();
+      if (ImGui::MenuItem("Export...", nullptr, false, !bakeState.running))
+        Export::open();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The project as a game for Windows, Linux, the web or Android");
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Lighting")){
@@ -3338,6 +3344,7 @@ void Menu::render(){
   ScriptEditor::window();
   messageWindow();
   importWindow();
+  Export::window();
   bakeWindow();
   if (state.showDemo)
     ImGui::ShowDemoWindow(&state.showDemo);
@@ -3367,6 +3374,7 @@ void Menu::release(){
   Run::release();
   stopBake();
   stopImportJob();
+  Export::release();
   preview.player.reset();
   thumbnails.clear();
   ScriptEditor::release();

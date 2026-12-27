@@ -17,6 +17,7 @@ endif()
 option(ENGINE_SINGLE_THREADED "build the engine and its applications without threads" ${ENGINE_SINGLE_THREADED_DEFAULT})
 
 INCLUDE(audio/CMakeLists.txt)
+INCLUDE(export/CMakeLists.txt)
 INCLUDE(game/CMakeLists.txt)
 INCLUDE(image/CMakeLists.txt)
 INCLUDE(import/CMakeLists.txt)
@@ -46,6 +47,7 @@ else()
 endif()
 ADD_LIBRARY(Engine ${CGE_LIBRARY_TYPE}
 	${Engine_audio_SRCS}
+	${Engine_export_SRCS}
 	${Engine_game_SRCS}
 	${Engine_image_SRCS}
 	${Engine_import_SRCS}
@@ -66,6 +68,8 @@ ADD_LIBRARY(Engine ${CGE_LIBRARY_TYPE}
 
 	${Engine_audio_HDRS}
 	${Engine_audio_internal_HDRS}
+	${Engine_export_HDRS}
+	${Engine_export_internal_HDRS}
 	${Engine_game_HDRS}
 	${Engine_game_internal_HDRS}
 	${Engine_image_HDRS}
@@ -233,6 +237,8 @@ endif()
 
 SOURCE_GROUP("audio" FILES ${Engine_audio_SRCS})
 SOURCE_GROUP("audio" FILES ${Engine_audio_HDRS} ${Engine_audio_internal_HDRS})
+SOURCE_GROUP("export" FILES ${Engine_export_SRCS})
+SOURCE_GROUP("export" FILES ${Engine_export_HDRS} ${Engine_export_internal_HDRS})
 SOURCE_GROUP("game" FILES ${Engine_game_SRCS})
 SOURCE_GROUP("game" FILES ${Engine_game_HDRS} ${Engine_game_internal_HDRS})
 SOURCE_GROUP("image" FILES ${Engine_image_SRCS})

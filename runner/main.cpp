@@ -214,7 +214,7 @@ void RunnerApp::fail(const std::string& reason, int exitCode){
   fflush(stdout);
   //started by a double click: nobody sees the output
   if (mInteractive)
-    CGE::Engine::instance()->messageBox(reason, "CGERunner");
+    CGE::Engine::instance()->messageBox(reason, mGame.getSettings().name.empty() ? "CGERunner" : mGame.getSettings().name);
   CGE::Engine::instance()->requestShutdown();
 }
 

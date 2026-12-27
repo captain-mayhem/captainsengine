@@ -94,6 +94,19 @@ public:
     Picture fit(int windowWidth, int windowHeight) const;
   };
 
+  //! what an export (exportGame) needs to know besides
+  struct Export{
+    //! the game's icon, a square PNG or JPEG file in the game's folder; empty: icon.png there, if there is one
+    std::string icon;
+    //! files and folders that don't go into the game, relative to its folder; '*' stands for any characters, '?' for one
+    std::vector<std::string> exclude;
+    //! Android's name for the app, which never changes ("com.company.game")
+    std::string applicationId;
+    //! the version as it is shown, and Android's number, which grows with each release
+    std::string version = "1.0";
+    int versionCode = 1;
+  };
+
   std::string name;
   //! the level the game starts with, relative to the game's folder; empty for none
   std::string mainLevel;
@@ -105,6 +118,7 @@ public:
   std::vector<InputAction> actions;
   //! what levels without an environment of their own are drawn with (Level::setEnvironment); not enabled: none
   Environment environment;
+  Export exports;
 
   //! nullptr if there is no action of that name
   const InputAction* findAction(const std::string& name) const;

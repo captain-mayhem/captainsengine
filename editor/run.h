@@ -16,6 +16,10 @@ public:
   static bool isRunning();
   //! makes the level open the one the project starts with, and a project.json if there is none
   static void makeMainLevel();
+  //! the folder of the editor's program, where the runner is looked for
+  static std::string programFolder();
+  //! the game's folder: the assets' root
+  static std::string projectFolder();
   //! takes in the game's output; every frame, whether the window is shown or not
   static void update();
   //! the console window

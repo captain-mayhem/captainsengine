@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- the engine's renderer needs OpenGL ES 3.0 -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <!-- appCategory game: Android 16 keeps the orientation fixed on large
+         screens; enableOnBackInvokedCallback: back reaches CgeActivity's
+         callback on Android 13 and later -->
+    <application
+        android:label="${gameName}"
+        android:icon="@mipmap/ic_launcher"
+        android:appCategory="game"
+        android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
+        android:theme="@style/Theme.Game">
+
+        <!-- the engine's NativeActivity; the configuration changes don't
+             restart it (the engine checks the window's size every frame),
+             and only one instance runs, since the engine is a singleton -->
+        <activity
+            android:name="de.captain.cge.CgeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="${gameOrientation}"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection">
+            <meta-data android:name="android.app.lib_name" android:value="CGERunner" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
