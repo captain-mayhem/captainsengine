@@ -19,7 +19,7 @@ StreetGenerator::~StreetGenerator(){
 
 }
 
-void StreetGenerator::buildStreets(CGE::OctreeStatic<CGE::SimpleMesh*>& streets){
+void StreetGenerator::buildStreets(){
   MapChunk::Iterator iter = mMap->getStreetNodeIterator();
   while (iter.hasNext()){
     Ptr<MapChunk::Node> currNode = iter.next();
@@ -31,7 +31,7 @@ void StreetGenerator::buildStreets(CGE::OctreeStatic<CGE::SimpleMesh*>& streets)
   iter = mMap->getStreetNodeIterator();
   while (iter.hasNext()){
     Ptr<MapChunk::Node> currNode = iter.next();
-    generateStreetGeometry(currNode, streets);
+    generateStreetGeometry(currNode);
   }
 }
 
@@ -48,7 +48,7 @@ static int compare(const void* a, const void* b){
 void StreetGenerator::reorderGrah(Ptr<MapChunk::Node> node){
   if (node->succs_.empty())
     return;
-  std::pair<float,Ptr<MapChunk::Node> >* nodes = new std::pair<float,Ptr<MapChunk::Node> >[node->succs_.size()];
+  std::vector<std::pair<float,Ptr<MapChunk::Node> > > nodes(node->succs_.size());
   Ptr<MapChunk::Node> first = (Ptr<MapChunk::Node>)node->succs_[0];
   Vec3f v1 = Vec3f(first->mPos - node->mPos);
   v1.normalize();
@@ -61,8 +61,9 @@ void StreetGenerator::reorderGrah(Ptr<MapChunk::Node> node){
     float angle = getAngle(v1,v2,mMap->getNormal());
     nodes[i] = std::pair<float,Ptr<MapChunk::Node> >(angle,second);
   }
-  qsort(nodes, node->succs_.size(), sizeof(std::pair<float,Ptr<MapChunk::Node> >), compare);
-  for (unsigned i = 1; i < node->succs_.size(); ++i){
+  qsort(nodes.data(), nodes.size(), sizeof(std::pair<float,Ptr<MapChunk::Node> >), compare);
+  //the first one, too: a node missing here would be deleted while others still point to it
+  for (unsigned i = 0; i < node->succs_.size(); ++i){
     node->succs_[i] = nodes[i].second;
   }
 }
@@ -128,7 +129,7 @@ Vec3f StreetGenerator::intersectLine(const Vec3f& p1, const Vec3f& dir1, const V
   return p2+dir2*my;
 }
 
-void StreetGenerator::generateStreetGeometry(Ptr<MapChunk::Node> node, CGE::OctreeStatic<CGE::SimpleMesh*>& streets){
+void StreetGenerator::generateStreetGeometry(Ptr<MapChunk::Node> node){
   //generate street crossing geometry
   if (node->succs_.size() >= 3){
     BBox crossingbox;
@@ -140,11 +141,11 @@ void StreetGenerator::generateStreetGeometry(Ptr<MapChunk::Node> node, CGE::Octr
       crossingbox.addPoint(mIntersections[node][i]);
       crossing[2*(i+1)] = streetVertex(node->mPos);
     }
-    SimpleMesh* crossingmesh = new SimpleMesh(*Engine::instance()->getRenderDevice(), crossing, {}, Gfx::PrimitiveType::TriangleStrip);
+    auto crossingmesh = std::make_unique<SimpleMesh>(*Engine::instance()->getRenderDevice(), crossing, std::vector<uint16_t>(), Gfx::PrimitiveType::TriangleStrip);
     Vec3f mx = crossingbox.getMax();
     Vec3f mn = crossingbox.getMin();
     crossingbox = BBox(mn-Vec3f(1,0.1f,1), mx+Vec3f(1,0.1f,1));
-    streets.insert(crossingbox, crossingmesh);
+    mMap->addStreetMesh(crossingbox, std::move(crossingmesh));
   }
 
   //generate street geometry
@@ -171,15 +172,14 @@ void StreetGenerator::generateStreetGeometry(Ptr<MapChunk::Node> node, CGE::Octr
     box.addPoint(er);
     box.addPoint(el);
     std::vector<SimpleMesh::Vertex> vb = {streetVertex(el), streetVertex(sl), streetVertex(er), streetVertex(sr)};
-    SimpleMesh* mesh = new SimpleMesh(*Engine::instance()->getRenderDevice(), vb, {}, Gfx::PrimitiveType::TriangleStrip);
+    auto mesh = std::make_unique<SimpleMesh>(*Engine::instance()->getRenderDevice(), vb, std::vector<uint16_t>(), Gfx::PrimitiveType::TriangleStrip);
     Vec3f mx = box.getMax();
     Vec3f mn = box.getMin();
     box = BBox(mn-Vec3f(1,0.1f,1), mx+Vec3f(1,0.1f,1));
-    streets.insert(box, mesh);
+    mMap->addStreetMesh(box, std::move(mesh));
     mGenerated[std::make_pair(destination,node)] = true;
     mGenerated[std::make_pair(node,destination)] = true;
   }
-  //TODO mechanism to destroy geometry
 }
 
 float StreetGenerator::calculateThinckness(const StreetInfo& info){

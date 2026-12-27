@@ -1,6 +1,9 @@
 #ifndef TERRAIN_H
 #define TERRAIN_H
 
+#include <memory>
+#include <vector>
+
 #include <system/types.h>
 #include <common/OctreeStatic.h>
 #include <physics/physicsworld.h>
@@ -17,6 +20,8 @@ public:
   ~Terrain();
   void generateRandomHeights();
   void generateTerrainChunks(int chunksize);
+  //! deletes the chunks, which have to go before the render device
+  void releaseChunks();
   //! the ground as a static body
   void addTo(CGE::PhysicsWorld& world);
   void render(CGE::Gfx::DrawContext& ctx, const CGE::Camera& cam);
@@ -30,6 +35,8 @@ protected:
   int16 mNumChunksX;
   int16 mNumChunksY;
   CGE::OctreeStatic<TerrainChunk*> mChunks;
+  //! owns the chunks in mChunks
+  std::vector<std::unique_ptr<TerrainChunk>> mChunkList;
 };
 
 #endif

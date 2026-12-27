@@ -48,6 +48,9 @@ void deinit(){
   car = nullptr;
   delete world;
   world = nullptr;
+  //the globals live longer than the render device, their buffers must not
+  map.releaseMeshes();
+  test.releaseChunks();
 }
 
 void render(){
@@ -195,7 +198,7 @@ void OSMRacer::init(int argc, char** argv){
   //mapAdapter.load("testmaps/crossing.map", &map);
   
   StreetGenerator strgen(&map);
-  strgen.buildStreets(map.getStreets());
+  strgen.buildStreets();
 
   activeCam = &cam;
   followCam.setTarget(car);

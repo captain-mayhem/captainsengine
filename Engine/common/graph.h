@@ -32,6 +32,7 @@ public:
   GraphNode(const GraphNode& node);
   virtual ~GraphNode();
 //protected:
+  //! weak, as the predecessors own their successors
   std::vector<Ptr<GraphNode> > preds_;
   std::vector<Ptr<GraphNode> > succs_;
 };

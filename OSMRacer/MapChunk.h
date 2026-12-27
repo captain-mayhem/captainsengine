@@ -2,6 +2,8 @@
 #define MAPCHUNK_H
 
 #include <map>
+#include <memory>
+#include <vector>
 #include "common/octree.h"
 #include "common/OctreeStatic.h"
 #include "common/graph.h"
@@ -51,12 +53,17 @@ public:
   CGE::Vec3f getNormal() {return CGE::Vec3f(0,1,0);}
   Iterator getStreetNodeIterator() {return Iterator(mGraph);}
   void render(CGE::Gfx::DrawContext& ctx, const CGE::Camera* cam);
-  CGE::OctreeStatic<CGE::SimpleMesh*>& getStreets() {return mStreets;}
+  //! takes a piece of the streets' geometry, which lies in the box
+  void addStreetMesh(const CGE::BBox& box, std::unique_ptr<CGE::SimpleMesh> mesh);
+  //! deletes the streets' geometry, which has to go before the render device
+  void releaseMeshes();
 protected:
   static CGE::OctreeStatic<CGE::SimpleMesh*>::TraversalState renderCB(const std::vector<CGE::SimpleMesh*>& values, const CGE::BBox& box, uint8 flags, void* data);
 
   CGE::Graph mGraph;
   CGE::OctreeStatic<CGE::SimpleMesh*> mStreets;
+  //! owns the meshes in mStreets
+  std::vector<std::unique_ptr<CGE::SimpleMesh>> mStreetMeshes;
 };
 
 #endif

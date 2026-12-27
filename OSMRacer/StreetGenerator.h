@@ -5,19 +5,16 @@
 #include "MapChunk.h"
 #include <math/vector.h>
 
-namespace CGE{
-class SimpleMesh;
-}
-
 class StreetGenerator{
 public:
   StreetGenerator(MapChunk* map);
   ~StreetGenerator();
-  void buildStreets(CGE::OctreeStatic<CGE::SimpleMesh*>& streets);
+  //! makes the geometry of the map's streets and adds it to the map
+  void buildStreets();
 protected:
   void reorderGrah(CGE::Ptr<MapChunk::Node> node);
   void calculateIntersections(CGE::Ptr<MapChunk::Node> node);
-  void generateStreetGeometry(CGE::Ptr<MapChunk::Node> node, CGE::OctreeStatic<CGE::SimpleMesh*>& streets);
+  void generateStreetGeometry(CGE::Ptr<MapChunk::Node> node);
   static float getAngle(const CGE::Vec3f& v1, const CGE::Vec3f& v2, const CGE::Vec3f& normal);
   static CGE::Vec3f intersectLine(const CGE::Vec3f& p1, const CGE::Vec3f& dir1, const CGE::Vec3f& p2, const CGE::Vec3f& dir2);
   static float calculateThinckness(const StreetInfo& info);

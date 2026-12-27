@@ -16,10 +16,6 @@ Terrain::Terrain(int16 width, int16 depth, float widthscale, float depthscale, u
 }
 
 Terrain::~Terrain(){
-  //for (int i = 0; i < mNumChunksY; ++i){
-  //  delete [] mChunks[i];
-  //}
-  //delete [] mChunks;
   delete [] mHeightfield;
 }
 
@@ -27,6 +23,11 @@ void Terrain::generateRandomHeights(){
   for (int i = 0; i < mWidth*mDepth; ++i){
     mHeightfield[i] = (uint8)((float)rand()/RAND_MAX*100);
   }
+}
+
+void Terrain::releaseChunks(){
+  mChunks.clear();
+  mChunkList.clear();
 }
 
 void Terrain::generateTerrainChunks(int chunksize){
@@ -41,9 +42,10 @@ void Terrain::generateTerrainChunks(int chunksize){
     //mChunks[j] = new TerrainChunk[mNumChunksX];
     float x = -mWidth*mScale.x/2;
     for (int i = 0; i < mNumChunksX; ++i){
-      TerrainChunk* chunk = new TerrainChunk();
+      auto chunk = std::make_unique<TerrainChunk>();
       chunk->generate(chunksize+1,mScale.x,x,y);
-      mChunks.insert(chunk->getBox(), chunk);
+      mChunks.insert(chunk->getBox(), chunk.get());
+      mChunkList.push_back(std::move(chunk));
       x += chunksize*mScale.x;
     }
     y += chunksize*mScale.z;

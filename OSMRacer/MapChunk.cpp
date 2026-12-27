@@ -37,6 +37,16 @@ void MapChunk::addStreetSegment(MapChunk::NodeRef from, MapChunk::NodeRef to, St
   }
 }
 
+void MapChunk::addStreetMesh(const CGE::BBox& box, std::unique_ptr<CGE::SimpleMesh> mesh){
+  mStreets.insert(box, mesh.get());
+  mStreetMeshes.push_back(std::move(mesh));
+}
+
+void MapChunk::releaseMeshes(){
+  mStreets.clear();
+  mStreetMeshes.clear();
+}
+
 int drawCount;
 namespace{
 struct Traversal{

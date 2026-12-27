@@ -43,6 +43,8 @@ public:
   ~OctreeStatic();
   void init(const CGE::Vec3f& center, const CGE::Vec3f& span, const CGE::Vec3f minspan);    
   bool insert(const CGE::BBox& where, value val);
+  //! removes all values; init has to be called before the next insert
+  void clear();
   void setTraversalCB(TraversalState (*func)(const std::vector<value>& values, const BBox& box, uint8 flags, void* data)) {mTraversalCB = func;}
   void traverse(void* data);
 protected:
@@ -90,7 +92,14 @@ template<typename value>
 void OctreeStatic<value>::init(const CGE::Vec3f& center, const CGE::Vec3f& span, const CGE::Vec3f minspan){
   mBox = CGE::BBox(center-span/2,center+span/2);
   mMinSpan = minspan;
+  delete mRoot;
   mRoot = new Node();
+}
+
+template<typename value>
+void OctreeStatic<value>::clear(){
+  delete mRoot;
+  mRoot = NULL;
 }
 
 template<typename value> 
@@ -146,7 +155,8 @@ typename OctreeStatic<value>::Node* OctreeStatic<value>::findNode(typename Octre
 
 template<typename value>
 void OctreeStatic<value>::traverse(void* data){
-  traverse(mRoot, mBox, 0, data);
+  if (mRoot)
+    traverse(mRoot, mBox, 0, data);
 }
 
 template<typename value>

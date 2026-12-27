@@ -22,12 +22,17 @@ Graph::Graph(){
 }
 
 Graph::~Graph(){
-  std::set<Ptr<GraphNode> >::iterator iter = roots_.begin();
-  while(iter != roots_.end()){
-    //TODO check correctness
-    Ptr<GraphNode> ptr = *iter;
-    ptr = NULL;
-    ++iter;
+  //node by node, as a long chain of nodes that delete each other would need a deep stack
+  std::vector<Ptr<GraphNode> > nodes(roots_.begin(), roots_.end());
+  roots_.clear();
+  while (!nodes.empty()){
+    Ptr<GraphNode> node = nodes.back();
+    nodes.pop_back();
+    for (const Ptr<GraphNode>& succ : node->succs_){
+      if (!succ.isWeak())
+        nodes.push_back(succ);
+    }
+    node->succs_.clear();
   }
 }
 
@@ -53,7 +58,8 @@ bool Graph::connect(Ptr<GraphNode> from, Ptr<GraphNode> to){
       from->succs_.push_back(to);
       roots_.erase(to);
     }
-    to->preds_.push_back(from);
+    //weak, otherwise the two nodes would keep each other alive
+    to->preds_.push_back(Ptr<GraphNode>(from,true));
   }
   return unconnected;
 }
