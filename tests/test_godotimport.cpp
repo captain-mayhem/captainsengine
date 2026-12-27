@@ -874,3 +874,106 @@ TEST(GodotImport, SamplesImportOrSayWhy){
   std::cout << report.models << " models, " << report.materials << " materials, " << report.textures << " textures, " << report.levels
             << " levels; " << report.files.size() << " files\n";
 }
+
+TEST(GodotImport, SoundsAndTheWindow){
+  fs::path project = fs::temp_directory_path() / "cge_test_godotimport" / "sounds";
+  fs::remove_all(project);
+  writeText(project / "project.godot",
+    "config_version=5\n\n[application]\nconfig/name=\"Sounds\"\n\n[audio]\ngeneral/3d_panning_strength=0.25\n\n[display]\nwindow/size/viewport_width=640\n"
+    "window/size/viewport_height=360\nwindow/size/window_width_override=1280\nwindow/size/window_height_override=720\n"
+    "window/stretch/mode=\"viewport\"\nwindow/stretch/aspect=\"expand\"\nwindow/stretch/scale=2.0\n");
+  writeText(project / "tune.ogg", "tune");
+  writeText(project / "tune.ogg.import", "[remap]\n\nimporter=\"oggvorbisstr\"\n\n[params]\n\nloop=true\nloop_offset=1.5\n");
+  writeText(project / "step.wav", "step");
+  writeText(project / "step.wav.import", "[remap]\n\nimporter=\"wav\"\n\n[params]\n\nedit/loop_mode=0\n");
+  std::string loops = std::string("RIFF\0\0\0\0WAVEfmt \x03\0\0\0abc\0smpl\x24\0\0\0", 32) + std::string(28, '\0') + std::string("\1\0\0\0\0\0\0\0", 8);
+  writeText(project / "fire.wav", loops);
+  writeText(project / "fire.wav.import", "[remap]\n\nimporter=\"wav\"\n\n[params]\n\nedit/loop_mode=0\n");
+  writeText(project / "unused.wav", "unused");
+  // sounds alone, which other scenes have
+  writeText(project / "jukebox.tscn",
+    "[gd_scene format=3]\n\n[ext_resource type=\"AudioStream\" path=\"res://tune.ogg\" id=\"1\"]\n\n"
+    "[node name=\"Jukebox\" type=\"AudioStreamPlayer\"]\nstream = ExtResource(\"1\")\nvolume_db = -3.5\nautoplay = true\nbus = &\"Music\"\n");
+  writeText(project / "button.tscn",
+    "[gd_scene format=3]\n\n[ext_resource type=\"AudioStream\" path=\"res://step.wav\" id=\"1\"]\n\n"
+    "[node name=\"Button\" type=\"Button\"]\n\n[node name=\"Click\" type=\"AudioStreamPlayer\" parent=\".\"]\nstream = ExtResource(\"1\")\n");
+  writeText(project / "main.tscn",
+    "[gd_scene format=3]\n\n"
+    "[ext_resource type=\"AudioStream\" path=\"res://step.wav\" id=\"1\"]\n"
+    "[ext_resource type=\"AudioStream\" path=\"res://fire.wav\" id=\"2\"]\n"
+    "[ext_resource type=\"PackedScene\" path=\"res://jukebox.tscn\" id=\"3\"]\n\n"
+    "[sub_resource type=\"AudioStreamRandomizer\" id=\"Random\"]\n\n"
+    "[node name=\"Main\" type=\"Node3D\"]\n\n"
+    "[node name=\"Step\" type=\"AudioStreamPlayer3D\" parent=\".\"]\ntransform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0)\nstream = ExtResource(\"1\")\n"
+    "attenuation_model = 2\nunit_size = 4.0\nmax_db = 1.0\nmax_distance = 30.0\npitch_scale = 1.2\npanning_strength = 3.0\nattenuation_filter_cutoff_hz = 20500.0\n"
+    "max_polyphony = 3\nbus = &\"Steps\"\n\n"
+    "[node name=\"Fire\" type=\"AudioStreamPlayer3D\" parent=\".\"]\nstream = ExtResource(\"2\")\nemission_angle_enabled = true\ndoppler_tracking = 1\n\n"
+    "[node name=\"Any\" type=\"AudioStreamPlayer3D\" parent=\".\"]\nstream = SubResource(\"Random\")\n\n"
+    "[node name=\"None\" type=\"AudioStreamPlayer\" parent=\".\"]\n\n"
+    "[node name=\"Box\" parent=\".\" instance=ExtResource(\"3\")]\nvolume_db = -9.0\n");
+  fs::path target = targetFolder("sounds");
+  ImportOptions options;
+  options.assetFolder = "game";
+  options.selection = {"res://main.tscn"};
+  ImportReport report;
+  std::string error;
+  Godot::ProjectImporter importer;
+  ASSERT_TRUE(importer.run(utf8(project), utf8(target), options, report, error)) << error;
+  EXPECT_TRUE(report.errors.empty()) << joined(report.errors);
+  // the sounds of the chosen scene come with it
+  EXPECT_EQ((std::vector<std::string>{"fire.wav", "main.json", "step.wav", "tune.ogg"}), report.files) << joined(report.files);
+  EXPECT_EQ((std::vector<std::string>{
+    "res://main.tscn: the sound Any plays a AudioStreamRandomizer, not a sound file: left out",
+    "res://main.tscn: the sound Fire changes its pitch with its speed in Godot (Doppler): not here",
+    "res://main.tscn: the sound Fire goes into one direction in Godot: into all here",
+    "res://main.tscn: the sound None has no stream: left out",
+    "res://main.tscn: the sound Step can play several times at once in Godot: once here",
+    "res://main.tscn: the sound Step is on the bus Steps: with the other sounds here, without the bus's effects",
+    "res://tune.ogg: loops from a later place in Godot: from its start here"}), report.notes) << joined(report.notes);
+
+  Level level;
+  ASSERT_TRUE(level.load(utf8(target / "main.json"), &error)) << error;
+  auto sound = [&](const char* name){
+    const Level::NodeInfo* info = level.getInfo(level.findNode(name));
+    EXPECT_TRUE(info) << name;
+    return info ? info->sound : SoundSource();
+  };
+  SoundSource step = sound("Step");
+  EXPECT_EQ("game/step.wav", step.file);
+  EXPECT_TRUE(step.spatial);
+  EXPECT_FALSE(step.loop);
+  EXPECT_FALSE(step.autoplay);
+  EXPECT_EQ(SoundSource::Falloff::Logarithmic, step.falloff);
+  EXPECT_FLOAT_EQ(4, step.unitSize);
+  EXPECT_FLOAT_EQ(1, step.maxDb);
+  EXPECT_FLOAT_EQ(30, step.maxDistance);
+  EXPECT_FLOAT_EQ(1.2f, step.pitch);
+  EXPECT_FLOAT_EQ(1.5f, step.panning);
+  EXPECT_FLOAT_EQ(20500, step.filterCutoff);
+  EXPECT_TRUE(sound("Fire").loop);
+  SoundSource box = sound("Box");
+  EXPECT_EQ("game/tune.ogg", box.file);
+  EXPECT_FALSE(box.spatial);
+  EXPECT_TRUE(box.loop);
+  EXPECT_TRUE(box.autoplay);
+  EXPECT_FLOAT_EQ(-9, box.volumeDb);
+  EXPECT_EQ(AudioGroup::Music, box.group);
+  EXPECT_EQ("", sound("Any").file);
+
+  // everything: also the scene of sounds and the unused file, but no interface
+  fs::path all = targetFolder("sounds_all");
+  options.selection.clear();
+  ASSERT_TRUE(importer.run(utf8(project), utf8(all), options, report, error)) << error;
+  EXPECT_EQ((std::vector<std::string>{"fire.wav", "jukebox.json", "main.json", "step.wav", "tune.ogg", "unused.wav"}), report.files) << joined(report.files);
+
+  ProjectSettings settings;
+  std::vector<std::string> notes;
+  ASSERT_TRUE(importer.readSettings(utf8(project), settings, notes));
+  EXPECT_EQ(1280, settings.window.width);
+  EXPECT_EQ(720, settings.window.height);
+  EXPECT_EQ(640, settings.window.baseWidth);
+  EXPECT_EQ(360, settings.window.baseHeight);
+  EXPECT_EQ("viewport", settings.window.stretch);
+  EXPECT_EQ("expand", settings.window.aspect);
+  EXPECT_EQ((std::vector<std::string>{"project.godot: the window's stretch scale is left out"}), notes) << joined(notes);
+}

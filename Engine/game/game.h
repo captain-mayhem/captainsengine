@@ -13,6 +13,7 @@
 #include "physics.h"
 #include "project.h"
 #include "scripts.h"
+#include "sounds.h"
 
 namespace CGE{
 
@@ -21,7 +22,10 @@ class Image;
 
 namespace Gfx{
 class DrawContext;
+class RenderDevice;
 class RenderTarget;
+class Sampler;
+class SpriteBatch;
 }
 
 //! A game made in the editor, running: its project file and the level it plays
@@ -30,8 +34,8 @@ class RenderTarget;
     their models relative to it. The time goes on only by advance, so the
     same calls and the same input (getInput) give the same game, if the
     random numbers are the same, too (setRandomSeed). The level's Lua
-    scripts run (GameScripts), and its bodies collide and fall
-    (GamePhysics). */
+    scripts run (GameScripts), its bodies collide and fall (GamePhysics),
+    and its nodes' sounds play (GameSounds). */
 class CGE_API Game{
 public:
   Game();
@@ -64,6 +68,7 @@ public:
   const std::string& getLevelFile() const {return mLevelFile;}
   Level& getLevel() {return *mLevel;}
   GamePhysics& getPhysics() {return mPhysics;}
+  GameSounds& getSounds() {return mSounds;}
   //! what the player does, for the next step
   GameInput& getInput() {return mInput;}
   //! a script ended the game (Game.quit)
@@ -81,6 +86,8 @@ public:
   bool createResources(Gfx::DrawContext& ctx);
   void releaseResources(Gfx::DrawContext& ctx);
   //! draws the level through its start camera into output (a pass's target and clearing), width x height pixels
+  /*! The picture in it is as the project's window settings have it
+      (ProjectSettings::Window::fit), with black bars beside it. */
   void render(Gfx::DrawContext& ctx, const Gfx::PassDesc& output, int width, int height);
   //! draws the level as render does into an image (RGB, the top row first), whatever the window's size; in a frame, outside passes
   /*! With as many samples per pixel as the window has. False if the device
@@ -105,12 +112,23 @@ private:
   unsigned mSeed;
   GameInput mInput;
   GamePhysics mPhysics;
+  GameSounds mSounds;
   GameScripts mScripts;
   std::unique_ptr<ForwardRenderer> mRenderer;
   bool mResources;
-  //! capture's targets: the one drawn into, and with multisampling the one it is resolved into
-  std::unique_ptr<Gfx::RenderTarget> mTarget;
-  std::unique_ptr<Gfx::RenderTarget> mResolved;
+  //! what can be read when it is drawn: with multisampling, resolved from the one that is drawn into
+  struct Target{
+    std::unique_ptr<Gfx::RenderTarget> drawn;
+    std::unique_ptr<Gfx::RenderTarget> resolved;
+  };
+  static bool makeTarget(Gfx::RenderDevice& device, int width, int height, Target& target);
+  void renderLevel(Gfx::DrawContext& ctx, const Gfx::PassDesc& output, int width, int height);
+  //! what capture draws into
+  Target mTarget;
+  //! the picture that isn't drawn into its output at once
+  Target mPicture;
+  std::unique_ptr<Gfx::SpriteBatch> mBatch;
+  std::unique_ptr<Gfx::Sampler> mSampler;
 };
 
 }

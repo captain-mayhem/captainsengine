@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <audio/audio.h>
 #include <game/game.h>
 #include <mesh/mesh.h>
 #include <mesh/model.h>
@@ -695,4 +696,167 @@ TEST_F(Scripts, BodyMistakes){
     mGame.advance(0.02);
   EXPECT_NEAR(1, mGame.getLevel().findNode("Ghost")->getWorldTrafo().getTranslation().x, 1e-3);
   EXPECT_EQ("", mErrors);
+}
+
+namespace{
+
+//! a WAV file of a constant value, 16 bits, one channel
+std::string wavText(double seconds, int value){
+  const int rate = 8000;
+  int samples = (int)(seconds*rate);
+  std::string file;
+  auto put = [&file](unsigned number, int bytes){
+    for (int i = 0; i < bytes; ++i)
+      file += (char)(number >> (8*i));
+  };
+  file += "RIFF";
+  put(36+samples*2, 4);
+  file += "WAVEfmt ";
+  put(16, 4);
+  put(1, 2);
+  put(1, 2);
+  put(rate, 4);
+  put(rate*2, 4);
+  put(2, 2);
+  put(16, 2);
+  file += "data";
+  put(samples*2, 4);
+  for (int i = 0; i < samples; ++i)
+    put((unsigned)value, 2);
+  return file;
+}
+
+}
+
+TEST_F(Scripts, SoundsPlayByTheGamesTime){
+  write("beep.wav", wavText(0.5, 0));
+  write("long.wav", wavText(2, 0));
+  write("s.lua", R"(
+    function ready(self)
+      print(self.playing, self.volumeDb, self.stream, self:getPlaybackPosition())
+      self:connect("finished", function() print("finished", math.floor(Game.getTime()*100+0.5), self.playing) end)
+      self:play()
+    end
+    function test(self)
+      self.volumeDb = -6
+      self.pitchScale = 2
+      self:play(0.25)
+      print(self.playing, self.volumeDb, self:getPlaybackPosition())
+    end)");
+  //without an output device: the time is the game's
+  start("{\"name\": \"Beep\", \"type\": \"empty\", \"script\": \"s.lua\", \"sound\": {\"file\": \"beep.wav\"}}, "
+    "{\"name\": \"Loop\", \"type\": \"empty\", \"sound\": {\"file\": \"beep.wav\", \"loop\": true, \"autoplay\": true, \"spatial\": true}}");
+  EXPECT_EQ("false\t0.0\tbeep.wav\t0.0\n", printed());
+  for (int i = 0; i < 60; ++i)
+    mGame.advance(0.01);
+  EXPECT_EQ("finished\t49\tfalse\n", printed());
+  GameSounds& sounds = mGame.getSounds();
+  SceneNode* loop = mGame.getLevel().findNode("Loop");
+  EXPECT_TRUE(sounds.isPlaying(loop));
+  EXPECT_NEAR(0.1, sounds.getPosition(loop), 1e-6);
+  EXPECT_EQ("", mErrors);
+  EXPECT_EQ("", mWarnings);
+}
+
+TEST_F(Scripts, SoundsArePausedChangedAndGoWithTheirNodes){
+  write("beep.wav", wavText(0.5, 0));
+  write("long.wav", wavText(2, 0));
+  write("s.lua", R"(
+    function ready(self)
+      local a = self:get("../A")
+      a.pitchScale = 2
+      a:play(0.25)
+      print(a.playing, a:getPlaybackPosition())
+      a.streamPaused = true
+      print(a.playing, a.streamPaused)
+      a:connect("finished", function() print("A finished") end)
+      Timer.after(1, function() a.streamPaused = false end)
+      Timer.after(3, function()
+        a.stream = "long.wav"
+        print(a.playing, a.stream)
+        a.playing = true
+        a:seek(1.5)
+      end)
+      Timer.after(5, function()
+        a:play()
+        a:stop()
+        print(a.playing)
+        local b = a:duplicate()
+        b.name = "B"
+        b.playing = true
+        a:queueFree()
+      end)
+      a.playing = 3
+    end)");
+  start("{\"name\": \"A\", \"type\": \"empty\", \"sound\": {\"file\": \"beep.wav\"}}, "+node("Test", "s.lua")+
+    ", {\"name\": \"Lost\", \"type\": \"empty\", \"sound\": {\"file\": \"lost.wav\", \"autoplay\": true}}");
+  EXPECT_NE(std::string::npos, mErrors.find("s.lua:26")) << mErrors;
+  EXPECT_EQ("the sound of \"Lost\", lost.wav, can't be read\n", mWarnings);
+  EXPECT_EQ("true\t0.25\ntrue\ttrue\n", printed());
+  for (int i = 0; i < 90; ++i)
+    mGame.advance(0.01);
+  EXPECT_EQ("", printed());
+  for (int i = 0; i < 40; ++i)
+    mGame.advance(0.01);
+  EXPECT_EQ("A finished\n", printed());
+  for (int i = 0; i < 300; ++i)
+    mGame.advance(0.01);
+  EXPECT_EQ("false\tlong.wav\nA finished\n", printed());
+  for (int i = 0; i < 100; ++i)
+    mGame.advance(0.01);
+  EXPECT_EQ("false\n", printed());
+  EXPECT_TRUE(mGame.getSounds().isPlaying(mGame.getLevel().findNode("B")));
+  EXPECT_EQ(nullptr, mGame.getLevel().findNode("A"));
+}
+
+TEST_F(Scripts, SoundMistakes){
+  //a node without a sound may have fields of these names
+  EXPECT_EQ("3\nfalse\ttest.lua:4: \"Box\" has no sound\n", run(R"(
+    function ready(self) self.playing = 3
+      print(self.playing)
+      print(pcall(function() self:play() end))
+    end)"));
+  write("beep.wav", wavText(0.5, 0));
+  write("s.lua", "function ready(self) print(pcall(function() self.stream = 'nothing.wav' end)) print(self.stream) end");
+  start("{\"name\": \"A\", \"type\": \"empty\", \"script\": \"s.lua\", \"sound\": {\"file\": \"beep.wav\"}}");
+  EXPECT_NE(std::string::npos, mPrinted.find("there is no sound nothing.wav\nbeep.wav"));
+}
+
+TEST_F(Scripts, SoundsAreHeardFromTheCamera){
+  Audio audio;
+  Audio::Desc desc;
+  desc.device = false;
+  desc.sampleRate = 48000;
+  ASSERT_TRUE(audio.init(desc));
+  mGame.getSounds().setAudio(&audio);
+  write("hum.wav", wavText(10, 16384));
+  //the camera looks along +x, twice as large: right is +z
+  start("{\"name\": \"Eye\", \"type\": \"camera\", \"rotation\": [0, -0.70710678, 0, 0.70710678], \"scale\": [2, 2, 2], \"camera\": {\"start\": true}}, "
+    "{\"name\": \"Hum\", \"type\": \"empty\", \"translation\": [0, 0, 10], \"sound\": {\"file\": \"hum.wav\", \"autoplay\": true, \"spatial\": true}}");
+  std::vector<float> out(4800*2);
+  auto hear = [&](float left, float right){
+    mGame.advance(0.02);
+    audio.render(out.data(), 4800);
+    EXPECT_NEAR(left, out[out.size()-2], 2e-3f);
+    EXPECT_NEAR(right, out[out.size()-1], 2e-3f);
+  };
+  hear(0.5f*0.4472f, 0.5f*0.8944f);
+  SceneNode* hum = mGame.getLevel().findNode("Hum");
+  hum->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 0, -10)));
+  hear(0.5f*0.8944f, 0.5f*0.4472f);
+  //the sound is farther, or the camera
+  hum->setTrafo(Matrix(Matrix::Translation, Vec3f(20, 0, 0)));
+  hear(0.25f*0.7071f, 0.25f*0.7071f);
+  hum->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 0, 0)));
+  mGame.getLevel().findNode("Eye")->setTrafo(Matrix(Matrix::Translation, Vec3f(0, 0, 40)));
+  hear(0.125f*0.7071f, 0.125f*0.7071f);
+  mGame.getSounds().setPaused(hum, true);
+  hear(0, 0);
+  mGame.getSounds().setPaused(hum, false);
+  hear(0.125f*0.7071f, 0.125f*0.7071f);
+  //the level's end is the sound's
+  mGame.stop();
+  audio.render(out.data(), 4800);
+  EXPECT_EQ(0, out.back());
+  mGame.getSounds().setAudio(nullptr);
 }

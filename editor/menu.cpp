@@ -22,6 +22,9 @@
 #include <imgui_internal.h>
 #include <ImGuizmo.h>
 
+#include "audio/audio.h"
+#include "audio/audioplayer.h"
+#include "platform/assets.h"
 #include "system/engine.h"
 #include "system/file.h"
 #include "import/importer.h"
@@ -58,6 +61,7 @@ using CGE::ModelFile;
 using CGE::ObjectType;
 using CGE::ObjectTypes;
 using CGE::SceneNode;
+using CGE::SoundSource;
 using CGE::Vec3f;
 using CGE::Vec4f;
 
@@ -83,6 +87,7 @@ const char* PAYLOAD_MODEL = "CGE_ASSET_MODEL";
 const char* PAYLOAD_IMAGE = "CGE_ASSET_IMAGE";
 const char* PAYLOAD_TYPES = "CGE_ASSET_TYPES";
 const char* PAYLOAD_SCRIPT = "CGE_ASSET_SCRIPT";
+const char* PAYLOAD_SOUND = "CGE_ASSET_SOUND";
 
 //! the dialogs; one is open at a time
 enum class Dialog{
@@ -1176,6 +1181,96 @@ void physicsEditor(SceneNode* node, Level::NodeInfo& info){
     changed();
 }
 
+//! what is listened to in the editor: a node's sound or one of the assets
+struct Preview{
+  std::unique_ptr<CGE::AudioPlayer> player;
+  string file;
+} preview;
+
+bool isListening(const string& file){
+  return preview.player && preview.file == file && preview.player->isPlaying();
+}
+
+//! plays a sound file as it is, or stops it
+void listenTo(const string& file, const SoundSource& source = SoundSource()){
+  bool stop = isListening(file);
+  preview.player.reset();
+  if (stop || file.empty())
+    return;
+  CGE::Audio* audio = CGE::Engine::instance()->getAudio();
+  if (!audio || !audio->isOpen())
+    return gfx()->setMessage("There is no audio output");
+  vector<uint8_t> data;
+  if (CGE::Assets::load(file, data))
+    preview.player = audio->createPlayer(std::move(data));
+  if (!preview.player)
+    return gfx()->setMessage(file+" can't be read as a sound");
+  preview.file = file;
+  preview.player->setVolume(SoundSource::gainOf(source.volumeDb));
+  preview.player->setPitch(source.pitch);
+  preview.player->play(source.loop);
+}
+
+//! a node's sound
+void soundEditor(SoundSource& sound){
+  bool edited = false;
+  auto tip = [](const char* text){
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", text);
+  };
+  auto drag = [&](const char* label, float& value, float speed, float lo, float hi, const char* format, const char* text){
+    if (ImGui::DragFloat(label, &value, speed, lo, hi, format)){
+      value = (std::min)((std::max)(value, lo), hi);
+      edited = true;
+    }
+    tip(text);
+  };
+  edited = inputString("File", sound.file, ImGuiInputTextFlags_EnterReturnsTrue) || edited;
+  tip("A sound file (an asset): WAV, Ogg Vorbis, MP3 or FLAC; drop one here. Empty: no sound");
+  if (ImGui::BeginDragDropTarget()){
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(PAYLOAD_SOUND)){
+      sound.file.assign((const char*)payload->Data, payload->DataSize);
+      edited = true;
+    }
+    ImGui::EndDragDropTarget();
+  }
+  ImGui::BeginDisabled(sound.file.empty());
+  if (ImGui::Button(isListening(sound.file) ? "Stop###listen" : "Listen###listen"))
+    listenTo(sound.file, sound);
+  ImGui::EndDisabled();
+  tip("Plays it here, as near by");
+  if (!sound.file.empty() && !CGE::Assets::exists(sound.file))
+    ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "There is no such file");
+  edited = ImGui::Checkbox("In space", &sound.spatial) || edited;
+  tip("It is heard from the node's place, quieter far away. Off: the same everywhere, e.g. music");
+  edited = ImGui::Checkbox("Starts by itself", &sound.autoplay) || edited;
+  tip("Else a script plays it: node:play()");
+  edited = ImGui::Checkbox("Loop", &sound.loop) || edited;
+  int group = sound.group == CGE::AudioGroup::Music ? 1 : 0;
+  if (ImGui::Combo("Group", &group, "Sounds\0Music\0")){
+    sound.group = group == 1 ? CGE::AudioGroup::Music : CGE::AudioGroup::Sound;
+    edited = true;
+  }
+  drag("Volume", sound.volumeDb, 0.1f, -80, 24, "%.1f dB", "0: as the file is; -6: half of it");
+  drag("Pitch", sound.pitch, 0.01f, 0.01f, 4, "%.2f", "Times its speed and pitch");
+  if (sound.spatial){
+    int falloff = (int)sound.falloff;
+    if (ImGui::Combo("Falloff", &falloff, "Inverse\0Inverse square\0Logarithmic\0None\0")){
+      sound.falloff = (SoundSource::Falloff)falloff;
+      edited = true;
+    }
+    tip("How it gets quieter with the distance. Inverse: half as loud at twice the distance");
+    drag("Unit size", sound.unitSize, 0.1f, 0.1f, 1e5f, "%.1f", "The distance at which it has its volume");
+    drag("Loudest", sound.maxDb, 0.1f, -24, 6, "%.1f dB", "The most it gets near by");
+    drag("Heard up to", sound.maxDistance, 0.5f, 0, 1e6f, "%.1f", "It fades towards this distance, and isn't heard from there on; 0: no end");
+    drag("Panning", sound.panning, 0.01f, 0, 3, "%.2f", "How much it comes from its side; 0: from the middle");
+    drag("Dull far away", sound.filterDb, 0.5f, -80, 0, "%.0f dB", "How much is taken from its high tones far away; 0: nothing");
+    drag("High tones from", sound.filterCutoff, 50, 100, 20500, "%.0f Hz", "What is above it gets duller");
+  }
+  if (edited)
+    changed();
+}
+
 //! "r g b [a]" as numbers; false if it isn't
 bool parseColor(const string& text, float rgba[4]){
   float values[4] = {0, 0, 0, 1};
@@ -1290,7 +1385,7 @@ bool typedProperty(SceneNode* node, const ObjectType::Property& property, string
       edited = inputString(label, value);
       if (property.kind == ObjectType::Kind::Asset && ImGui::BeginDragDropTarget()){
         //an asset dropped from the Assets
-        for (const char* type : {PAYLOAD_MODEL, PAYLOAD_IMAGE}){
+        for (const char* type : {PAYLOAD_MODEL, PAYLOAD_IMAGE, PAYLOAD_SOUND}){
           if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(type)){
             value = string((const char*)payload->Data, payload->DataSize);
             edited = true;
@@ -1506,6 +1601,9 @@ void inspectorWindow(){
   bool physical = info->body.type != PhysicsBody::Type::None || info->collider.shape != Collider::Shape::None;
   if (info->kind != Level::NodeKind::Light && info->kind != Level::NodeKind::Camera && ImGui::CollapsingHeader("Physics", physical ? ImGuiTreeNodeFlags_DefaultOpen : 0))
     physicsEditor(node, *info);
+  bool sounding = !info->sound.file.empty() || info->sound.spatial;
+  if (ImGui::CollapsingHeader("Sound", sounding ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+    soundEditor(info->sound);
   if (ImGui::CollapsingHeader("Game object", ImGuiTreeNodeFlags_DefaultOpen))
     objectEditor(node, *info);
   //the type's properties are shown there, the others below
@@ -1815,6 +1913,11 @@ void dropOnNode(SceneNode* target){
     gfx()->setCurrNode(target);
     changed();
   }
+  if (const ImGuiPayload* payload = target ? ImGui::AcceptDragDropPayload(PAYLOAD_SOUND) : nullptr){
+    level().getInfo(target)->sound.file.assign((const char*)payload->Data, payload->DataSize);
+    gfx()->setCurrNode(target);
+    changed();
+  }
   ImGui::EndDragDropTarget();
 }
 
@@ -1911,7 +2014,7 @@ void listAssets(){
     [](const string& d){return d == "." || d == ".." || d.empty() || d[0] == '.';}), state.assetDirs.end());
   state.assetFiles.clear();
   for (const string& file : Filesystem::getFiles(dir)){
-    if (Graphic::isModelFile(file) || Graphic::isImageFile(file) || Graphic::isLevelFile(file) || ScriptEditor::isScriptFile(file))
+    if (Graphic::isModelFile(file) || Graphic::isImageFile(file) || Graphic::isLevelFile(file) || Graphic::isSoundFile(file) || ScriptEditor::isScriptFile(file))
       state.assetFiles.push_back(file);
     //a JSON file is a level or the game's object types
     if (Graphic::isLevelFile(file)){
@@ -2007,7 +2110,8 @@ void assetsWindow(){
       bool image = Graphic::isImageFile(file);
       bool model = Graphic::isModelFile(file);
       bool script = ScriptEditor::isScriptFile(file);
-      bool types = !script && state.typesFiles[path];
+      bool sound = Graphic::isSoundFile(file);
+      bool types = !script && !sound && state.typesFiles[path];
       if (image){
         CGE::Gfx::Texture* texture = thumbnail(path);
         if (texture)
@@ -2016,13 +2120,14 @@ void assetsWindow(){
           ImGui::Button("[image]", ImVec2(cell, cell));
       }
       else
-        ImGui::Button(model ? "[model]" : script ? "[script]" : types ? "[types]" : "[level]", ImVec2(cell, cell));
+        ImGui::Button(model ? "[model]" : script ? "[script]" : sound ? (isListening(path) ? "[playing]" : "[sound]") : types ? "[types]" : "[level]", ImVec2(cell, cell));
       bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s\n%s", path.c_str(), model ? "Double-click: add; drag into the view or onto a node" :
-          image ? "Drag onto a material's texture" : script ? "Double-click: open; drag onto a node, or into a Script section" : types ? "Object types; double-click: the level's types" : "Double-click: open");
-      if ((model || image || script || types) && ImGui::BeginDragDropSource()){
-        ImGui::SetDragDropPayload(model ? PAYLOAD_MODEL : image ? PAYLOAD_IMAGE : script ? PAYLOAD_SCRIPT : PAYLOAD_TYPES, path.data(), path.size());
+          image ? "Drag onto a material's texture" : script ? "Double-click: open; drag onto a node, or into a Script section" :
+          sound ? "Double-click: listen, or stop; drag onto a node, or into a Sound section" : types ? "Object types; double-click: the level's types" : "Double-click: open");
+      if ((model || image || script || sound || types) && ImGui::BeginDragDropSource()){
+        ImGui::SetDragDropPayload(model ? PAYLOAD_MODEL : image ? PAYLOAD_IMAGE : script ? PAYLOAD_SCRIPT : sound ? PAYLOAD_SOUND : PAYLOAD_TYPES, path.data(), path.size());
         ImGui::Text("%s", file.c_str());
         if (model)
           state.draggedModel = path;
@@ -2033,6 +2138,8 @@ void assetsWindow(){
           gfx()->addModelFile(path);
         else if (script)
           ScriptEditor::open(path);
+        else if (sound)
+          listenTo(path);
         else if (types)
           gfx()->setTypesFile(path);
         else if (!image)
@@ -2046,7 +2153,7 @@ void assetsWindow(){
       next();
     }
     if (state.assetDirs.empty() && state.assetFiles.empty())
-      ImGui::TextDisabled("No models, images, levels or scripts here. The assets are the files below the working directory.");
+      ImGui::TextDisabled("No models, images, levels, scripts or sounds here. The assets are the files below the working directory.");
     if (!enter.empty()){
       state.assetPath = state.assetPath.empty() ? enter : state.assetPath+"/"+enter;
       listAssets();
@@ -2108,6 +2215,23 @@ void drawCamera(ImDrawList* draw, const Matrix& world, const Level::CameraInfo& 
   drawLine(draw, top, corners[3], color);
 }
 
+//! a sphere around a node as three rings
+void drawRings(ImDrawList* draw, const Matrix& world, float r, ImU32 color){
+  const int segments = 32;
+  for (int axis = 0; axis < 3; ++axis){
+    Vec3f last;
+    for (int i = 0; i <= segments; ++i){
+      float a = i*2*3.14159265f/segments;
+      float c = cosf(a)*r, d = sinf(a)*r;
+      Vec3f p = axis == 0 ? Vec3f(0, c, d) : axis == 1 ? Vec3f(c, 0, d) : Vec3f(c, d, 0);
+      p = transformPoint(world, p);
+      if (i > 0)
+        drawLine(draw, last, p, color);
+      last = p;
+    }
+  }
+}
+
 //! an object type's shape around a node
 void drawShape(ImDrawList* draw, const Matrix& world, const ObjectType& type, ImU32 color){
   if (type.shape == ObjectType::Shape::Box){
@@ -2119,23 +2243,8 @@ void drawShape(ImDrawList* draw, const Matrix& world, const ObjectType& type, Im
     for (const auto& edge : edges)
       drawLine(draw, corners[edge[0]], corners[edge[1]], color);
   }
-  else if (type.shape == ObjectType::Shape::Sphere){
-    //three rings
-    const int segments = 32;
-    float r = type.size.x;
-    for (int axis = 0; axis < 3; ++axis){
-      Vec3f last;
-      for (int i = 0; i <= segments; ++i){
-        float a = i*2*3.14159265f/segments;
-        float c = cosf(a)*r, d = sinf(a)*r;
-        Vec3f p = axis == 0 ? Vec3f(0, c, d) : axis == 1 ? Vec3f(c, 0, d) : Vec3f(c, d, 0);
-        p = transformPoint(world, p);
-        if (i > 0)
-          drawLine(draw, last, p, color);
-        last = p;
-      }
-    }
-  }
+  else if (type.shape == ObjectType::Shape::Sphere)
+    drawRings(draw, world, type.size.x, color);
 }
 
 //! the outlines of the nodes' colliders, green, those of the selection orange
@@ -2236,6 +2345,22 @@ SceneNode* drawMarkers(ImDrawList* draw, const vector<SceneNode*>& nodes, SceneN
           //the way it faces
           Vec4f dir = world*Vec4f(0, 0, -1, 0);
           drawLine(draw, at, at+Vec3f(dir.x, dir.y, dir.z).normalized()*0.75f, color, 2);
+        }
+        else if (!info->sound.file.empty() || info->sound.spatial){
+          //a loudspeaker
+          const ImVec2 speaker[] = {ImVec2(x-8, y-3), ImVec2(x-4, y-3), ImVec2(x+1, y-8), ImVec2(x+1, y+8), ImVec2(x-4, y+3), ImVec2(x-8, y+3)};
+          draw->AddPolyline(speaker, IM_ARRAYSIZE(speaker), color, ImDrawFlags_Closed, 2);
+          for (float r : {5.0f, 9.0f}){
+            draw->PathArcTo(ImVec2(x+1, y), r, -0.8f, 0.8f);
+            draw->PathStroke(color, 0, 2);
+          }
+          if (selected && info->sound.spatial){
+            //where it has its volume, and where it ends; not scaled with the node
+            Matrix place(Matrix::Translation, at);
+            drawRings(draw, place, info->sound.unitSize, IM_COL32(255, 160, 0, 120));
+            if (info->sound.maxDistance > 0)
+              drawRings(draw, place, info->sound.maxDistance, color);
+          }
         }
         else{
           draw->AddQuad(ImVec2(x, y-6), ImVec2(x+6, y), ImVec2(x, y+6), ImVec2(x-6, y), color, 2);
@@ -2974,6 +3099,14 @@ void mainMenu(){
         gfx()->addCamera();
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Where the view is, looking as it does");
+      if (ImGui::MenuItem("Sound in space"))
+        gfx()->addSound(true);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Heard from its place; its file is in the Inspector");
+      if (ImGui::MenuItem("Sound"))
+        gfx()->addSound(false);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The same everywhere, e.g. music");
       const ObjectTypes& types = gfx()->getTypes();
       if (ImGui::BeginMenu("Game object", !types.getTypes().empty())){
         for (const string& category : types.getCategories()){
@@ -3234,6 +3367,7 @@ void Menu::release(){
   Run::release();
   stopBake();
   stopImportJob();
+  preview.player.reset();
   thumbnails.clear();
   ScriptEditor::release();
 }

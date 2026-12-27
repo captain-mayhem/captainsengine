@@ -36,6 +36,10 @@ public:
   //! sends the sound through an effect, or directly to its group with null
   /*! The effect must stay until the player goes or is sent elsewhere. */
   void setEffect(AudioEffect* effect);
+  //! the gains of the left and the right side, on top of the volume, for a sound at a place (SoundSource::getMix)
+  /*! highs: the gain of what is above cutoff (Hz) on top of them, for a
+      sound from far away. They change smoothly while it plays. */
+  void setStereo(float left, float right, float highs = 1, float cutoff = 5000);
   //! the length and the position in seconds (the length is 0 if the file doesn't tell)
   double getLength() const;
   double getPosition() const;

@@ -11,6 +11,7 @@ namespace CGE{
 
 class GameInput;
 class GamePhysics;
+class GameSounds;
 class Level;
 struct GameEvent;
 
@@ -37,7 +38,7 @@ public:
   };
   typedef std::function<void(Message, const std::string&)> Output;
 
-  GameScripts(GameInput& input, GamePhysics& physics);
+  GameScripts(GameInput& input, GamePhysics& physics, GameSounds& sounds);
   ~GameScripts();
   GameScripts(const GameScripts&) = delete;
   GameScripts& operator=(const GameScripts&) = delete;
@@ -58,6 +59,8 @@ public:
   void physicsProcess(double dt);
   //! after the physics' step: the areas' signals bodyEntered and bodyExited
   void areaEvents();
+  //! after the sounds' time went on: the signal finished of those that ended
+  void soundEvents();
   //! the timers that are due, then process
   void process(double dt);
 

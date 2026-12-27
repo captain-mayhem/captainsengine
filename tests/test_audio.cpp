@@ -18,6 +18,7 @@
 #include <audio/audioeffect.h>
 #include <audio/audioplayer.h>
 #include <audio/audiostream.h>
+#include <audio/soundsource.h>
 #include <platform/assets.h>
 
 using CGE::Audio;
@@ -27,6 +28,7 @@ using CGE::AudioGroup;
 using CGE::AudioPlayer;
 using CGE::AudioStream;
 using CGE::SoundId;
+using CGE::SoundSource;
 
 namespace{
 
@@ -821,4 +823,100 @@ TEST_F(AudioTest, ChorusAndDistortionChangeTheSound){
   EXPECT_GT(level, 0.05f);
   for (size_t i = (size_t)(SETTLE*RATE)*2; i < distorted.size(); ++i)
     ASSERT_LE(std::fabs(distorted[i]), 0.6f) << i;
+}
+
+//! the amplitude of a frequency on a side (0 left, 1 right) from first to last second
+static float amplitude(const std::vector<float>& stereo, int side, float freq, double first, double last){
+  double a = 0, b = 0;
+  size_t begin = (size_t)(first*RATE), count = (size_t)((last-first)*RATE);
+  for (size_t i = 0; i < count; ++i){
+    double window = 1-std::cos(2*PI*(double)i/count);
+    double sample = stereo[2*(begin+i)+side]*window;
+    a += sample*std::cos(2*PI*freq*(double)i/RATE);
+    b += sample*std::sin(2*PI*freq*(double)i/RATE);
+  }
+  return (float)(2*std::sqrt(a*a+b*b)/count);
+}
+
+// what Godot 4.8 wrote as a film's sound for an AudioStreamPlayer3D with tones
+// of 500 and 10000 Hz, seen from a camera at the origin
+TEST_F(AudioTest, ASoundInSpaceIsHeardAsInGodot){
+  std::vector<float> tones = sine(RATE, 1, 0.4, 500, 0.2f);
+  std::vector<float> high = sine(RATE, 1, 0.4, 10000, 0.2f);
+  for (size_t i = 0; i < tones.size(); ++i)
+    tones[i] += high[i];
+  const std::vector<uint8_t> file = wav(RATE, 1, tones);
+  struct Case{
+    CGE::Vec3f place;
+    SoundSource::Falloff falloff;
+    float maxDistance, volumeDb, panning;
+    //500 Hz left and right, 10000 Hz left and right
+    float heard[4];
+  };
+  typedef SoundSource::Falloff Falloff;
+  const Case cases[] = {
+    {CGE::Vec3f(0, 0, -10), Falloff::Inverse, 0, 0, 1, {0.7070f, 0.7070f, 0.7071f, 0.7071f}},
+    {CGE::Vec3f(0, 0, -20), Falloff::Inverse, 0, 0, 1, {0.3595f, 0.3595f, 0.0208f, 0.0208f}},
+    {CGE::Vec3f(10, 0, 0), Falloff::Inverse, 0, 0, 1, {0.4470f, 0.8941f, 0.4470f, 0.8940f}},
+    {CGE::Vec3f(-10, 0, -10), Falloff::Inverse, 0, 0, 1, {0.6015f, 0.3824f, 0.1070f, 0.0680f}},
+    {CGE::Vec3f(7, 3, 2), Falloff::Inverse, 0, 0, 0.5f, {0.7673f, 1.0113f, 0.7677f, 1.0118f}},
+    {CGE::Vec3f(0, 0, -2), Falloff::Inverse, 0, 0, 1, {0.9984f, 0.9984f, 0.9988f, 0.9988f}},
+    {CGE::Vec3f(0, 0, -20), Falloff::Inverse, 40, 0, 1, {0.1830f, 0.1830f, 0.0039f, 0.0039f}},
+    {CGE::Vec3f(0, 0, -20), Falloff::InverseSquare, 0, 0, 1, {0.1830f, 0.1830f, 0.0039f, 0.0039f}},
+    {CGE::Vec3f(0, 0, -20), Falloff::Logarithmic, 0, 0, 1, {0.1491f, 0.1491f, 0.0027f, 0.0027f}},
+    {CGE::Vec3f(0, 0, -20), Falloff::None, 0, -6, 1, {0.3604f, 0.3604f, 0.0210f, 0.0210f}},
+    {CGE::Vec3f(0, 0, 0), Falloff::Inverse, 0, 0, 1, {0.9986f, 0.9986f, 0.9989f, 0.9989f}},
+    {CGE::Vec3f(0, 0, -50), Falloff::Inverse, 0, 0, 1, {0.1471f, 0.1471f, 0.0027f, 0.0027f}},
+  };
+  for (const Case& c : cases){
+    SoundSource source;
+    source.spatial = true;
+    source.falloff = c.falloff;
+    source.maxDistance = c.maxDistance;
+    source.volumeDb = c.volumeDb;
+    source.panning = c.panning;
+    SoundSource::Mix mix = source.getMix(c.place);
+    auto player = audio.createPlayer(file);
+    ASSERT_NE(player, nullptr);
+    player->setStereo(mix.left, mix.right, mix.highs, source.filterCutoff);
+    player->play();
+    std::vector<float> out = render(0.4);
+    for (int i = 0; i < 4; ++i)
+      EXPECT_NEAR(amplitude(out, i % 2, i < 2 ? 500.0f : 10000.0f, 0.1, 0.3)/0.2f, c.heard[i], 0.002f) << (&c-cases) << " " << i;
+  }
+  //beyond its distance it is silent
+  SoundSource source;
+  source.spatial = true;
+  source.maxDistance = 5;
+  EXPECT_EQ(0, source.getMix(CGE::Vec3f(0, 0, 6)).left);
+  source.spatial = false;
+  source.volumeDb = 6;
+  EXPECT_NEAR(1.9953f, source.getMix(CGE::Vec3f(0, 0, 6)).left, 1e-3f);
+}
+
+TEST_F(AudioTest, APlayersSidesChangeSmoothlyAndGoThroughAnEffect){
+  auto player = audio.createPlayer(wav(RATE, 1, std::vector<float>(RATE, 0.5f)));
+  ASSERT_NE(player, nullptr);
+  player->setStereo(1, 0);
+  player->play();
+  std::vector<float> out = render(0.1);
+  EXPECT_NEAR(0.5f, out[out.size()-2], 1e-3f);
+  EXPECT_EQ(0, out[out.size()-1]);
+  player->setStereo(0, 1);
+  out = render(0.1);
+  EXPECT_NEAR(0.5f, out[out.size()-1], 1e-3f);
+  EXPECT_NEAR(0, out[out.size()-2], 1e-6f);
+  for (size_t i = 2; i < out.size(); ++i)
+    ASSERT_LT(std::fabs(out[i]-out[i-2]), 0.01f) << i;
+  //the effect comes behind the sides, wherever it is set
+  auto effect = audio.createEffect();
+  ASSERT_NE(effect, nullptr);
+  effect->setMix(0.5f, 0);
+  player->setEffect(effect.get());
+  out = render(0.1);
+  EXPECT_NEAR(0.25f, out[out.size()-1], 1e-3f);
+  player->setEffect(nullptr);
+  out = render(0.1);
+  EXPECT_NEAR(0.5f, out[out.size()-1], 1e-3f);
+  EXPECT_NEAR(0, out[out.size()-2], 1e-6f);
 }

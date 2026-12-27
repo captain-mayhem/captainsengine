@@ -48,15 +48,50 @@ public:
   static const char* const FILE_NAME;
   static const int FILE_VERSION = 1;
 
-  struct Window{
+  //! where a game's picture is in its window, and how large it is for the game
+  struct Picture{
+    //! in the window's pixels from its top left; around it are black bars
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    //! the pixels it is drawn with; not the ones above: it is scaled to them
+    int renderWidth = 0;
+    int renderHeight = 0;
+    //! its size as the game has it: the mouse's places are in it
+    int viewWidth = 0;
+    int viewHeight = 0;
+
+    //! from the window's pixels to the game's, and for a distance
+    double toViewX(double x) const {return width > 0 ? (x-this->x)*viewWidth/width : 0;}
+    double toViewY(double y) const {return height > 0 ? (y-this->y)*viewHeight/height : 0;}
+    double scaleX(double dx) const {return width > 0 ? dx*viewWidth/width : 0;}
+    double scaleY(double dy) const {return height > 0 ? dy*viewHeight/height : 0;}
+  };
+
+  struct CGE_API Window{
     //! in logical pixels (AppWindow::changeSize)
     int width = 1280;
     int height = 720;
     bool fullscreen = false;
-    //! how the picture follows the window's size: "disabled", "canvas_items" or "viewport" (Godot's modes)
+    //! the size the picture is made for, which stretch starts from; 0: the window's
+    int baseWidth = 0;
+    int baseHeight = 0;
+    //! how the picture follows the window's size (Godot's modes)
+    /*! "disabled": it is as large as the window. "canvas_items": it is
+        drawn with the window's pixels, but the game reckons with the base
+        size. "viewport": it is drawn with the base size's pixels, and
+        scaled up. */
     std::string stretch = "disabled";
-    //! what happens to its shape then: "ignore", "keep", "keep_width", "keep_height" or "expand"
+    //! what happens when the window has another shape than the base size
+    /*! "ignore": the picture is distorted (with "viewport"; else only the
+        mouse's places). "keep": black bars. "expand": the picture gets
+        wider or higher than the base size. "keep_width": only higher, else
+        bars; "keep_height": only wider, else bars. */
     std::string aspect = "keep";
+
+    //! the picture in a window of a size in pixels
+    Picture fit(int windowWidth, int windowHeight) const;
   };
 
   std::string name;

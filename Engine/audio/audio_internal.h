@@ -86,6 +86,23 @@ struct Audio::Impl{
   void stopVoice(Voice& voice);
 };
 
+//! an AudioPlayer's sides (AudioPlayer::setStereo): a node behind its sound
+struct StereoNode{
+  ma_node_base base;
+  bool init = false;
+  float rate = 48000;
+  //! what the application set
+  std::atomic<float> left{1};
+  std::atomic<float> right{1};
+  std::atomic<float> highs{1};
+  std::atomic<float> cutoff{5000};
+  //! the audio thread's: the gains reached, and the filter's last samples (in and out, two of each side)
+  bool started = false;
+  float reached[2] = {1, 1};
+  float x[2][2] = {{0, 0}, {0, 0}};
+  float y[2][2] = {{0, 0}, {0, 0}};
+};
+
 struct AudioPlayer::Impl{
   Audio::Impl* audio = nullptr;
   AudioGroup group = AudioGroup::Sound;
@@ -94,6 +111,10 @@ struct AudioPlayer::Impl{
   bool decoderInit = false;
   ma_sound sound;
   bool soundInit = false;
+  //! made when it is first needed; then the sound goes through it to target
+  std::unique_ptr<StereoNode> stereo;
+  //! where the player's sound goes: its group or an effect; nullptr: its group
+  ma_node* target = nullptr;
   //the decoder's rate and the file's length in its frames (0 if unknown)
   ma_uint32 sampleRate = 0;
   ma_uint64 length = 0;

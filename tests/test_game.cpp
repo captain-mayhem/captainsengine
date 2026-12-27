@@ -135,6 +135,8 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
   settings.window.fullscreen = true;
   settings.window.stretch = "viewport";
   settings.window.aspect = "expand";
+  settings.window.baseWidth = 640;
+  settings.window.baseHeight = 360;
   settings.physicsRate = 120;
   settings.gravity = 1.62f;
   settings.environment.enabled = true;
@@ -162,6 +164,8 @@ TEST_F(ProjectFile, IsReadAsItWasWritten){
   EXPECT_TRUE(read.window.fullscreen);
   EXPECT_EQ("viewport", read.window.stretch);
   EXPECT_EQ("expand", read.window.aspect);
+  EXPECT_EQ(640, read.window.baseWidth);
+  EXPECT_EQ(360, read.window.baseHeight);
   EXPECT_EQ(120, read.physicsRate);
   EXPECT_FLOAT_EQ(1.62f, read.gravity);
   EXPECT_TRUE(settings.environment == read.environment);
@@ -191,7 +195,60 @@ TEST_F(ProjectFile, KeepsWhatItDoesntKnowAndTakesDefaults){
   EXPECT_FALSE(settings.environment.enabled);
   EXPECT_FALSE(out.has("environment"));
   EXPECT_EQ("a.png", out["window"]["icon"].getString());
+  EXPECT_FALSE(out["window"].has("baseWidth"));
   EXPECT_EQ("New", out["name"].getString());
+}
+
+// what Godot 4.8 gives for a base size of 640x360: get_visible_rect, the
+// texture's size in the mode "viewport", and get_screen_transform
+TEST_F(ProjectFile, FitsThePictureAsGodotDoes){
+  struct Case{
+    int width, height;
+    const char* aspect;
+    int x, y, pictureWidth, pictureHeight, viewWidth, viewHeight;
+  };
+  const Case cases[] = {
+    {1000, 500, "ignore", 0, 0, 1000, 500, 640, 360},
+    {1000, 500, "keep", 56, 0, 888, 500, 640, 360},
+    {1000, 500, "keep_width", 56, 0, 888, 500, 640, 360},
+    {1000, 500, "keep_height", 0, 0, 1000, 500, 720, 360},
+    {1000, 500, "expand", 0, 0, 1000, 500, 720, 360},
+    {700, 601, "ignore", 0, 0, 700, 601, 640, 360},
+    {700, 601, "keep", 0, 104, 700, 393, 640, 360},
+    {700, 601, "keep_width", 0, 0, 700, 601, 640, 549},
+    {700, 601, "keep_height", 0, 104, 700, 393, 640, 360},
+    {700, 601, "expand", 0, 0, 700, 601, 640, 549},
+    {1280, 720, "keep", 0, 0, 1280, 720, 640, 360},
+  };
+  ProjectSettings::Window window;
+  window.width = 640;
+  window.height = 360;
+  for (const Case& c : cases){
+    for (const char* stretch : {"disabled", "canvas_items", "viewport"}){
+      SCOPED_TRACE(std::string(stretch)+" "+c.aspect+" "+std::to_string(c.width));
+      window.stretch = stretch;
+      window.aspect = c.aspect;
+      ProjectSettings::Picture p = window.fit(c.width, c.height);
+      bool on = window.stretch != "disabled", scaled = window.stretch == "viewport";
+      EXPECT_EQ(on ? c.x : 0, p.x);
+      EXPECT_EQ(on ? c.y : 0, p.y);
+      EXPECT_EQ(on ? c.pictureWidth : c.width, p.width);
+      EXPECT_EQ(on ? c.pictureHeight : c.height, p.height);
+      EXPECT_EQ(on ? c.viewWidth : c.width, p.viewWidth);
+      EXPECT_EQ(on ? c.viewHeight : c.height, p.viewHeight);
+      EXPECT_EQ(scaled ? p.viewWidth : p.width, p.renderWidth);
+      EXPECT_EQ(scaled ? p.viewHeight : p.height, p.renderHeight);
+      //the picture's corners are the view's
+      EXPECT_DOUBLE_EQ(0, p.toViewX(p.x));
+      EXPECT_DOUBLE_EQ(p.viewHeight, p.toViewY(p.y+p.height));
+      EXPECT_DOUBLE_EQ(p.viewWidth/2.0, p.scaleX(p.width/2.0));
+    }
+  }
+  //the base size isn't the window's
+  window.baseWidth = 320;
+  window.baseHeight = 180;
+  EXPECT_EQ(320, window.fit(640, 360).renderWidth);
+  EXPECT_EQ(0, window.fit(0, 0).width);
 }
 
 TEST_F(ProjectFile, RefusesOtherFiles){
@@ -345,6 +402,43 @@ TEST_F(GameFiles, DrawsItsLevelThroughItsCamera){
     EXPECT_EQ(0, image.getPixelChannel(width/2, 2, 0));
     EXPECT_EQ(255, image.getPixelChannel(width/2, 2, 2));
     EXPECT_GT(image.getPixelChannel(width/2-aside, height/2, 0), 200);
+    //another shape than the base size's: black bars, and with "viewport" the base size's pixels, twice as large
+    for (const char* stretch : {"canvas_items", "viewport"}){
+      SCOPED_TRACE(stretch);
+      settings.window.stretch = stretch;
+      settings.window.aspect = "keep";
+      settings.window.baseWidth = settings.window.baseHeight = 50;
+      ASSERT_TRUE(settings.save((project/"project.json").string(), &error)) << error;
+      ASSERT_TRUE(game.open(project.string(), &error)) << error;
+      ASSERT_TRUE(game.start("levels/left.json"));
+      game.getLevel().findNode("Square")->setTrafo(Matrix(Matrix::Translation, Vec3f(-1.5f, 1, 0)));
+      game.advance(1.0/60);
+      ASSERT_TRUE(device->beginFrame());
+      ASSERT_TRUE(game.capture(ctx, width, height, image));
+      device->endFrame();
+      EXPECT_EQ(50, game.getInput().getViewWidth());
+      auto blue = [&](int x, int y){return (int)image.getPixelChannel(x, y, 2);};
+      auto red = [&](int x, int y){return (int)image.getPixelChannel(x, y, 0);};
+      for (int y : {0, 50, 99}){
+        EXPECT_EQ(0, blue(0, y));
+        EXPECT_EQ(0, blue(49, y));
+        EXPECT_EQ(0, blue(150, y));
+        EXPECT_EQ(255, blue(149, y));
+      }
+      //left of the middle and above it
+      const int up = (int)(1/(5*std::tan(3.14159265/6))*height/2);
+      EXPECT_GT(red(width/2-aside, height/2-up), 200);
+      EXPECT_EQ(0, red(width/2-aside, height/2+up));
+      int different = 0;
+      for (int y = 0; y < height; y += 2){
+        for (int x = 0; x < width; x += 2)
+          different += red(x, y) != red(x+1, y+1);
+      }
+      if (std::string(stretch) == "viewport")
+        EXPECT_EQ(0, different);
+      else
+        EXPECT_GT(different, 0);
+    }
     game.releaseResources(ctx);
     game.close();
   }

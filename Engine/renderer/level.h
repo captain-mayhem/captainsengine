@@ -11,6 +11,7 @@
 
 #include "light.h"
 #include "scene.h"
+#include "../audio/soundsource.h"
 #include "../physics/bodies.h"
 
 namespace CGE{
@@ -87,7 +88,10 @@ class SceneNode;
     collider (NodeInfo::collider), a shape around the node's origin that
     moves and is scaled with it. A collider belongs to the nearest node at
     or above it that is a body; without one it stands still by itself, like
-    a static body. The level only keeps them; Game simulates them. */
+    a static body. The level only keeps them; Game simulates them.
+
+    Sounds: a level node may have a sound (NodeInfo::sound), at the node's
+    place or without one (music). Game plays them. */
 class CGE_API Level{
 public:
   enum class NodeKind{
@@ -130,11 +134,13 @@ public:
     PhysicsBody body;
     //! what bodies collide with there
     Collider collider;
+    //! what is heard there; without a file: nothing
+    SoundSource sound;
   };
   //! the version save writes; load reads it and the ones before
   /*! 3: lightmaps (2026-12-20); 4: bodies and colliders (2026-12-26);
-      5: the environment (2026-12-26). */
-  static constexpr int FILE_VERSION = 5;
+      5: the environment (2026-12-26); 6: sounds (2026-12-27). */
+  static constexpr int FILE_VERSION = 6;
 
   Level();
   ~Level();
@@ -289,6 +295,9 @@ public:
   static JsonValue colliderToJson(const Collider& collider);
   static PhysicsBody bodyFromJson(const JsonValue& json);
   static Collider colliderFromJson(const JsonValue& json);
+  //! a node's "sound" in a level file: its file, and what differs from a new one's
+  static JsonValue soundToJson(const SoundSource& sound);
+  static SoundSource soundFromJson(const JsonValue& json);
 
   //! loads a model file once (an asset); nullptr if it can't
   ModelFile* loadModelFile(const std::string& file, std::string* error = nullptr);

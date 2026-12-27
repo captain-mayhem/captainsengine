@@ -199,6 +199,18 @@ const ShapeName SHAPES[] = {
   {Collider::Shape::Mesh, "mesh"},
 };
 
+struct FalloffName{
+  SoundSource::Falloff falloff;
+  const char* name;
+};
+
+const FalloffName FALLOFFS[] = {
+  {SoundSource::Falloff::Inverse, "inverse"},
+  {SoundSource::Falloff::InverseSquare, "inverseSquare"},
+  {SoundSource::Falloff::Logarithmic, "logarithmic"},
+  {SoundSource::Falloff::None, "none"},
+};
+
 //! the triangles of the meshes at and below a node, three points each; level nodes below don't count
 void addTriangles(const Level* level, const SceneNode* node, const Matrix& place, std::vector<Vec3f>& points){
   if (node->getType() == SceneNode::MESH){
@@ -548,6 +560,10 @@ JsonValue Level::nodeToJson(const SceneNode* node) const{
     json.set("body", bodyToJson(info->body));
   if (info->collider.shape != Collider::Shape::None)
     json.set("collider", colliderToJson(info->collider));
+  //also one whose file isn't chosen yet
+  JsonValue sound = soundToJson(info->sound);
+  if (!info->sound.file.empty() || sound.getMembers().size() > 1)
+    json.set("sound", sound);
   std::vector<SceneNode*> children = getChildren(node);
   if (!children.empty()){
     JsonValue& list = json.set("children", JsonValue::array());
@@ -639,6 +655,7 @@ SceneNode* Level::nodeFromJson(const JsonValue& json, SceneNode* parent){
   getInfo(node)->script = json["script"].getString();
   getInfo(node)->body = bodyFromJson(json["body"]);
   getInfo(node)->collider = colliderFromJson(json["collider"]);
+  getInfo(node)->sound = soundFromJson(json["sound"]);
   for (const JsonValue& child : json["children"].getElements())
     nodeFromJson(child, node);
   return node;
@@ -751,6 +768,64 @@ Collider Level::colliderFromJson(const JsonValue& json){
   for (const JsonValue& point : json["points"].getElements())
     collider.points.push_back(readVec3(point, Vec3f()));
   return collider;
+}
+
+// --- sounds ---
+
+JsonValue Level::soundToJson(const SoundSource& sound){
+  JsonValue json = JsonValue::object();
+  json.set("file", sound.file);
+  const SoundSource def;
+  auto number = [&](const char* key, float value, float standard){
+    if (value != standard)
+      json.set(key, tidy(value));
+  };
+  if (sound.spatial)
+    json.set("spatial", true);
+  if (sound.group == AudioGroup::Music)
+    json.set("group", "music");
+  number("volumeDb", sound.volumeDb, def.volumeDb);
+  number("pitch", sound.pitch, def.pitch);
+  if (sound.loop)
+    json.set("loop", true);
+  if (sound.autoplay)
+    json.set("autoplay", true);
+  if (!sound.spatial)
+    return json;
+  for (const FalloffName& entry : FALLOFFS){
+    if (entry.falloff == sound.falloff && sound.falloff != def.falloff)
+      json.set("falloff", entry.name);
+  }
+  number("unitSize", sound.unitSize, def.unitSize);
+  number("maxDb", sound.maxDb, def.maxDb);
+  number("maxDistance", sound.maxDistance, def.maxDistance);
+  number("panning", sound.panning, def.panning);
+  number("filterDb", sound.filterDb, def.filterDb);
+  number("filterCutoff", sound.filterCutoff, def.filterCutoff);
+  return json;
+}
+
+SoundSource Level::soundFromJson(const JsonValue& json){
+  SoundSource sound;
+  sound.file = json["file"].getString();
+  sound.spatial = json["spatial"].getBool(false);
+  if (json["group"].getString() == "music")
+    sound.group = AudioGroup::Music;
+  sound.volumeDb = json["volumeDb"].getFloat(sound.volumeDb);
+  sound.pitch = json["pitch"].getFloat(sound.pitch);
+  sound.loop = json["loop"].getBool(false);
+  sound.autoplay = json["autoplay"].getBool(false);
+  for (const FalloffName& entry : FALLOFFS){
+    if (json["falloff"].getString() == entry.name)
+      sound.falloff = entry.falloff;
+  }
+  sound.unitSize = json["unitSize"].getFloat(sound.unitSize);
+  sound.maxDb = json["maxDb"].getFloat(sound.maxDb);
+  sound.maxDistance = json["maxDistance"].getFloat(sound.maxDistance);
+  sound.panning = json["panning"].getFloat(sound.panning);
+  sound.filterDb = json["filterDb"].getFloat(sound.filterDb);
+  sound.filterCutoff = json["filterCutoff"].getFloat(sound.filterCutoff);
+  return sound;
 }
 
 bool Level::getColliderPoints(const SceneNode* node, std::vector<Vec3f>& points, std::string* error){

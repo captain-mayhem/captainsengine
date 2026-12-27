@@ -96,7 +96,7 @@ The actions are the project's (`input` in `project.json`) and, unless it has its
 - `Input.isKeyPressed(key)` by what is printed on the key, `isPhysicalKeyPressed(key)` by its place on a US keyboard, `isMouseButtonPressed(button)` (`"Left"`, `"Right"`, `"Middle"`)
 - `Input.getMousePosition()`, `Input.setMouseMode(mode)`, `Input.getMouseMode()`: `"visible"`, `"hidden"` or `"captured"` (hidden and kept in the window; only `event.relative` tells how it moves). A browser captures the mouse only after a click or a key, and frees it with Escape until the next click.
 
-An event has `type`: `"key"` (`key`, `physicalKey`, `pressed`, `echo` for a held key's repetition), `"mouseButton"` (`button`, also `"WheelUp"` and `"WheelDown"`, `pressed`, `position`) or `"mouseMotion"` (`position`, `relative`), in pixels. `event:isAction(action)`, `isActionPressed(action)`, `isActionReleased(action)`, `setHandled()`.
+An event has `type`: `"key"` (`key`, `physicalKey`, `pressed`, `echo` for a held key's repetition), `"mouseButton"` (`button`, also `"WheelUp"` and `"WheelDown"`, `pressed`, `position`) or `"mouseMotion"` (`position`, `relative`), in pixels of the game's picture (see `Game.getViewSize`). `event:isAction(action)`, `isActionPressed(action)`, `isActionReleased(action)`, `setHandled()`.
 
 Gamepads aren't read yet.
 
@@ -146,9 +146,42 @@ These functions fail on a node with another body. A `velocity` stored in a node 
 
 A body's kind, its collider and its other settings can't be changed by a script yet.
 
+## Sounds of nodes
+
+A node gets a sound in the Sound section of the editor's inspector: a WAV, Ogg Vorbis, MP3 or FLAC file. **In space**, it is heard from the node's place by the level's start camera: quieter and duller far away, and from its side. Else it is the same everywhere (music, the interface's sounds). A node plays its sound once at a time.
+
+```lua
+function ready(self)
+  self:get("Steps"):connect("finished", function() print("done") end)
+end
+
+function physicsProcess(self, dt)
+  local steps = self:get("Steps")
+  if self:isOnFloor() and not steps.playing then
+    steps.pitchScale = 0.9+math.random()*0.2
+    steps:play()
+  end
+end
+```
+
+| | |
+|---|---|
+| `play([from])` | plays it, from a time in seconds; from there again if it plays |
+| `stop()`, `seek(seconds)`, `getPlaybackPosition()` | |
+| `playing` | also true while it is paused; can be set |
+| `streamPaused` | stops it where it is |
+| `volumeDb` | decibels: 0 as the file is, -6 half of it |
+| `pitchScale` | a factor of speed and pitch |
+| `stream` | its file; another one stops it |
+| `autoplay` | it starts by itself, with the level or when its node is added |
+| `unitSize`, `maxDistance`, `maxDb`, `panningStrength` | in space: the distance at which it has its volume, the one from which on it isn't heard (0: none), the most it gets near by, how much it comes from its side |
+
+The signal `finished` comes when a sound ends by itself: not after `stop()`, and never from one that loops. A sound's length runs by the game's time. The properties and functions exist only on nodes whose sound has a file; a `playing` stored in another node is a field like any other. A sound goes with its node and with the level. A script can't give a sound to a node without one: instantiate a level file with such a node.
+
 ## The rest
 
 - `Timer.after(seconds, function)`, `Timer.every(seconds, function)`: a timer with `stop()`; it ends with its node.
-- `Sound.play(file [, volume [, pitch]])`, `Sound.playMusic(file [, loop [, fade]])`, `Sound.stopMusic([fade])`
+- Sounds without a node: `Sound.play(file [, volume [, pitch]])`, `Sound.playMusic(file [, loop [, fade]])`, `Sound.stopMusic([fade])`
 - `Game.changeLevel(file)`, `Game.reloadLevel()` (both at the end of the frame), `Game.getLevel()`, `Game.getTime()` (seconds since the level's start), `Game.quit()`
+- `Game.getViewSize()`: the picture's size as the mouse's places have it, a `Vec2`. With a stretch mode in `project.json` it is the base size, or wider or higher than it; else the window's size
 - `print(...)` and `warn(...)` go to the editor's Console window. `os.exit`, `dofile` and `loadfile` don't exist.

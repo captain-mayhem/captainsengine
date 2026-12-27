@@ -7,6 +7,7 @@ SET(Engine_audio_SRCS
 	${PRE}/audioplayer.cpp
 	${PRE}/audiostream.cpp
 	${PRE}/decoder.cpp
+	${PRE}/soundsource.cpp
 )
 
 SET(Engine_audio_HDRS
@@ -15,6 +16,7 @@ SET(Engine_audio_HDRS
 	${PRE}/audioeffect.h
 	${PRE}/audioplayer.h
 	${PRE}/audiostream.h
+	${PRE}/soundsource.h
 )
 
 # internal to the engine (miniaudio's side), not installed

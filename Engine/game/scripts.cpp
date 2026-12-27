@@ -18,6 +18,7 @@ extern "C"{
 }
 
 #include "../audio/audio.h"
+#include "../audio/soundsource.h"
 #include "../io/Tracing.h"
 #include "../platform/assets.h"
 #include "../renderer/level.h"
@@ -26,6 +27,7 @@ extern "C"{
 #include "input.h"
 #include "luamath.h"
 #include "physics.h"
+#include "sounds.h"
 
 // The functions that Lua calls (int f(lua_State*)) raise errors, and Lua
 // leaves them by longjmp then: an object with a destructor must not be alive
@@ -123,10 +125,11 @@ int raise(lua_State* L){
 }
 
 struct GameScripts::Impl{
-  Impl(GameInput& in, GamePhysics& bodies) : input(in), physics(bodies) {}
+  Impl(GameInput& in, GamePhysics& bodies, GameSounds& heard) : input(in), physics(bodies), nodeSounds(heard) {}
 
   GameInput& input;
   GamePhysics& physics;
+  GameSounds& nodeSounds;
   Output output;
   lua_State* L = nullptr;
   Level* level = nullptr;
@@ -144,6 +147,7 @@ struct GameScripts::Impl{
   std::vector<Connection> connections;
   std::vector<SceneNode*> toFree;
   std::set<std::string> reported;
+  //! those of Sound.play
   std::map<std::string, SoundId> sounds;
   double time = 0;
   bool inPhysics = false;
@@ -525,6 +529,7 @@ struct GameScripts::Impl{
           continue;
         forgetNode(node);
         physics.remove(node);
+        nodeSounds.remove(node);
         level->remove(node);
         orderDirty = true;
       }
@@ -781,6 +786,85 @@ Velocity findVelocity(lua_State* L, const SceneNode* node, const char* key){
   return Impl::get(L).physics.getType(node) == type ? velocity : VelocityNone;
 }
 
+//! the sound of a node that has one; other nodes may have fields of these names
+enum SoundProperty{
+  SoundPlaying,
+  SoundPaused,
+  SoundVolume,
+  SoundPitch,
+  SoundStream,
+  SoundAutoplay,
+  SoundUnitSize,
+  SoundMaxDistance,
+  SoundMaxDb,
+  SoundPanning,
+  SoundNone,
+};
+
+const char* const SOUND_PROPERTIES[] = {"playing", "streamPaused", "volumeDb", "pitchScale", "stream", "autoplay", "unitSize",
+  "maxDistance", "maxDb", "panningStrength"};
+
+SoundProperty findSound(lua_State* L, const SceneNode* node, const char* key){
+  if (!node || !Impl::get(L).nodeSounds.getSource(node))
+    return SoundNone;
+  for (int i = 0; i < SoundNone; ++i){
+    if (strcmp(key, SOUND_PROPERTIES[i]) == 0)
+      return (SoundProperty)i;
+  }
+  return SoundNone;
+}
+
+//! a number of the sound; nullptr for the other properties
+float* soundNumber(SoundSource& source, SoundProperty property){
+  switch (property){
+    case SoundVolume: return &source.volumeDb;
+    case SoundPitch: return &source.pitch;
+    case SoundUnitSize: return &source.unitSize;
+    case SoundMaxDistance: return &source.maxDistance;
+    case SoundMaxDb: return &source.maxDb;
+    case SoundPanning: return &source.panning;
+    default: return nullptr;
+  }
+}
+
+int pushSound(lua_State* L, SceneNode* node, SoundProperty property){
+  GameSounds& sounds = Impl::get(L).nodeSounds;
+  SoundSource& source = *sounds.getSource(node);
+  if (float* number = soundNumber(source, property))
+    lua_pushnumber(L, *number);
+  else if (property == SoundStream)
+    lua_pushstring(L, source.file.c_str());
+  else
+    lua_pushboolean(L, property == SoundPlaying ? sounds.isPlaying(node) : property == SoundPaused ? sounds.isPaused(node) : source.autoplay);
+  return 1;
+}
+
+//! sets a property of a sound to the value at index 3
+void setSound(lua_State* L, SceneNode* node, SoundProperty property){
+  GameSounds& sounds = Impl::get(L).nodeSounds;
+  SoundSource& source = *sounds.getSource(node);
+  if (float* number = soundNumber(source, property))
+    *number = (float)luaL_checknumber(L, 3);
+  else if (property == SoundStream){
+    const char* file = lua_isnil(L, 3) ? "" : luaL_checkstring(L, 3);
+    if (*file && !Assets::exists(file))
+      luaL_error(L, "there is no sound %s", file);
+    sounds.setFile(node, file);
+  }
+  else{
+    luaL_checktype(L, 3, LUA_TBOOLEAN);
+    bool on = lua_toboolean(L, 3) != 0;
+    if (property == SoundPaused)
+      sounds.setPaused(node, on);
+    else if (property == SoundAutoplay)
+      source.autoplay = on;
+    else if (!on)
+      sounds.stop(node);
+    else if (!sounds.isPlaying(node))
+      sounds.play(node);
+  }
+}
+
 int nodeIndex(lua_State* L){
   LuaNode* object = checkObject(L, 1);
   if (lua_type(L, 2) == LUA_TSTRING){
@@ -798,6 +882,9 @@ int nodeIndex(lua_State* L){
       LuaMath::pushBoundVec3(L, {v.x, v.y, v.z}, 1, key);
       return 1;
     }
+    SoundProperty sound = findSound(L, object->node, key);
+    if (sound != SoundNone)
+      return pushSound(L, object->node, sound);
   }
   //what the scripts gave it
   lua_getiuservalue(L, 1, 1);
@@ -845,6 +932,11 @@ int nodeNewIndex(lua_State* L){
         physics.setAngularVelocity(object->node, Vec3f((float)v.x, (float)v.y, (float)v.z));
       else
         physics.setVelocity(object->node, Vec3f((float)v.x, (float)v.y, (float)v.z));
+      return 0;
+    }
+    SoundProperty sound = findSound(L, object->node, lua_tostring(L, 2));
+    if (sound != SoundNone){
+      setSound(L, object->node, sound);
       return 0;
     }
   }
@@ -1101,6 +1193,7 @@ int nodeInstantiate(lua_State* L){
       lua_pushfstring(L, "%s", error.c_str());
     else{
       impl.physics.add(node);
+      impl.nodeSounds.add(node);
       impl.startBelow(node);
     }
   }
@@ -1125,6 +1218,7 @@ int nodeDuplicate(lua_State* L){
   Impl& impl = Impl::get(L);
   SceneNode* copy = impl.level->duplicate(node);
   impl.physics.add(copy);
+  impl.nodeSounds.add(copy);
   impl.startBelow(copy);
   impl.pushNode(L, copy);
   return 1;
@@ -1320,6 +1414,40 @@ int nodeGetOverlappingBodies(lua_State* L){
   return 1;
 }
 
+// --- a node's sound ---
+
+SceneNode* checkSound(lua_State* L){
+  SceneNode* node = checkNode(L, 1);
+  if (!Impl::get(L).nodeSounds.getSource(node))
+    luaL_error(L, "\"%s\" has no sound", node->getName().c_str());
+  return node;
+}
+
+int nodePlay(lua_State* L){
+  SceneNode* node = checkSound(L);
+  double from = luaL_optnumber(L, 2, 0);
+  Impl::get(L).nodeSounds.play(node, from);
+  return 0;
+}
+
+int nodeStop(lua_State* L){
+  Impl::get(L).nodeSounds.stop(checkSound(L));
+  return 0;
+}
+
+int nodeSeek(lua_State* L){
+  SceneNode* node = checkSound(L);
+  double to = luaL_checknumber(L, 2);
+  Impl::get(L).nodeSounds.seek(node, to);
+  return 0;
+}
+
+int nodeGetPlaybackPosition(lua_State* L){
+  SceneNode* node = checkSound(L);
+  lua_pushnumber(L, Impl::get(L).nodeSounds.getPosition(node));
+  return 1;
+}
+
 const luaL_Reg NODE_METHODS[] = {
   {"get", nodeGet}, {"has", nodeHas}, {"find", nodeFind}, {"findObjects", nodeFindObjects},
   {"getParent", nodeGetParent}, {"getChildren", nodeGetChildren},
@@ -1332,6 +1460,7 @@ const luaL_Reg NODE_METHODS[] = {
   {"getFloorNormal", nodeGetFloorNormal}, {"getWallNormal", nodeGetWallNormal}, {"getSlideCollisions", nodeGetSlideCollisions},
   {"getGravity", nodeGetGravity}, {"applyImpulse", nodeApplyImpulse}, {"applyForce", nodeApplyForce},
   {"getOverlappingBodies", nodeGetOverlappingBodies},
+  {"play", nodePlay}, {"stop", nodeStop}, {"seek", nodeSeek}, {"getPlaybackPosition", nodeGetPlaybackPosition},
   {"connect", nodeConnect}, {"disconnect", nodeDisconnect}, {"emit", nodeEmit}, {nullptr, nullptr}};
 
 int isInstanceValid(lua_State* L){
@@ -1684,13 +1813,19 @@ int gameGetTime(lua_State* L){
   return 1;
 }
 
+int gameGetViewSize(lua_State* L){
+  GameInput& input = Impl::get(L).input;
+  LuaMath::pushVec2(L, {(double)input.getViewWidth(), (double)input.getViewHeight(), 0});
+  return 1;
+}
+
 int gameQuit(lua_State* L){
   Impl::get(L).quitting = true;
   return 0;
 }
 
 const luaL_Reg GAME[] = {{"changeLevel", gameChangeLevel}, {"reloadLevel", gameReloadLevel}, {"getLevel", gameGetLevel},
-  {"getTime", gameGetTime}, {"quit", gameQuit}, {nullptr, nullptr}};
+  {"getTime", gameGetTime}, {"getViewSize", gameGetViewSize}, {"quit", gameQuit}, {nullptr, nullptr}};
 
 // --- Lua's own functions that are different in a game ---
 
@@ -1876,7 +2011,7 @@ void GameScripts::Impl::close(){
   L = nullptr;
 }
 
-GameScripts::GameScripts(GameInput& input, GamePhysics& physics) : mImpl(new Impl(input, physics)){
+GameScripts::GameScripts(GameInput& input, GamePhysics& physics, GameSounds& sounds) : mImpl(new Impl(input, physics, sounds)){
 }
 
 GameScripts::~GameScripts(){
@@ -1947,6 +2082,17 @@ void GameScripts::areaEvents(){
     lua_pop(L, 1);
   }
   mImpl->inPhysics = false;
+  mImpl->cleanUp();
+}
+
+void GameScripts::soundEvents(){
+  if (!mImpl->level || mImpl->nodeSounds.getFinished().empty())
+    return;
+  lua_State* L = mImpl->L;
+  lua_checkstack(L, 40);
+  //a copy: a function may start another sound. The nodes go only in cleanUp
+  for (SceneNode* node : std::vector<SceneNode*>(mImpl->nodeSounds.getFinished()))
+    mImpl->emit(L, node, "finished", lua_gettop(L)+1);
   mImpl->cleanUp();
 }
 

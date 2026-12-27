@@ -13,8 +13,9 @@
 // --write-frames: draws n frames (1) at a fixed time step (60 per second)
 //   and writes them into the folder as frame00000.png, frame00001.png, ...,
 //   then ends. The first one is the game after its first step. --size is
-//   the pictures' size in pixels (the project's window size); the
-//   window's size and the screen's scaling have no part in it
+//   the pictures' size in pixels (the project's window size), in which the
+//   game's picture is as in a window of that size (black bars, too); the
+//   window's own size and the screen's scaling have no part in it
 // --verbose: also prints what the engine traces besides warnings and errors
 //
 // Written frames are the same every time: the scripts' random numbers, too.
@@ -164,18 +165,19 @@ public:
   void onMouseMove(int x, int y, int buttons) override{
     CGE::Vec2i pos = CGE::Engine::instance()->getVirtualScreen().toWindow(x, y);
     //the first place is no motion
-    mGame.getInput().mouseMotion(pos.x, pos.y, mMouseKnown ? pos.x-mMouse.x : 0, mMouseKnown ? pos.y-mMouse.y : 0);
+    onMotion(pos, mMouseKnown ? pos.x-mMouse.x : 0, mMouseKnown ? pos.y-mMouse.y : 0);
     mMouse = pos;
     mMouseKnown = true;
   }
   void onMouseMotion(double dx, double dy) override{
-    mGame.getInput().mouseMotion(mMouse.x, mMouse.y, dx, dy);
+    onMotion(mMouse, dx, dy);
     //where it is freed isn't a motion either
     mMouseKnown = false;
   }
   void onMouseWheel(int x, int y, int delta) override{
     CGE::Vec2i pos = CGE::Engine::instance()->getVirtualScreen().toWindow(x, y);
-    mGame.getInput().mouseWheel(delta > 0, pos.x, pos.y);
+    CGE::ProjectSettings::Picture picture = getPicture();
+    mGame.getInput().mouseWheel(delta > 0, picture.toViewX(pos.x), picture.toViewY(pos.y));
   }
   void onPause() override {mGame.getInput().releaseAll();}
 
@@ -187,6 +189,10 @@ private:
   void writeFrame();
   void onKey(int key, bool pressed);
   void onButton(int x, int y, int button, bool pressed);
+  //! the mouse is at a place in the window, moved by dx, dy of its pixels
+  void onMotion(const CGE::Vec2i& pos, double dx, double dy);
+  //! where the game's picture is in the window
+  CGE::ProjectSettings::Picture getPicture() const;
   //! what the scripts want of the mouse and the program
   void applyWishes();
 
@@ -220,7 +226,18 @@ void RunnerApp::onKey(int key, bool pressed){
 void RunnerApp::onButton(int x, int y, int button, bool pressed){
   CGE::Vec2i pos = CGE::Engine::instance()->getVirtualScreen().toWindow(x, y);
   const char* name = button == MB_LEFT ? "Left" : button == MB_RIGHT ? "Right" : "Middle";
-  mGame.getInput().mouseButton(name, pressed, pos.x, pos.y);
+  CGE::ProjectSettings::Picture picture = getPicture();
+  mGame.getInput().mouseButton(name, pressed, picture.toViewX(pos.x), picture.toViewY(pos.y));
+}
+
+void RunnerApp::onMotion(const CGE::Vec2i& pos, double dx, double dy){
+  CGE::ProjectSettings::Picture picture = getPicture();
+  mGame.getInput().mouseMotion(picture.toViewX(pos.x), picture.toViewY(pos.y), picture.scaleX(dx), picture.scaleY(dy));
+}
+
+CGE::ProjectSettings::Picture RunnerApp::getPicture() const{
+  const CGE::Gfx::RenderDevice* device = CGE::Engine::instance()->getRenderDevice();
+  return mGame.getSettings().window.fit(device->getWidth(), device->getHeight());
 }
 
 void RunnerApp::applyWishes(){

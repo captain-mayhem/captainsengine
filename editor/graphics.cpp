@@ -254,6 +254,11 @@ bool Graphic::isImageFile(const std::string& filename){
   return ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "bmp" || ext == "gif" || ext == "tif" || ext == "tiff";
 }
 
+bool Graphic::isSoundFile(const std::string& filename){
+  std::string ext = extensionOf(filename);
+  return ext == "wav" || ext == "ogg" || ext == "mp3" || ext == "flac";
+}
+
 bool Graphic::isLevelFile(const std::string& filename){
   std::string name = filename.substr(filename.find_last_of("/\\")+1);
   return extensionOf(filename) == "json" && name != ProjectSettings::FILE_NAME && name != IMPORTS_FILE_NAME;
@@ -387,6 +392,21 @@ CGE::SceneNode* Graphic::addCollider(){
     BBox bounds = file->getBounds();
     collider.size = bounds.getMax()-bounds.getMin();
     node->setTrafo(Matrix(Matrix::Translation, (bounds.getMin()+bounds.getMax())*0.5f));
+  }
+  currNode_ = node;
+  commit();
+  return node;
+}
+
+CGE::SceneNode* Graphic::addSound(bool spatial, const std::string& file){
+  SceneNode* node = mLevel.addEmpty("Sound");
+  node->setTrafo(Matrix(Matrix::Translation, placeInFront()));
+  SoundSource& sound = mLevel.getInfo(node)->sound;
+  sound.spatial = spatial;
+  sound.file = file;
+  if (!file.empty()){
+    std::string name = file.substr(file.find_last_of('/')+1);
+    node->setName(name.substr(0, name.find_last_of('.')));
   }
   currNode_ = node;
   commit();

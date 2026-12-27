@@ -41,6 +41,7 @@ public:
   static bool isModelFile(const std::string& filename);
   //! true for image files (.png, .jpg, ...)
   static bool isImageFile(const std::string& filename);
+  static bool isSoundFile(const std::string& filename);
   //! true for level files (.json, but not the project file and the imports' record)
   static bool isLevelFile(const std::string& filename);
   //! true for a JSON file of object types (see ObjectTypes), read to see
@@ -64,6 +65,8 @@ public:
   //! adds a node with a box as its collider below the selection, around its model if it has one, selected
   CGE::SceneNode* addCollider();
   CGE::SceneNode* addLight(CGE::Light::Type type);
+  //! adds a plain node with a sound, selected: at its place in front of the camera, or heard everywhere; file: an asset, or empty
+  CGE::SceneNode* addSound(bool spatial, const std::string& file = "");
   //! adds a camera, selected, where the view is and looking as it does
   CGE::SceneNode* addCamera();
   //! adds an object of a game's type (getTypes), selected: a copy of the type's model, or a plain node

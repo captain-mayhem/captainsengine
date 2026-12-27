@@ -29,7 +29,7 @@ struct GameEvent{
   bool pressed = false;
   //! Key: the keyboard repeats a key that is held down
   bool echo = false;
-  //! MouseButton and MouseMotion: where the mouse is, in pixels from the top left
+  //! MouseButton and MouseMotion: where the mouse is, in pixels of the picture (GameInput::setViewSize) from its top left
   double x = 0;
   double y = 0;
   //! MouseMotion: how far it moved, in pixels
@@ -94,6 +94,11 @@ public:
   double getMouseX() const {return mMouseX;}
   double getMouseY() const {return mMouseY;}
 
+  //! the picture's size as the game has it (ProjectSettings::Picture), which the mouse's places are in; Game sets it when it draws
+  void setViewSize(int width, int height) {mViewWidth = width; mViewHeight = height;}
+  int getViewWidth() const {return mViewWidth;}
+  int getViewHeight() const {return mViewHeight;}
+
   //! what the game wants of the mouse; who runs it does it
   void setMouseMode(MouseMode mode) {mMouseMode = mode;}
   MouseMode getMouseMode() const {return mMouseMode;}
@@ -119,6 +124,8 @@ private:
   std::set<std::string> mButtons;
   double mMouseX = 0;
   double mMouseY = 0;
+  int mViewWidth = 0;
+  int mViewHeight = 0;
   MouseMode mMouseMode = MouseMode::Visible;
 };
 

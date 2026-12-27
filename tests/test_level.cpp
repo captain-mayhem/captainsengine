@@ -639,3 +639,47 @@ TEST(Level, ColliderOfAModel){
   ASSERT_TRUE(level.getColliderPoints(plain, named, &error)) << error;
   EXPECT_EQ(named.size(), own.size());
 }
+
+TEST(Level, SoundsAreKept){
+  Level level;
+  SceneNode* music = level.addEmpty("Music");
+  SoundSource& tune = level.getInfo(music)->sound;
+  tune.file = "music/tune.ogg";
+  tune.group = AudioGroup::Music;
+  tune.loop = true;
+  tune.autoplay = true;
+  tune.volumeDb = -4.5f;
+  SceneNode* fire = level.addEmpty("Fire", music);
+  SoundSource& source = level.getInfo(fire)->sound;
+  source.file = "sounds/fire.wav";
+  source.spatial = true;
+  source.pitch = 0.75f;
+  source.falloff = SoundSource::Falloff::InverseSquare;
+  source.unitSize = 3;
+  source.maxDb = 0;
+  source.maxDistance = 25;
+  source.panning = 0.5f;
+  source.filterDb = -12;
+  source.filterCutoff = 4000;
+  //one whose file isn't chosen yet, and a node without
+  level.getInfo(level.addEmpty("Later"))->sound.spatial = true;
+  level.addEmpty("Silent");
+  JsonValue json = level.toJson();
+  EXPECT_EQ("{\"file\":\"music/tune.ogg\",\"group\":\"music\",\"volumeDb\":-4.5,\"loop\":true,\"autoplay\":true}", json["nodes"][0]["sound"].write(0));
+  EXPECT_TRUE(json["nodes"][1].has("sound"));
+  EXPECT_FALSE(json["nodes"][2].has("sound"));
+  Level read;
+  std::string error;
+  ASSERT_TRUE(read.fromJson(json, &error)) << error;
+  EXPECT_EQ(json.write(), read.toJson().write());
+  const SoundSource& kept = read.getInfo(read.findNode("Fire"))->sound;
+  EXPECT_TRUE(kept.spatial);
+  EXPECT_EQ(SoundSource::Falloff::InverseSquare, kept.falloff);
+  EXPECT_EQ(25, kept.maxDistance);
+  EXPECT_EQ(4000, kept.filterCutoff);
+  EXPECT_FALSE(kept.autoplay);
+  EXPECT_EQ(AudioGroup::Music, read.getInfo(read.findNode("Music"))->sound.group);
+  //a copy has it, too
+  SceneNode* copy = read.duplicate(read.findNode("Music"));
+  EXPECT_EQ("sounds/fire.wav", read.getInfo(read.getChildren(copy)[0])->sound.file);
+}

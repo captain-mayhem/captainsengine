@@ -75,6 +75,46 @@ bool ProjectSettings::save(const std::string& path, std::string* error) const{
   return true;
 }
 
+//as Godot 4's Window::_update_viewport_size, also in its rounding
+ProjectSettings::Picture ProjectSettings::Window::fit(int windowWidth, int windowHeight) const{
+  Picture p;
+  p.width = p.renderWidth = p.viewWidth = windowWidth;
+  p.height = p.renderHeight = p.viewHeight = windowHeight;
+  if (stretch == "disabled" || windowWidth <= 0 || windowHeight <= 0)
+    return p;
+  const bool based = baseWidth > 0 && baseHeight > 0;
+  const double w = based ? baseWidth : width;
+  const double h = based ? baseHeight : height;
+  const double shape = w/h;
+  const double windowShape = (double)windowWidth/windowHeight;
+  const bool same = std::fabs(shape-windowShape) < 1e-5*shape;
+  double viewWide = w;
+  double viewHigh = h;
+  if (!same && aspect != "ignore"){
+    if (windowShape > shape){
+      if (aspect == "keep_height" || aspect == "expand")
+        viewWide = h*windowShape;
+      else
+        p.width = (std::max)(1, (int)(windowHeight*shape));
+    }
+    else{
+      if (aspect == "keep_width" || aspect == "expand")
+        viewHigh = w/windowShape;
+      else
+        p.height = (std::max)(1, (int)(windowWidth/shape));
+    }
+  }
+  //what is whole but for the rounding stays so
+  p.viewWidth = (std::max)(1, (int)(viewWide+1e-6));
+  p.viewHeight = (std::max)(1, (int)(viewHigh+1e-6));
+  p.x = (int)std::lround((windowWidth-p.width)/2.0);
+  p.y = (int)std::lround((windowHeight-p.height)/2.0);
+  const bool scaled = stretch == "viewport";
+  p.renderWidth = scaled ? p.viewWidth : p.width;
+  p.renderHeight = scaled ? p.viewHeight : p.height;
+  return p;
+}
+
 JsonValue ProjectSettings::toJson() const{
   //the members read stay in their places, those not known as they were
   JsonValue json = read_.isObject() ? read_ : JsonValue::object();
@@ -85,6 +125,14 @@ JsonValue ProjectSettings::toJson() const{
   JsonValue win = json["window"].isObject() ? json["window"] : JsonValue::object();
   win.set("width", window.width);
   win.set("height", window.height);
+  if (window.baseWidth > 0 && window.baseHeight > 0){
+    win.set("baseWidth", window.baseWidth);
+    win.set("baseHeight", window.baseHeight);
+  }
+  else if (win.has("baseWidth") || win.has("baseHeight")){
+    win.set("baseWidth", 0);
+    win.set("baseHeight", 0);
+  }
   win.set("fullscreen", window.fullscreen);
   win.set("stretch", window.stretch);
   win.set("aspect", window.aspect);
@@ -121,6 +169,8 @@ bool ProjectSettings::fromJson(const JsonValue& json, std::string* error){
   const JsonValue& win = json["window"];
   window.width = (std::max)(1, win["width"].getInt(def.window.width));
   window.height = (std::max)(1, win["height"].getInt(def.window.height));
+  window.baseWidth = (std::max)(0, win["baseWidth"].getInt(0));
+  window.baseHeight = (std::max)(0, win["baseHeight"].getInt(0));
   window.fullscreen = win["fullscreen"].getBool(def.window.fullscreen);
   window.stretch = choice(win["stretch"], {"disabled", "canvas_items", "viewport"}, def.window.stretch);
   window.aspect = choice(win["aspect"], {"ignore", "keep", "keep_width", "keep_height", "expand"}, def.window.aspect);

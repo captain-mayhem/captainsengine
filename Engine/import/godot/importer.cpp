@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -671,6 +672,10 @@ private:
 
   // bodies and colliders
   PhysicsBody bodyOf(const NodeView& node, PhysicsBody::Type type);
+  //! an AudioStreamPlayer's or AudioStreamPlayer3D's sound, its file copied; without a file if it can't be imported (noted)
+  CGE::SoundSource soundOf(const NodeView& node);
+  //! whether Godot plays a sound file in a loop: its .import file's setting
+  bool isLooped(const std::string& rel);
   //! a CollisionShape3D's collider; without a shape if it can't be imported (noted)
   Collider colliderOf(const NodeView& node);
   //! the model file with a ConcavePolygonShape3D's triangles (written once); empty if it couldn't be written
@@ -726,6 +731,8 @@ private:
   std::map<std::string, std::string> colliderModels_;
   //! the project's damping of rigid bodies, linear and angular; below 0: not read yet
   double damping_[2] = {-1, -1};
+  //! the project's panning of 3D sounds; below 0: not read yet
+  double panning_ = -1;
 };
 
 // --- reading ---
@@ -757,7 +764,7 @@ SceneKind ProjectImport::kindOf(const std::string& rel){
   SceneKind kind = SceneKind::None;
   const TextResource* res = extOf(rel) == ".tscn" ? text(rel) : nullptr;
   if (res && !res->getNodes().empty()){
-    bool meshes = false, other = false, any3D = false;
+    bool meshes = false, other = false, any3D = false, sounds = false, onlySounds = true;
     for (const Section* node : res->getNodes()){
       std::string type = node->attribute("type").getString();
       if (!node->attribute("instance").isNull()){
@@ -768,13 +775,18 @@ SceneKind ProjectImport::kindOf(const std::string& rel){
         meshes = true;
       if (type == "Camera3D" || type == "DirectionalLight3D" || type == "OmniLight3D" || type == "SpotLight3D")
         other = true;
+      if (type == "AudioStreamPlayer" || type == "AudioStreamPlayer3D")
+        other = sounds = true;
+      else if (type != "Node" && node->attribute("instance").isNull())
+        onlySounds = false;
       // a model has no bodies
       if (type == "CollisionShape3D" || bodyType(type) != PhysicsBody::Type::None)
         other = true;
       if (type.size() > 2 && type.compare(type.size() - 2, 2, "3D") == 0)
         any3D = true;
     }
-    kind = meshes && !other ? SceneKind::Model : any3D ? SceneKind::Level : SceneKind::Flat;
+    // a scene of sounds is nowhere, but it isn't an interface either
+    kind = meshes && !other ? SceneKind::Model : any3D || (sounds && onlySounds) ? SceneKind::Level : SceneKind::Flat;
   }
   kinds_[rel] = kind;
   return kind;
@@ -1444,6 +1456,101 @@ Collider ProjectImport::colliderOf(const NodeView& node){
   return collider;
 }
 
+// --- sounds ---
+
+bool ProjectImport::isLooped(const std::string& rel){
+  std::vector<uint8_t> data;
+  TextResource import;
+  std::string error;
+  if (!project_.read(rel + ".import", data) || !import.parse(std::string(data.begin(), data.end()), error))
+    return false;
+  for (const Section& s : import.getSections()){
+    if (s.tag != "params")
+      continue;
+    if (s.property("loop").getBool(false)){
+      if (s.property("loop_offset").getNumber(0) > 0)
+        note(resOf(rel), "loops from a later place in Godot: from its start here");
+      return true;
+    }
+    // a WAV file's loop: 0 as the file says, 1 none, 2 forward, 3 ping-pong, 4 backward
+    int mode = s.property("edit/loop_mode").getInt(1);
+    if (mode > 2)
+      note(resOf(rel), "loops back and forth or backward in Godot: forward here");
+    if (mode >= 2)
+      return true;
+    if (mode == 0 && project_.read(rel, data) && data.size() > 12){
+      // the chunk "smpl" has the number of loops after seven numbers
+      auto number = [&](size_t at) {return (size_t)data[at] | (size_t)data[at + 1] << 8 | (size_t)data[at + 2] << 16 | (size_t)data[at + 3] << 24;};
+      for (size_t at = 12; at + 8 <= data.size(); at += 8 + number(at + 4) + number(at + 4) % 2){
+        if (memcmp(&data[at], "smpl", 4) == 0)
+          return at + 8 + 32 <= data.size() && number(at + 8 + 28) > 0;
+      }
+    }
+  }
+  return false;
+}
+
+CGE::SoundSource ProjectImport::soundOf(const NodeView& node){
+  using CGE::SoundSource;
+  std::string name = (node.over ? node.over : node.section)->attribute("name").getString();
+  SoundSource sound;
+  const TextResource* in = nullptr;
+  std::string inFile;
+  const Value& streamValue = node.property("stream", &in, &inFile);
+  if (streamValue.isNull()){
+    note(level_, "the sound " + name + " has no stream: left out");
+    return sound;
+  }
+  Ref stream = resolve(streamValue, in, inFile);
+  std::string ext = extOf(stream.file);
+  if (stream.section || !(ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac")){
+    note(level_, "the sound " + name + " plays " + (stream.section ? "a " + stream.type() : stream.file.empty() ? streamValue.toText() : resOf(stream.file)) +
+      ", not a sound file: left out");
+    return sound;
+  }
+  if (!written_.count(stream.file) && !copyFile(stream.file, level_))
+    return sound;
+  sound.file = assetFolder_ + stream.file;
+  sound.loop = isLooped(stream.file);
+  sound.spatial = node.type() == "AudioStreamPlayer3D";
+  sound.volumeDb = tidy(node.property("volume_db").getNumber(0));
+  sound.pitch = tidy(node.property("pitch_scale").getNumber(1));
+  sound.autoplay = node.property("autoplay").getBool(false);
+  std::string bus = node.property("bus").getString("Master");
+  if (lower(bus).find("music") != std::string::npos)
+    sound.group = CGE::AudioGroup::Music;
+  else if (bus != "Master" && lower(bus) != "sfx" && lower(bus).find("sound") == std::string::npos)
+    note(level_, "the sound " + name + " is on the bus " + bus + ": with the other sounds here, without the bus's effects");
+  if (node.property("max_polyphony").getInt(1) > 1)
+    note(level_, "the sound " + name + " can play several times at once in Godot: once here");
+  if (!sound.spatial)
+    return sound;
+  // Godot's attenuation models in their order
+  int model = clampInt(node.property("attenuation_model").getInt(0), 0, 3);
+  sound.falloff = (SoundSource::Falloff)model;
+  sound.unitSize = tidy(node.property("unit_size").getNumber(10));
+  sound.maxDb = tidy(node.property("max_db").getNumber(3));
+  sound.maxDistance = tidy(node.property("max_distance").getNumber(0));
+  if (panning_ < 0){
+    panning_ = 0.5;
+    TextResource project;
+    std::string error;
+    if (project_.readProjectFile(project, error)){
+      for (const Section* section : project.sectionsTagged("audio"))
+        panning_ = section->property("general/3d_panning_strength").getNumber(panning_);
+    }
+  }
+  // the engine's 1 is Godot's default setting
+  sound.panning = tidy(node.property("panning_strength").getNumber(1) * panning_ / 0.5);
+  sound.filterDb = tidy(node.property("attenuation_filter_db").getNumber(-24));
+  sound.filterCutoff = tidy(node.property("attenuation_filter_cutoff_hz").getNumber(5000));
+  if (node.property("emission_angle_enabled").getBool(false))
+    note(level_, "the sound " + name + " goes into one direction in Godot: into all here");
+  if (node.property("doppler_tracking").getInt(0) != 0)
+    note(level_, "the sound " + name + " changes its pitch with its speed in Godot (Doppler): not here");
+  return sound;
+}
+
 // --- levels ---
 
 size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::string& scene, const std::string& path){
@@ -1550,6 +1657,12 @@ size_t ProjectImport::addNode(const NodeView& node, size_t parent, const std::st
       if (collider.shape != Collider::Shape::None)
         n.json.set("collider", CGE::Level::colliderToJson(collider));
     }
+  }
+  else if (type == "AudioStreamPlayer" || type == "AudioStreamPlayer3D"){
+    n.json.set("type", "empty");
+    CGE::SoundSource sound = soundOf(node);
+    if (!sound.file.empty())
+      n.json.set("sound", CGE::Level::soundToJson(sound));
   }
   else{
     n.json.set("type", "empty");
@@ -1875,7 +1988,7 @@ JsonValue ProjectImport::writeLevelNode(size_t index){
   if (j.has("model"))
     json.set("model", j["model"]);
   setTransform(json, node.local);
-  for (const char* member : {"static", "light", "camera", "script", "body", "collider", "properties"}){
+  for (const char* member : {"static", "light", "camera", "script", "body", "collider", "sound", "properties"}){
     if (j.has(member))
       json.set(member, j[member]);
   }
@@ -2039,7 +2152,7 @@ bool ProjectImport::run(const std::string& source, const std::string& target, st
   if (options_.selection.empty()){
     for (const std::string& f : files){
       std::string ext = extOf(f);
-      if ((isGltf(ext) && !gltfUsed_.count(f)) || (isCopied(ext) && !images_.count(f)))
+      if ((isGltf(ext) && !gltfUsed_.count(f)) || (isCopied(ext) && !images_.count(f) && !written_.count(f)))
         gltfs.push_back(f);
     }
   }
@@ -2243,14 +2356,23 @@ bool ProjectImport::settings(ProjectSettings& settings, std::vector<std::string>
   window.width = clampInt(setting("display", "window/size/viewport_width").getInt(1152), 1, 16384);
   window.height = clampInt(setting("display", "window/size/viewport_height").getInt(648), 1, 16384);
   // the window's own size, where it isn't the picture's
+  const int baseWidth = window.width, baseHeight = window.height;
   if (int64_t width = setting("display", "window/size/window_width_override").getInt())
     window.width = clampInt(width, 1, 16384);
   if (int64_t height = setting("display", "window/size/window_height_override").getInt())
     window.height = clampInt(height, 1, 16384);
+  if (window.width != baseWidth || window.height != baseHeight){
+    window.baseWidth = baseWidth;
+    window.baseHeight = baseHeight;
+  }
   // 3: full screen, 4: exclusive full screen
   window.fullscreen = setting("display", "window/size/mode").getInt() >= 3;
   window.stretch = setting("display", "window/stretch/mode").getString(window.stretch);
   window.aspect = setting("display", "window/stretch/aspect").getString(window.aspect);
+  if (window.stretch != "disabled" && setting("display", "window/stretch/scale").getNumber(1) != 1)
+    notes.push_back("project.godot: the window's stretch scale is left out");
+  if (window.stretch != "disabled" && setting("display", "window/stretch/scale_mode").getString() == "integer")
+    notes.push_back("project.godot: the picture is stretched by whole factors only in Godot: by any here");
   settings.physicsRate = clampInt(setting("physics", "common/physics_ticks_per_second").getInt(60), 1, 1000);
   settings.gravity = (float)setting("physics", "3d/default_gravity").getNumber(9.8);
   std::vector<double> down;
