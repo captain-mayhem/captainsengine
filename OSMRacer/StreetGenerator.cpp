@@ -3,6 +3,7 @@
 
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <algorithm>
 #include <mesh/SimpleMesh.h>
 
 #ifndef M_PI
@@ -35,36 +36,33 @@ void StreetGenerator::buildStreets(){
   }
 }
 
-static int compare(const void* a, const void* b){
-  std::pair<float,Ptr<MapChunk::Node> >* pa = (std::pair<float,Ptr<MapChunk::Node> >*)a;
-  std::pair<float,Ptr<MapChunk::Node> >* pb = (std::pair<float,Ptr<MapChunk::Node> >*)b;
-  if (pa->first < pb->first)
-    return -1;
-  if (pa->first > pb->first)
-    return 1;
-  return 0;
-}
-
 void StreetGenerator::reorderGrah(Ptr<MapChunk::Node> node){
   if (node->succs_.empty())
     return;
-  std::vector<std::pair<float,Ptr<MapChunk::Node> > > nodes(node->succs_.size());
+  struct Neighbour{
+    float angle;
+    Ptr<GraphNode> node;
+    MapChunk::StreetRef street;
+  };
+  std::vector<Neighbour> nodes(node->succs_.size());
   Ptr<MapChunk::Node> first = (Ptr<MapChunk::Node>)node->succs_[0];
   Vec3f v1 = Vec3f(first->mPos - node->mPos);
   v1.normalize();
-  nodes[0] = std::pair<float,Ptr<MapChunk::Node> >(0.0f,first);
+  nodes[0] = {0.0f, node->succs_[0], node->mStreets[0]};
   //generate angles
   for (unsigned i = 1; i < node->succs_.size(); ++i){
     Ptr<MapChunk::Node> second = (Ptr<MapChunk::Node>)node->succs_[i];
     Vec3f v2 = Vec3f(second->mPos - node->mPos);
     v2.normalize();
     float angle = getAngle(v1,v2,mMap->getNormal());
-    nodes[i] = std::pair<float,Ptr<MapChunk::Node> >(angle,second);
+    nodes[i] = {angle, node->succs_[i], node->mStreets[i]};
   }
-  qsort(nodes.data(), nodes.size(), sizeof(std::pair<float,Ptr<MapChunk::Node> >), compare);
+  std::stable_sort(nodes.begin(), nodes.end(), [](const Neighbour& a, const Neighbour& b){return a.angle < b.angle;});
   //the first one, too: a node missing here would be deleted while others still point to it
   for (unsigned i = 0; i < node->succs_.size(); ++i){
-    node->succs_[i] = nodes[i].second;
+    node->succs_[i] = nodes[i].node;
+    //the streets' widths are looked up by the neighbour's index
+    node->mStreets[i] = nodes[i].street;
   }
 }
 
@@ -94,6 +92,9 @@ void StreetGenerator::calculateIntersections(Ptr<MapChunk::Node> node){
     Vec3f s2 = v2.cross(mMap->getNormal()).normalized()*thickness2;
     Vec3f p2 = node->mPos+s2;
     Vec3f result = intersectLine(p1, v1, p2, v2);
+    //the borders of streets that go on almost straight, but with another width, meet far away
+    if ((result-node->mPos).magnitude() > 3*(std::max)(thickness1, thickness2))
+      result = (p1+p2)*0.5;
     mIntersections[node].push_back(result);
     v1 = v2;
     s1 = s2;
@@ -103,7 +104,8 @@ void StreetGenerator::calculateIntersections(Ptr<MapChunk::Node> node){
 }
 
 float StreetGenerator::getAngle(const Vec3f& v1, const Vec3f& v2, const Vec3f& normal){
-  float angle = acos(v1.dot(v2));
+  //rounding can give a little more than 1, and no angle at all
+  float angle = acos(std::clamp((float)v1.dot(v2), -1.0f, 1.0f));
   Vec3f axis = v1.cross(v2);
   if (axis.dot(normal) < 0){
     angle = (float)(2*M_PI-angle);
@@ -184,6 +186,11 @@ void StreetGenerator::generateStreetGeometry(Ptr<MapChunk::Node> node){
 
 float StreetGenerator::calculateThinckness(const StreetInfo& info){
   float base = 2.5f;
+  //these are one lane for both directions
+  if (info.streettype == StreetInfo::SERVICE_STREET)
+    return 2.5f;
+  if (info.streettype == StreetInfo::DRIVEWAY)
+    return 1.5f;
   switch(info.streettype){
     case StreetInfo::MOTORWAY:
       base = 3.5f;

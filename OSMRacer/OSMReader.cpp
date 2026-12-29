@@ -90,7 +90,11 @@ bool OSMReader::processElement(TiXmlNode* node){
       readNode(child);
     }
 
-    if (mCurrWay.waytype == WayInfo::STREET){
+    //the tags come in any order, so what depends on two of them is decided here
+    if (mCurrWay.driveway && mCurrWay.street.streettype == StreetInfo::SERVICE_STREET)
+      mCurrWay.street.streettype = StreetInfo::DRIVEWAY;
+
+    if (mCurrWay.waytype == WayInfo::STREET && !mCurrWay.area){
       mMap->addStreet(mCurrWay.wayid, mCurrWay.waynodes, mCurrWay.street);
     }
 
@@ -146,6 +150,8 @@ bool OSMReader::processWay(TiXmlNode* node){
       //uninteresting
     }
     else if(tag.first == "highway"){
+      if (!isForCars(tag.second))
+        return true;
       //we have really a street
       mCurrWay.waytype = WayInfo::STREET;
       //translate size
@@ -158,9 +164,18 @@ bool OSMReader::processWay(TiXmlNode* node){
       else if (tag.second == "residential"){
         mCurrWay.street.streettype = StreetInfo::MEDIUM_LOCAL_STREET;
       }
+      else if (tag.second == "service"){
+        mCurrWay.street.streettype = StreetInfo::SERVICE_STREET;
+      }
       else{
         TR_WARN("Unexpected street qualifier: %s - %s", tag.first.c_str(), tag.second.c_str());
       }
+    }
+    else if(tag.first == "service"){
+      mCurrWay.driveway = tag.second == "driveway";
+    }
+    else if(tag.first == "area"){
+      mCurrWay.area = tag.second == "yes";
     }
     else if(tag.first == "name"){
       mCurrWay.street.name = tag.second;
@@ -177,6 +192,16 @@ bool OSMReader::processWay(TiXmlNode* node){
     return true;
   }
   TR_WARN("Unexpected xml value %s", node->Value());
+  return true;
+}
+
+bool OSMReader::isForCars(const std::string& highway){
+  static const char* const others[] = {"footway", "path", "steps", "cycleway", "bridleway", "corridor", "elevator",
+    "platform", "bus_stop", "school_bus_stop", "rest_area", "services", "proposed", "construction"};
+  for (const char* other : others){
+    if (highway == other)
+      return false;
+  }
   return true;
 }
 

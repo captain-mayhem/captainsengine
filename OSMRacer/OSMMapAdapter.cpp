@@ -39,23 +39,28 @@ void OSMMapAdapter::addStreet(uint64 streetid, const std::list<uint64>& nodes, c
 }
 
 void OSMMapAdapter::transformIntoPlane(){
-  static const float scale = 2000; //km to m
+  static const float scale = 1000; //km to m
   Vec3d center = (mMinExtent+mMaxExtent)/2.0;
   std::map<uint64,Vec3d >::iterator iter = mNodePositions.begin();
   Vec3f planeNormal = center.normalized();
   CGE::Matrix planerotation(Matrix::Rotation, planeNormal.cross(Vec3f(0,1,0)).normalized(), acos(planeNormal.dot(Vec3f(0,1,0))));
-  CGE::Matrix origintranslation(Matrix::Translation, center*-1);
   CGE::Matrix valuescale(Matrix::Scale, Vec3f(scale,scale,scale));
   CGE::Matrix ytozero(Matrix::Identity); ytozero.at(5) = 0;
   CGE::Matrix offset(Matrix::Translation, Vec3f(0,0.05f,0));
-  mTransform = offset*ytozero*valuescale*planerotation*origintranslation;
+  mTransform = offset*ytozero*valuescale*planerotation;
 
-  mMinBox = mTransform*Vec3f(mMinBox);//mMinExtent;
-  mMaxBox = mTransform*Vec3f(mMaxBox);//mMaxExtent;
-
+  //the rotated box is another one; it lies around the origin, as the map's octree does
+  Vec3d size(0,0,0);
   for (iter = mNodePositions.begin(); iter != mNodePositions.end(); ++iter){
-    (*iter).second = mTransform*Vec3f((*iter).second);
+    //the centre goes off in doubles: a float is only exact to half a metre at the earth's radius
+    Vec3f pos = mTransform*Vec3f((*iter).second-center);
+    (*iter).second = pos;
+    size.x = fabs(pos.x) > size.x ? fabs(pos.x) : size.x;
+    size.y = fabs(pos.y) > size.y ? fabs(pos.y) : size.y;
+    size.z = fabs(pos.z) > size.z ? fabs(pos.z) : size.z;
   }
+  mMinBox = size*-1;
+  mMaxBox = size;
 }
 
 void OSMMapAdapter::buildMap(MapChunk* map){

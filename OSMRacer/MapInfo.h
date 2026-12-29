@@ -10,7 +10,11 @@ struct StreetInfo : public CGE::RefCountedObject{
     COUNTY_STREET,
     BIG_LOCAL_STREET,
     MEDIUM_LOCAL_STREET,
-    SMALL_LOCAL_STREET
+    SMALL_LOCAL_STREET,
+    //! access roads and the lanes of car parks
+    SERVICE_STREET,
+    //! driveways to single houses
+    DRIVEWAY
   };
   StreetInfo() : streettype(MEDIUM_LOCAL_STREET), lanes(1), oneway(false) {}
   StreetInfo(const StreetInfo& s) : RefCountedObject(s), streettype(s.streettype), lanes(s.lanes), oneway(s.oneway), name(s.name){
